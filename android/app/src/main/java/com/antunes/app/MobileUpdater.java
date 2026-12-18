@@ -19,7 +19,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 
 final class MobileUpdater {
-    private static final String REPO = "Anyu1014/Antunes";
+    private static final String REPO = "cccccc12312/Antunes";
     private static final String RELEASES = "https://github.com/" + REPO + "/releases/";
     private static final String API = "https://api.github.com/repos/" + REPO + "/releases/latest";
     private final Activity host;
