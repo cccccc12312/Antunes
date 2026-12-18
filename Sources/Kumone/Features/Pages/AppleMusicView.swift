@@ -4,3 +4,4 @@
 import SwiftUI
 
 // 2026-12-18 重新触发云编译（run #5 因 GitHub macOS runner 容量不足被取消）。
+// 再次重新触发云编译（run #6 同样因 runner 容量取消）。
