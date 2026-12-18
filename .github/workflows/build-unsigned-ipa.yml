@@ -1,0 +1,102 @@
+name: Build Antunes unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["4.2"]
+    paths-ignore:
+      - "dist/**"
+      - "docs/**"
+      - "**/*.md"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-unsigned-ipa-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select newest Xcode
+        run: |
+          ls /Applications | grep -i xcode || true
+          X=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1)
+          echo "Using $X"
+          sudo xcode-select -s "$X/Contents/Developer"
+          xcodebuild -version
+
+      - name: Resolve version
+        id: version
+        run: |
+          BASE=$(sed -n 's/^MARKETING_VERSION = //p' ios/Config/Shared.xcconfig | tr -d '[:space:]')
+          # Upstream 4.2 -> our builds 4.2.<run number>, so the in-app updater
+          # (numeric tag, Antunes-<version>.ipa asset) sees each build as newer.
+          VERSION="${BASE}.${{ github.run_number }}"
+          BUILD=$((1000 + ${{ github.run_number }}))
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "build=$BUILD" >> "$GITHUB_OUTPUT"
+          echo "Building Antunes $VERSION (build $BUILD)"
+
+      - name: Build unsigned app
+        run: |
+          xcodebuild \
+            -project ios/Antunes.xcodeproj \
+            -scheme Antunes \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            -skipPackagePluginValidation \
+            MARKETING_VERSION="${{ steps.version.outputs.version }}" \
+            CURRENT_PROJECT_VERSION="${{ steps.version.outputs.build }}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY= \
+            DEVELOPMENT_TEAM= \
+            build
+
+      - name: Package unsigned IPA
+        id: package
+        run: |
+          APP="build/DerivedData/Build/Products/Release-iphoneos/Antunes.app"
+          test -d "$APP"
+          rm -f "$APP/embedded.mobileprovision"
+          rm -rf "$APP/_CodeSignature"
+          mkdir -p build/ipa/Payload
+          cp -R "$APP" build/ipa/Payload/
+          IPA="Antunes-${{ steps.version.outputs.version }}.ipa"
+          (cd build/ipa && zip -qry "../$IPA" Payload)
+          shasum -a 256 "build/$IPA" | tee "build/$IPA.sha256"
+          ls -lh "build/$IPA"
+          echo "ipa=build/$IPA" >> "$GITHUB_OUTPUT"
+          echo "name=$IPA" >> "$GITHUB_OUTPUT"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Antunes-${{ steps.version.outputs.version }}-unsigned
+          path: |
+            ${{ steps.package.outputs.ipa }}
+            ${{ steps.package.outputs.ipa }}.sha256
+          if-no-files-found: error
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${{ steps.version.outputs.version }}"
+          NOTES="未签名 IPA（Antunes ${{ steps.version.outputs.version }}，build ${{ steps.version.outputs.build }}），需用自己的证书签名后安装。基于上游 Anyu1014/Antunes ${{ steps.version.outputs.base }} 的个人 Fork 云编译。"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${{ steps.package.outputs.ipa }}" --clobber
+          else
+            gh release create "$TAG" "${{ steps.package.outputs.ipa }}" \
+              --title "Antunes ${{ steps.version.outputs.version }}" \
+              --notes "$NOTES"
+          fi
