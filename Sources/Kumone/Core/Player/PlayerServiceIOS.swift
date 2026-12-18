@@ -1221,6 +1221,13 @@ final class PlayerService: ObservableObject {
             if let localLease { try? await OfflineStore.shared.release(localLease) }
             return
         }
+        // 聚合登录 Apple 页点播的曲目：试听直链已登记，直接装试听，
+        // 不走本地副本/官方/借源任何一层（它不属于五大平台）。
+        if let previewURL = ApplePreviewSource.registeredPreviewURL(forTrackID: track.id) {
+            if let localLease { try? await OfflineStore.shared.release(localLease) }
+            await installApplePreview(previewURL, for: track, generation: generation, resumeAt: resumeAt)
+            return
+        }
         let preferred = requestedQuality ?? SettingsManager.shared.audioQuality
         let mode = PlaybackSources.shared.mode
         let origin = trackSourcePlatform(track)
@@ -1653,20 +1660,26 @@ final class PlayerService: ObservableObject {
         if let exactTier, exactTier.qualityRank > AudioQuality.standard.qualityRank { return false }
         guard let url = await ApplePreviewSource.previewURL(for: track),
               generation == resolveGeneration, PlaybackSources.shared.mode == mode else { return false }
+        if mode == .apple {
+            ToastCenter.shared.show(String(localized: "Apple Music 试听，约 30 秒"))
+        }
+        await installApplePreview(url, for: track, generation: generation, resumeAt: resumeAt)
+        return generation == resolveGeneration
+    }
+
+    /// 装 Apple 试听片段：播放来源兜底与聚合登录 Apple 页点播共用。
+    /// 和官方试听片段同等对待：不进缓存、不给下载复用这条流。
+    private func installApplePreview(_ url: URL, for track: Track, generation: Int,
+                                     resumeAt: TimeInterval) async {
         playingAlternateSource = true
         playingOffline = false
         borrowedPlatform = "Apple Music 试听"
         customSourcePlatform = nil
         servedQuality = AudioQuality.standard.rawValue
-        // 和官方试听片段同等对待：不进缓存、不给下载复用这条流。
         isTrial = true
-        if mode == .apple {
-            ToastCenter.shared.show(String(localized: "Apple Music 试听，约 30 秒"))
-        }
         await installResolvedAsset(AVURLAsset(url: url), for: track, generation: generation,
                                    durationMS: ApplePreviewSource.previewDurationMS,
                                    remoteURL: url, resourceLoader: nil, resumeAt: resumeAt)
-        return generation == resolveGeneration
     }
 
     /// 自定义音源层。exactTier 非 nil 时只接受实际档位 >= 该档的结果（低档视为该档失败）。

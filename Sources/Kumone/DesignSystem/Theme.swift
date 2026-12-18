@@ -135,6 +135,29 @@ enum Theme {
 
     private static let qqAccentLight = Color(red: 52 / 255, green: 211 / 255, blue: 130 / 255) // #34D382
 
+    /// Apple Music 红粉（#FA2C55，深色下略提亮）。Apple 不是可登录平台、
+    /// 不进 activePlatform，只在聚合登录的 Apple 页面里用它自己的主题色；
+    /// 黑白主题下跟随其它平台一起退回主色。
+    static var appleAccent: Color {
+        if monochrome { return .primary }
+        #if canImport(UIKit)
+        return Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 250 / 255, green: 69 / 255, blue: 101 / 255, alpha: 1) // #FA4565
+                : UIColor(red: 250 / 255, green: 44 / 255, blue: 85 / 255, alpha: 1) // #FA2C55
+        })
+        #elseif canImport(AppKit)
+        return Color(NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            return isDark
+                ? NSColor(srgbRed: 250 / 255, green: 69 / 255, blue: 101 / 255, alpha: 1)
+                : NSColor(srgbRed: 250 / 255, green: 44 / 255, blue: 85 / 255, alpha: 1)
+        })
+        #else
+        return Color(red: 250 / 255, green: 44 / 255, blue: 85 / 255)
+        #endif
+    }
+
     /// Platform accent per active signed-in platform.
     private static var monochrome: Bool {
         (UserDefaults.standard.object(forKey: "settings.platformColors") as? Bool) == false

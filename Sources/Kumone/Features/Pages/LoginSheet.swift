@@ -9,16 +9,21 @@ struct LoginSheet: View {
         case kugou = "酷狗"
         case qishui = "汽水"
         case bodian = "波点"
+        /// Apple Music 无法真正登录（完整播放需 MusicKit 权限 + 订阅），
+        /// 在聚合登录里与其它平台并列，点进去是无需登录的目录试听页，
+        /// 不成为全局 activePlatform，也不占账号槽位。
+        case apple = "Apple"
 
         var id: String { rawValue }
 
-        var musicPlatform: MusicPlatform {
+        var musicPlatform: MusicPlatform? {
             switch self {
             case .netease: return .netease
             case .qq: return .qq
             case .kugou: return .kugou
             case .qishui: return .qishui
             case .bodian: return .bodian
+            case .apple: return nil
             }
         }
     }
@@ -73,8 +78,8 @@ struct LoginSheet: View {
     private static let webLoginURL = URL(string: "https://music.163.com/m/login")!
     private static let webLoginUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
 
-    private var isExpandedWeb: Bool {
-        platform == .qq || (platform == .netease && mode == .web)
+    private var isExpandedContent: Bool {
+        platform == .qq || platform == .apple || (platform == .netease && mode == .web)
     }
 
     @EnvironmentObject private var account: AccountStore
@@ -83,7 +88,7 @@ struct LoginSheet: View {
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        VStack(spacing: isExpandedWeb ? 0 : 20) {
+        VStack(spacing: isExpandedContent ? 0 : 20) {
             VStack(spacing: 8) {
                 Text("登录账号")
                     .font(.title3.weight(.semibold))
@@ -96,9 +101,9 @@ struct LoginSheet: View {
                 .labelsHidden()
                 .padding(.horizontal, 12)
                 #if os(macOS)
-                .frame(maxWidth: 420)
+                .frame(maxWidth: 520)
                 #else
-                .frame(maxWidth: 360)
+                .frame(maxWidth: .infinity)
                 #endif
                 .disabled(smsLoggingIn || syncedLoggingIn || webSyncing)
 
@@ -119,13 +124,16 @@ struct LoginSheet: View {
                 }
             }
             .padding(.top, 20)
-            .padding(.bottom, isExpandedWeb ? 6 : 0)
+            .padding(.bottom, isExpandedContent ? 6 : 0)
 
             if platform == .qq {
                 QQLoginEmbeddedView(onSuccess: { dismiss() })
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if platform != .netease {
-                ExtraPlatformLoginView(platform: platform.musicPlatform, onSuccess: { dismiss() })
+            } else if platform == .apple {
+                AppleMusicView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if platform != .netease, let musicPlatform = platform.musicPlatform {
+                ExtraPlatformLoginView(platform: musicPlatform, onSuccess: { dismiss() })
                     .frame(maxWidth: .infinity)
             } else {
                 if mode != .web {
@@ -165,13 +173,13 @@ struct LoginSheet: View {
             .buttonStyle(.plain)
             .font(.system(size: 12.5))
             .foregroundStyle(.secondary)
-            .padding(.vertical, isExpandedWeb ? 10 : 0)
-            .padding(.bottom, isExpandedWeb ? 8 : 20)
+            .padding(.vertical, isExpandedContent ? 10 : 0)
+            .padding(.bottom, isExpandedContent ? 8 : 20)
         }
         #if os(macOS)
-        .frame(minWidth: 440, maxWidth: isExpandedWeb ? .infinity : 440)
+        .frame(minWidth: 440, maxWidth: isExpandedContent ? .infinity : 440)
         #else
-        .frame(minWidth: 320, maxWidth: isExpandedWeb ? .infinity : 320)
+        .frame(minWidth: 320, maxWidth: isExpandedContent ? .infinity : 320)
         #endif
         .overlay(alignment: .top) {
             if let toast = toasts.current { ToastView(toast: toast).padding(.top, 8) }
