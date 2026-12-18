@@ -2,3 +2,5 @@
 // 播放来源里的 Apple 试听兜底保留，见 ApplePreviewSource.swift。
 // 本文件保留为空壳，避免云端仓库残留旧页面代码。
 import SwiftUI
+
+// 2026-12-18 重新触发云编译（run #5 因 GitHub macOS runner 容量不足被取消）。
