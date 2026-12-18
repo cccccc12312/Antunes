@@ -35,7 +35,7 @@ struct IOSPlaybackQueueView: View {
                 Spacer()
                 if isSelecting {
                     Button { exitSelection() } label: {
-                        capsuleLabel("取消", enabled: true)
+                        plainLabel("取消", enabled: true)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("取消选择")
@@ -45,19 +45,19 @@ struct IOSPlaybackQueueView: View {
                         selectedIDs.removeAll()
                         isSelecting = true
                     } label: {
-                        capsuleLabel("选择", enabled: canManage)
+                        plainLabel("选择", enabled: canManage)
                     }
                     .buttonStyle(.plain)
                     .disabled(!canManage)
                     .accessibilityLabel("选择歌曲")
                     Button(role: .destructive) { showClearConfirm = true } label: {
-                        capsuleLabel("清空", enabled: canManage, destructive: true)
+                        plainLabel("清空", enabled: canManage, destructive: true)
                     }
                     .buttonStyle(.plain)
                     .disabled(!canManage)
                     .accessibilityLabel("清空播放列表")
                     Button { dismiss() } label: {
-                        capsuleLabel("完成", enabled: true, semibold: true)
+                        plainLabel("完成", enabled: true, semibold: true)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("完成")
@@ -78,7 +78,7 @@ struct IOSPlaybackQueueView: View {
                     Button {
                         selectedIDs = allSelected ? [] : Set(selectable.map(\.id))
                     } label: {
-                        capsuleLabel(allSelected ? "取消全选" : "全选", enabled: !selectable.isEmpty)
+                        plainLabel(allSelected ? "取消全选" : "全选", enabled: !selectable.isEmpty)
                     }
                     .buttonStyle(.plain)
                     .disabled(selectable.isEmpty)
@@ -87,7 +87,7 @@ struct IOSPlaybackQueueView: View {
                         player.removePlaylistEntries(entries.filter { selectedIDs.contains($0.id) })
                         exitSelection()
                     } label: {
-                        capsuleLabel("删除所选 (\(selectedCount))", enabled: selectedCount > 0, destructive: true)
+                        plainLabel("删除所选 (\(selectedCount))", enabled: selectedCount > 0, destructive: true)
                     }
                     .buttonStyle(.plain)
                     .disabled(selectedCount == 0)
@@ -106,10 +106,10 @@ struct IOSPlaybackQueueView: View {
                             Image(systemName: "chevron.up.chevron.down")
                                 .font(.system(size: 9, weight: .semibold))
                         }
-                        .foregroundStyle(player.isFMMode ? Theme.accent.opacity(0.45) : Theme.accent)
-                        .padding(.horizontal, 12)
+                        .foregroundStyle(player.isFMMode ? Color.secondary.opacity(0.5) : Color.primary)
+                        .padding(.horizontal, 6)
                         .padding(.vertical, 6)
-                        .background(Theme.accent.opacity(player.isFMMode ? 0.07 : 0.14), in: Capsule())
+                        .contentShape(Rectangle())
                     }
                     .disabled(player.isFMMode)
                     .accessibilityLabel("选择播放模式")
@@ -149,9 +149,9 @@ struct IOSPlaybackQueueView: View {
                                 proxy.scrollTo(current.id, anchor: .center)
                             }
                         } label: {
-                            LocateGlyph(size: 20, color: Theme.accent)
+                            LocateGlyph(size: 20, color: .primary)
                                 .frame(width: 38, height: 38)
-                                .background(Theme.accent.opacity(0.14), in: Circle())
+                                .background(.primary.opacity(0.06), in: Circle())
                         }
                         .buttonStyle(.pressable)
                         .accessibilityLabel("定位当前歌曲")
@@ -187,18 +187,17 @@ struct IOSPlaybackQueueView: View {
         }
     }
 
-    /// 顶部胶囊按钮统一走主题色：随当前平台主题与深浅色环境变色，
-    /// 禁用时降透明度但仍保留主题色调，不用系统默认的灰白样式。
-    private func capsuleLabel(_ title: String, enabled: Bool,
-                              destructive: Bool = false, semibold: Bool = false) -> some View {
-        let base = destructive ? Color.red : Theme.accent
-        return Text(title)
+    /// 顶部按钮用朴素中性文字样式：主色/次要色随深浅色自适应，
+    /// 无高亮背景；破坏性操作只保留红色文字，禁用时变淡。
+    private func plainLabel(_ title: String, enabled: Bool,
+                            destructive: Bool = false, semibold: Bool = false) -> some View {
+        Text(title)
             .font(.subheadline.weight(semibold ? .semibold : .medium))
-            .foregroundStyle(base.opacity(enabled ? 1 : 0.45))
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
-            .background(base.opacity(enabled ? 0.14 : 0.07), in: Capsule())
-            .contentShape(Capsule())
+            .foregroundStyle(enabled ? (destructive ? Color.red : Color.primary)
+                                     : Color.secondary.opacity(0.5))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
     }
 
     private func toggleSelection(_ entry: PlaybackQueuePlan.ListEntry) {
@@ -280,7 +279,7 @@ private struct PlaybackQueueRow: View {
                               : (isSelected ? "checkmark.circle.fill" : "circle"))
                             .font(.system(size: 22))
                             .foregroundStyle(entry.isCurrent ? Color.secondary.opacity(0.4)
-                                             : (isSelected ? Theme.accent : Theme.accent.opacity(0.45)))
+                                             : (isSelected ? Color.primary : Color.secondary.opacity(0.5)))
                             .accessibilityHidden(true)
                     }
                     CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(96), animated: false)
