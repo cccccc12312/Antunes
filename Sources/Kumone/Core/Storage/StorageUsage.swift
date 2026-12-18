@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 enum StorageCategory: String, CaseIterable, Hashable {
     case imageCache, musicCache, downloads, appData
@@ -71,19 +72,24 @@ actor StorageUsageReader {
         }
         let assets = Dictionary(audioFiles.map { ($0.url.standardizedFileURL.path, $0) }, uniquingKeysWith: { first, _ in first })
         var visited: Set<String> = []
+        struct FileIdentity: Hashable {
+            let device: dev_t
+            let inode: ino_t
+        }
+        var linkedFiles = Set<FileIdentity>()
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey,
                                         .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .fileSizeKey]
 
         let fm = FileManager.default
-        var roots: [(String, URL)] = [("应用本体", Bundle.main.bundleURL), ("临时文件", fm.temporaryDirectory)]
+        var labels: [(String, URL)] = [("应用本体", Bundle.main.bundleURL), ("临时文件", fm.temporaryDirectory)]
         if let cache = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {
-            roots.append(("其他缓存", cache))
+            labels.append(("其他缓存", cache))
         }
         if let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-            roots.append(("应用支持文件", support))
+            labels.append(("应用支持文件", support))
         }
         if let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first {
-            roots.append(("文稿", docs))
+            labels.append(("文稿", docs))
         }
         func count(_ url: URL) {
             let path = url.standardizedFileURL.path
@@ -91,6 +97,13 @@ actor StorageUsageReader {
             do {
                 let info = try url.resourceValues(forKeys: keys)
                 guard info.isSymbolicLink != true, info.isRegularFile == true else { return }
+                // OfflineMirror exposes the same inode in Documents. Keep actual copies
+                // distinct, even when their name and length match the downloaded file.
+                var status = stat()
+                if lstat(path, &status) == 0, status.st_nlink > 1 {
+                    let identity = FileIdentity(device: status.st_dev, inode: status.st_ino)
+                    guard linkedFiles.insert(identity).inserted else { return }
+                }
                 let size = Int64(max(0, info.totalFileAllocatedSize ?? info.fileAllocatedSize ?? info.fileSize ?? 0))
                 let category: StorageCategory
                 if Self.contains(url, in: imageDirectory)
@@ -110,7 +123,7 @@ actor StorageUsageReader {
                     category = .downloads
                 } else {
                     category = .appData
-                    let label = roots.first { Self.contains(url, in: $0.1) }?.0 ?? "偏好设置与其他资料"
+                    let label = labels.first { Self.contains(url, in: $0.1) }?.0 ?? "偏好设置与其他资料"
                     snapshot.appDataDetails[label, default: 0] += size
                 }
                 snapshot.bytes[category, default: 0] += size
@@ -120,7 +133,13 @@ actor StorageUsageReader {
             }
         }
 
-        for (_, root) in roots {
+        // Visit the offline store before its Documents aliases, regardless of root order.
+        // Labels describe categories only; scan only the roots supplied by the caller.
+        let orderedRoots = roots.sorted { left, right in
+            Self.contains(downloadDirectory, in: left.standardizedFileURL)
+                && !Self.contains(downloadDirectory, in: right.standardizedFileURL)
+        }
+        for root in orderedRoots {
             guard FileManager.default.fileExists(atPath: root.path) else { continue }
             if (try? root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true { continue }
             count(root)

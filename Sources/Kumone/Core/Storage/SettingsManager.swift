@@ -900,7 +900,7 @@ final class SettingsManager: ObservableObject {
     private static let accountSectionsKey = "settings.accountSections.v1"
     private static let lastActiveSectionAccountKey = "settings.lastActiveSectionAccountKey.v1"
     private static let sectionUserDefaultsKeys: [String] = [
-        "tabOrder", "startTab", "bottomBarLyrics", "safariTabBar", "lyricBarAlignment",
+        "tabOrder", "startTab", "bottomBarLyrics", "safariTabBar", "verticalTabBar", "lyricBarAlignment",
         "tabBarShowsLabels", "librarySearchButton",
         "libraryOrder", "libraryShowsCreatedPlaylists", "libraryShowsCollectedPlaylists",
         "libraryShowsLiked", "libraryShowsLocalPlaylists", "libraryShowsDaily", "libraryShowsRecents", "libraryShowsRank",
@@ -1006,6 +1006,8 @@ final class SettingsManager: ObservableObject {
         if let v = snap["showMainWindowAmbientBackground"] as? Bool { showMainWindowAmbientBackground = v }
         if let v = snap["mainWindowAmbientBackgroundIntensity"] as? Double { mainWindowAmbientBackgroundIntensity = v }
         if let raw = snap["soundEffectPreset"] as? String, let v = SoundEffectPreset(rawValue: raw) { soundEffectPreset = v }
+        // Snapshots from before the vertical dock must not inherit it from another account.
+        if snap["verticalTabBar"] == nil { defaults.set(false, forKey: "verticalTabBar") }
         for key in Self.sectionUserDefaultsKeys {
             if let value = snap[key] {
                 defaults.set(value, forKey: key)

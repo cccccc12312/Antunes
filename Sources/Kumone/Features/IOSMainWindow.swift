@@ -10,6 +10,7 @@ public struct IOSMainWindow: View {
     @AppStorage("tabBarShowsLabels") private var showsTabBarLabels = false
     @ObservedObject private var toasts = ToastCenter.shared
     @StateObject private var artworkStore = NowPlayingArtworkStore()
+    @State private var safariInline: Bool?
     @Namespace private var nowPlayingTransition
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.scenePhase) private var scenePhase
@@ -27,6 +28,7 @@ public struct IOSMainWindow: View {
     @AppStorage("bottomBarIconWeight") private var bottomBarIconWeight = "thin"
     @AppStorage("bottomBarLyrics") private var lyricsOpen = true
     @AppStorage("safariTabBar") private var safariTabBar = false
+    @AppStorage("verticalTabBar") private var verticalTabBar = false
     @AppStorage("tabOrder") private var tabOrder = "home,explore,fm,search,library"
     @AppStorage("startTab") private var startTab = "library"
 
@@ -280,7 +282,7 @@ public struct IOSMainWindow: View {
     }
 
     private var usesIPadSidebar: Bool {
-        UIDevice.current.userInterfaceIdiom == .pad && showsBottomNavigation
+        UIDevice.current.userInterfaceIdiom == .pad && showsBottomNavigation && !verticalTabBar
     }
 
     @ViewBuilder
@@ -342,14 +344,26 @@ public struct IOSMainWindow: View {
         // Kumone 原版的原生底栏 + 底部 accessory 播放控制器；旧的自定义
         // 底栏、头像折叠、歌词胶囊和自绘迷你播放条都不再构建。
         Group {
-            if safariTabBar, #available(iOS 26.0, *) {
+            if !verticalTabBar, safariTabBar, #available(iOS 26.0, *) {
                 iOS26TabInterface
+            } else if #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom == .phone {
+                // 与 Safari 一样由原生 TabView 承载 zoom 转场。只保留一个宿主页，
+                // 板块平移、壁纸与浮动底栏仍由 customTabInterface 管理。
+                TabView {
+                    Tab("主页", systemImage: "house") {
+                        customTabInterface
+                            .toolbarVisibility(.hidden, for: .tabBar)
+                    }
+                }
             } else {
                 customTabInterface
             }
         }
         .coordinateSpace(name: "tabViewport")
         .background(TouchFeedbackHost())
+        .onPreferenceChange(MiniPlayerFramePreference.self) { value in
+            miniPlayerFrame = value
+        }
     }
 
     /// Attach the bottom mini-player accessory only when something is playing.
@@ -359,6 +373,7 @@ public struct IOSMainWindow: View {
     @available(iOS 26.0, *)
     private var iOS26TabInterface: some View {
         iOS26TabView
+            .environment(\.usesSafariBottomBar, true)
             .tabBarMinimizeBehavior(.onScrollDown)
             // Apply the accessory through a ViewModifier so the TabView keeps a
             // single identity across the hasCurrentTrack toggle. An if/else here
@@ -369,75 +384,40 @@ public struct IOSMainWindow: View {
             .modifier(MiniPlayerAccessoryModifier(
                 isActive: (player.miniPlayerTrack != nil),
                 transitionNamespace: nowPlayingTransition,
-                colorScheme: resolvedColorScheme
+                colorScheme: resolvedColorScheme,
+                inline: $safariInline
             ))
+            .onDisappear { safariInline = nil }
             .animation(player.activeQishuiScene == nil ? AppAnimation.standard : nil, value: player.miniPlayerTrack != nil)
-        // 放在 overlay 之后：偏好从播放条一路传到整屏，才能读到它的中线。
-        .onPreferenceChange(MiniPlayerFramePreference.self) { value in
-            miniPlayerFrame = value
-        }
-    }
-
-    @available(iOS 26.0, *)
-    private func safariLabel(_ tab: IOSTab, _ title: LocalizedStringKey) -> some View {
-        let symbol = tabIcon(tab)
-        return Label {
-            Text(title)
-        } icon: {
-            if bottomBarIconWeight != "bold" {
-                GlassTabBar.safariThinIcon(symbol, selected: selectedTab == tab)
-            } else if tab == .fm {
-                Image(uiImage: GlassTabBar.radioImage)
-            } else {
-                Image(systemName: symbol)
-            }
-        }
     }
 
     @available(iOS 26.0, *)
     private var iOS26TabView: some View {
-        TabView(selection: $selectedTab) {
-            if settings.showHome {
-                Tab(value: IOSTab.home) {
-                    tabStack(.home) { HomeView() }.tint(Theme.accent)
+        let items = visibleTabItems
+        // 4.2 的独立圆钮由系统提供，位置跟随排序后的末项，播放条只放播放控件。
+        let trailing = items.count > 1 ? items.last?.tab : nil
+        return TabView(selection: $selectedTab) {
+            ForEach(items) { item in
+                Tab(value: item.tab, role: item.tab == trailing ? .search : nil) {
+                    tabStack(item.tab) {
+                        switch item.tab {
+                        case .home: HomeView()
+                        case .explore: ExploreView()
+                        case .fm: FMView()
+                        case .search: SearchView(query: "")
+                        case .library: IOSLibraryView(showLogin: $showLogin)
+                        }
+                    }
+                    .tint(Theme.accent)
                 } label: {
-                    safariLabel(.home, "推荐")
-                }
-            }
-
-            if settings.showExplore {
-                Tab(value: IOSTab.explore) {
-                    tabStack(.explore) { ExploreView() }.tint(Theme.accent)
-                } label: {
-                    safariLabel(.explore, account.activePlatform.isExtraPlatform ? "探索" : "精选")
-                }
-            }
-
-            if settings.showFM {
-                Tab(value: IOSTab.fm) {
-                    tabStack(.fm) { FMView() }.tint(Theme.accent)
-                } label: {
-                    safariLabel(.fm, "漫游")
-                }
-            }
-
-            Tab(value: IOSTab.library) {
-                tabStack(.library) { IOSLibraryView(showLogin: $showLogin) }.tint(Theme.accent)
-            } label: {
-                safariLabel(.library, "我的")
-            }
-
-            if settings.showSearch {
-                // 保留 Safari 底栏独立的搜索入口。
-                Tab(value: IOSTab.search, role: .search) {
-                    tabStack(.search) { SearchView(query: "") }.tint(Theme.accent)
-                } label: {
-                    safariLabel(.search, "搜索")
+                    Label {
+                        Text(item.title)
+                    } icon: {
+                        SafariTabIcon(item: item, selected: selectedTab == item.tab)
+                    }
                 }
             }
         }
-        // Kumone 根控制器把 tintColor 设为其强调色（#EC4949）；Antunes
-        // 使用同一套主题红，让原生选中态跟随应用主题而不是固定黑/白。
         .tint(Theme.accent)
     }
 
@@ -478,12 +458,14 @@ public struct IOSMainWindow: View {
             let barHeight = Theme.Layout.FloatingChrome.tabBarHeight
             let bottomOffset: CGFloat = -14
             let landscapeBottomInset: CGFloat = 20
-            let chromeHeight = barHeight + (!horizontal && hasTrack && showsBottomBar
-                ? Theme.Layout.FloatingChrome.miniPlayerHeight + Theme.Layout.FloatingChrome.barSpacing : 0)
+            let chromeHeight = verticalTabBar
+                ? Theme.Layout.FloatingChrome.miniPlayerHeight
+                : barHeight + (!horizontal && hasTrack && showsBottomBar
+                    ? Theme.Layout.FloatingChrome.miniPlayerHeight + Theme.Layout.FloatingChrome.barSpacing : 0)
             let clearance = isReadingConversation
                 ? 0
-                : (hasTrack || showsBottomBar
-                    ? chromeHeight + (isLandscape ? 0 : bottomOffset) + Theme.Layout.FloatingChrome.extraPadding
+                : (verticalTabBar || hasTrack || showsBottomBar
+                    ? chromeHeight + (isLandscape || verticalTabBar ? 0 : bottomOffset) + Theme.Layout.FloatingChrome.extraPadding
                     : Theme.Layout.scrollBreathingMargin)
 
             ZStack {
@@ -513,7 +495,12 @@ public struct IOSMainWindow: View {
             .environment(\.miniPlayerFrame, miniPlayerFrame)
             .overlay(alignment: .bottom) {
                 Group {
-                if !isReadingConversation {
+                if !isReadingConversation && verticalTabBar {
+                    VerticalBottomDock(items: visibleTabItems, selection: tabSelection,
+                                       onReselect: { popToRoot($0) }, transitionNamespace: nowPlayingTransition,
+                                       bottomPadding: landscapeBottomInset, size: size)
+                        .ignoresSafeArea(.container, edges: .bottom)
+                } else if !isReadingConversation {
                 layout {
                     if hasTrack {
                         IOSMiniPlayerBar(presentation: .legacyOverlay,
@@ -741,8 +728,8 @@ public struct IOSMainWindow: View {
             && showsBottomNavigation && visibleTabItems.count >= 4
     }
 
-    private var tabBar: some View {
-        GlassTabBar(items: visibleTabItems, selection: Binding(get: { selectedTab }, set: { next in
+    private var tabSelection: Binding<IOSTab> {
+        Binding(get: { selectedTab }, set: { next in
             guard next != selectedTab else { return }
             slideRevision += 1
             let revision = slideRevision
@@ -751,7 +738,11 @@ public struct IOSMainWindow: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.39) {
                 if slideRevision == revision { departingTab = nil }
             }
-        })) { tab in
+        })
+    }
+
+    private var tabBar: some View {
+        GlassTabBar(items: visibleTabItems, selection: tabSelection) { tab in
             popToRoot(tab)
         }
         .frame(maxWidth: .infinity)
@@ -1047,15 +1038,11 @@ enum IOSTab: String, Hashable {
 }
 
 extension IOSMainWindow {
-    private func tabIcon(_ tab: IOSTab) -> String {
-        tabItems.first { $0.tab == tab }?.icon ?? "questionmark"
-    }
-
     private var tabItems: [GlassTabBar.Item] {
         let bold = bottomBarIconWeight == "bold"
         return [
             .init(tab: .home, title: "推荐", icon: bold ? "house.fill" : "house"),
-            .init(tab: .explore, title: "精选", icon: bold ? "square.grid.2x2.fill" : "square.grid.2x2"),
+            .init(tab: .explore, title: account.activePlatform.isExtraPlatform ? "探索" : "精选", icon: bold ? "square.grid.2x2.fill" : "square.grid.2x2"),
             .init(tab: .fm, title: "漫游", icon: bold ? "dot.radiowaves.right" : "dot.radiowaves.left.and.right"),
             .init(tab: .search, title: "搜索", icon: "magnifyingglass"),
             .init(tab: .library, title: "我的", icon: bold ? "person.crop.circle.fill" : "person"),
@@ -1154,13 +1141,183 @@ private struct NowPlayingLoginPresenter: ViewModifier {
     }
 }
 
+// MARK: - 竖式底栏
+
+private struct VerticalBottomDock: View {
+    let items: [GlassTabBar.Item]
+    @Binding var selection: IOSTab
+    let onReselect: (IOSTab) -> Void
+    let transitionNamespace: Namespace.ID
+    let bottomPadding: CGFloat
+    /// Measured by `InterfaceSizeKey` outside the dock. Keeping the dock free
+    /// of its own full-screen `GeometryReader` is important: the mini player is
+    /// also the iOS 18 zoom-transition source, and a source hosted inside that
+    /// reader makes the system scale the reader's whole-screen host (the home
+    /// page) while the player is presented.
+    let size: CGSize
+    @EnvironmentObject private var player: PlayerService
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var expanded = false
+    @State private var accounts = false
+    private let diameter = Theme.Layout.FloatingChrome.miniPlayerHeight
+
+    var body: some View {
+            let inset: CGFloat = size.width < 360 ? 10 : 18
+            let playerWidth = max(0, size.width - inset * 2 - diameter - 8)
+            let railBottom = bottomPadding + diameter + 8
+            ZStack(alignment: .bottomTrailing) {
+                if expanded || accounts {
+                    Color.clear.contentShape(Rectangle())
+                        .onTapGesture {
+                            expanded = false
+                            accounts = false
+                        }
+                        .accessibilityHidden(true)
+                }
+
+                HStack(spacing: 8) {
+                    if player.miniPlayerTrack != nil {
+                        IOSMiniPlayerBar(presentation: .legacyOverlay, overlayHeight: diameter,
+                                         verticalWidth: playerWidth)
+                            .nowPlayingTransitionSource(in: transitionNamespace)
+                            .background {
+                                GeometryReader { proxy in
+                                    Color.clear.preference(key: MiniPlayerFramePreference.self,
+                                                           value: proxy.frame(in: .global))
+                                }
+                            }
+                    } else {
+                        Spacer(minLength: 0)
+                    }
+                    trigger
+                }
+                .padding(.horizontal, inset)
+                .padding(.bottom, bottomPadding)
+
+                if expanded {
+                    rail(available: size.height - railBottom - 12)
+                        .transition(reduceMotion ? .opacity : .scale(scale: 0.15, anchor: .bottom).combined(with: .opacity))
+                        .padding(.trailing, inset - 4)
+                        .padding(.bottom, railBottom)
+                }
+
+                if accounts {
+                    QuickAccountList(showQuickAccountPopover: $accounts, hugsContent: true)
+                        .compatGlass(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+                        .padding(.trailing, inset)
+                        .padding(.bottom, railBottom)
+                        .transition(reduceMotion ? .opacity : .scale(scale: 0.92, anchor: .bottomTrailing).combined(with: .opacity))
+                        .zIndex(1)
+                }
+            }
+            .frame(width: size.width, height: size.height, alignment: .bottomTrailing)
+            .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86), value: expanded)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: accounts)
+    }
+
+    private func rail(available: CGFloat) -> some View {
+        let count = CGFloat(max(1, items.count))
+        let row = min(diameter, max(44, (available - 8) / count))
+        let buttons = VStack(spacing: 0) {
+            ForEach(items) { item in
+                let selected = selection == item.tab
+                Button {
+                    expanded = false
+                    if selected { onReselect(item.tab) } else { selection = item.tab }
+                } label: {
+                    Group {
+                        if #available(iOS 26.0, *) {
+                            SafariTabIcon(item: item, selected: selected)
+                        } else if item.icon == "dot.radiowaves.right" {
+                            Image(uiImage: GlassTabBar.radioImage)
+                        } else {
+                            Image(systemName: item.icon)
+                        }
+                    }
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(selected ? Theme.accent : Color.primary)
+                    .frame(width: diameter, height: row)
+                    .background { if selected { Circle().fill(Color.primary.opacity(0.09)) } }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(item.title))
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        return Group {
+            if row * count + 8 > available {
+                ScrollView(showsIndicators: false) { buttons }
+                    .frame(width: diameter, height: max(44, available - 8))
+            } else {
+                buttons
+            }
+        }
+        .padding(4)
+        .compatGlass(in: Capsule())
+        .accessibilityAction(.escape) { expanded = false }
+    }
+
+    private func openAccounts() {
+        expanded = false
+        accounts.toggle()
+    }
+
+    private var trigger: some View {
+        Image(systemName: "house.fill")
+            .font(.system(size: 23, weight: .semibold))
+            .foregroundStyle(Theme.accent)
+            .frame(width: diameter, height: diameter)
+            .compatGlass(interactive: true, in: Circle())
+            .contentShape(Circle())
+            .gesture(LongPressGesture(minimumDuration: 0.4).exclusively(before: TapGesture())
+                .onEnded { gesture in
+                    switch gesture {
+                    case .first: openAccounts()
+                    case .second:
+                        if accounts {
+                            accounts = false
+                        } else {
+                            expanded.toggle()
+                        }
+                    }
+                })
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(expanded ? "收起板块" : "展开板块")
+            .accessibilityHint("长按切换账号")
+            .accessibilityAction { expanded.toggle() }
+            .accessibilityAction(named: Text("切换账号")) {
+                expanded = false
+                accounts = true
+            }
+    }
+}
+
 // MARK: - Mini player bar for iOS
+
+@available(iOS 26.0, *)
+private struct SafariTabIcon: View {
+    let item: GlassTabBar.Item
+    let selected: Bool
+    @AppStorage("bottomBarIconWeight") private var weight = "thin"
+
+    var body: some View {
+        if weight != "bold" {
+            GlassTabBar.safariThinIcon(item.icon, selected: selected)
+        } else if item.tab == .fm {
+            Image(uiImage: GlassTabBar.radioImage)
+        } else {
+            Image(systemName: item.icon)
+        }
+    }
+}
 
 @available(iOS 26.0, *)
 private struct MiniPlayerAccessoryModifier: ViewModifier {
     let isActive: Bool
     let transitionNamespace: Namespace.ID
     let colorScheme: ColorScheme
+    @Binding var inline: Bool?
 
     @ViewBuilder
     func body(content: Content) -> some View {
@@ -1175,7 +1332,7 @@ private struct MiniPlayerAccessoryModifier: ViewModifier {
     }
 
     private var accessory: some View {
-        IOSMiniPlayerAccessory(transitionNamespace: transitionNamespace)
+        IOSMiniPlayerAccessory(transitionNamespace: transitionNamespace, inline: $inline)
             .environment(\.colorScheme, colorScheme)
     }
 }
@@ -1183,15 +1340,15 @@ private struct MiniPlayerAccessoryModifier: ViewModifier {
 @available(iOS 26.0, *)
 private struct IOSMiniPlayerAccessory: View {
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
-    @State private var lastKnownPlacementIsInline: Bool?
     let transitionNamespace: Namespace.ID
+    @Binding var inline: Bool?
 
     var body: some View {
         KumoneSafariMiniPlayer(presentation: presentation)
             // Match the complete system accessory, never only its artwork.
             .nowPlayingTransitionSource(in: transitionNamespace)
             .onChange(of: placementIsInline, initial: true) { _, isInline in
-                if let isInline { lastKnownPlacementIsInline = isInline }
+                if let isInline, inline != isInline { inline = isInline }
             }
     }
 
@@ -1202,7 +1359,7 @@ private struct IOSMiniPlayerAccessory: View {
     private var presentation: IOSMiniPlayerBar.Presentation {
         NowPlayingPresentationMetrics.shouldUseInlineMiniPlayerLayout(
             placementIsInline: placementIsInline,
-            lastKnownPlacementIsInline: lastKnownPlacementIsInline
+            lastKnownPlacementIsInline: inline
         ) ? .inlineAccessory : .bottomAccessory
     }
 }
@@ -1379,6 +1536,7 @@ struct IOSMiniPlayerBar: View {
     @Environment(\.openDestination) private var openDestination
     let presentation: Presentation
     var overlayHeight: CGFloat? = nil
+    var verticalWidth: CGFloat? = nil
     var onToggleLyrics: (() -> Void)?
     /// 横屏时和歌词、板块胶囊共用同一个玻璃容器，会让靠得够近的两片玻璃吸在一起。
     var morphNamespace: Namespace.ID? = nil
@@ -1445,8 +1603,13 @@ struct IOSMiniPlayerBar: View {
         }
     }
 
+    private var transportWidth: CGFloat {
+        guard let verticalWidth else { return 44 }
+        return min(44, max(32, (verticalWidth - 112) / 4))
+    }
+
     private var content: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: verticalWidth == nil ? 4 : 0) {
             summarySlot
                 .accessibilityIdentifier("mini-player-now-playing")
 
@@ -1455,9 +1618,9 @@ struct IOSMiniPlayerBar: View {
                 // 漫游里"上一首"没有意义：这一格换成删除，把当前这首从漫游里剔掉。
                 Button(action: player.isFMMode ? player.fmTrash : player.previous) {
                     Image(systemName: player.isFMMode ? "trash" : "backward.fill")
-                        .font(.system(size: 19, weight: .heavy))
+                        .font(.system(size: transportWidth < 40 ? 16 : 19, weight: .heavy))
                         .foregroundStyle(.primary)
-                        .frame(width: 44, height: 44)
+                        .frame(width: transportWidth, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.pressable)
@@ -1466,9 +1629,9 @@ struct IOSMiniPlayerBar: View {
 
             Button(action: player.togglePlayPause) {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 19, weight: .heavy))
+                    .font(.system(size: transportWidth < 40 ? 16 : 19, weight: .heavy))
                     .foregroundStyle(.primary)
-                    .frame(width: 44, height: 44)
+                    .frame(width: transportWidth, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.pressable)
@@ -1477,9 +1640,9 @@ struct IOSMiniPlayerBar: View {
             if !presentation.isInline {
                 Button(action: player.next) {
                     Image(systemName: "forward.fill")
-                        .font(.system(size: 19, weight: .heavy))
+                        .font(.system(size: transportWidth < 40 ? 16 : 19, weight: .heavy))
                         .foregroundStyle(.primary)
-                        .frame(width: 44, height: 44)
+                        .frame(width: transportWidth, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.pressable)
@@ -1491,7 +1654,7 @@ struct IOSMiniPlayerBar: View {
                     Image(systemName: "list.bullet")
                         .font(.system(size: 18, weight: .heavy))
                         .foregroundStyle(.primary)
-                        .frame(width: 44, height: 44)
+                        .frame(width: transportWidth, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.pressable)
@@ -1499,8 +1662,8 @@ struct IOSMiniPlayerBar: View {
                 .accessibilityIdentifier("mini-player-queue")
             }
         }
-        .padding(.leading, 12)
-        .padding(.trailing, 6)
+        .padding(.leading, verticalWidth == nil ? 12 : 8)
+        .padding(.trailing, verticalWidth == nil ? 6 : 4)
         .padding(.vertical, 4)
         .frame(maxWidth: .infinity)
     }
@@ -1584,6 +1747,175 @@ struct IOSMiniPlayerBar: View {
 }
 
 // MARK: - iOS Library View
+
+private struct QuickAccountList: View {
+    @Binding var showQuickAccountPopover: Bool
+    var hugsContent: Bool = false
+    @EnvironmentObject private var account: AccountStore
+    @ObservedObject private var qqAuth = QQMusicAuth.shared
+    @ObservedObject private var extraAuth = ExtraPlatformAuthStore.shared
+
+    private struct QuickAccountItem: Identifiable {
+        let id: String
+        let nickname: String
+        let platformLabel: String
+        let avatarURL: URL?
+        let isActive: Bool
+        /// 这份保存的登录已经被平台判成过期，需要在名字后面提示重新登录。
+        var isExpired: Bool = false
+        let onSelect: () -> Void
+    }
+
+    private var quickAccountItems: [QuickAccountItem] {
+        var items: [QuickAccountItem] = []
+        for saved in account.savedAccounts {
+            let isActive = account.hasAuthCookie && account.authenticatedAccountID == saved.id
+            items.append(QuickAccountItem(
+                id: "ne:\(saved.id)",
+                nickname: saved.nickname.isEmpty ? "网易云账号" : saved.nickname,
+                platformLabel: "网易云",
+                avatarURL: saved.avatarUrl?.resizedImageURL(80),
+                isActive: isActive,
+                isExpired: AccountSessionHealth.isExpired(platform: .netease, id: String(saved.id)),
+                onSelect: {
+                    showQuickAccountPopover = false
+                    guard !isActive else { return }
+                    Task {
+                        do {
+                            try await account.switchSavedAccount(saved.id)
+                        } catch {
+                            ToastCenter.shared.show("切换失败：\(error.localizedDescription)")
+                        }
+                    }
+                }
+            ))
+        }
+        for saved in qqAuth.savedAccounts {
+            let isActive = !account.hasAuthCookie && qqAuth.isLoggedIn && qqAuth.uin == saved.id
+            items.append(QuickAccountItem(
+                id: "qq:\(saved.id)",
+                nickname: saved.nickname.isEmpty ? "QQ音乐用户" : saved.nickname,
+                platformLabel: "QQ 音乐",
+                avatarURL: URL(string: saved.avatarURL),
+                isActive: isActive,
+                isExpired: AccountSessionHealth.isExpired(platform: .qq, id: saved.id),
+                onSelect: {
+                    showQuickAccountPopover = false
+                    guard !isActive else { return }
+                    Task {
+                        do {
+                            try await qqAuth.switchAccount(saved.id)
+                            await qqAuth.refreshLibrary()
+                            ToastCenter.shared.show("已切换至 QQ 音乐")
+                        } catch {
+                            ToastCenter.shared.show("切换失败：\(error.localizedDescription)")
+                        }
+                    }
+                }
+            ))
+        }
+        for saved in extraAuth.savedAccounts {
+            let isActive = !account.hasAuthCookie && !qqAuth.isLoggedIn && extraAuth.isLoggedIn && extraAuth.activeAccountID == saved.id
+            items.append(QuickAccountItem(
+                id: "ex:\(saved.id)",
+                nickname: saved.nickname.isEmpty ? "\(saved.platform.displayName)用户" : saved.nickname,
+                platformLabel: saved.platform.displayName,
+                avatarURL: URL(string: saved.avatarURL),
+                isActive: isActive,
+                isExpired: AccountSessionHealth.isExpired(platform: saved.platform, id: saved.userID),
+                onSelect: {
+                    showQuickAccountPopover = false
+                    guard !isActive else { return }
+                    Task {
+                        do {
+                            try await extraAuth.switchAccount(saved.id)
+                            ToastCenter.shared.show("已切换至 \(saved.platform.displayName)")
+                        } catch {
+                            ToastCenter.shared.show("切换失败：\(error.localizedDescription)")
+                        }
+                    }
+                }
+            ))
+        }
+        return items.sorted { lhs, rhs in
+            if lhs.isActive != rhs.isActive { return lhs.isActive }
+            return false
+        }
+    }
+
+    @ViewBuilder
+    var body: some View {
+        let items = quickAccountItems
+        let rows = VStack(spacing: 2) {
+            if items.isEmpty {
+                Text("暂无已登录账号")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+            } else {
+                ForEach(items) { item in
+                    Button(action: item.onSelect) {
+                        HStack(spacing: 10) {
+                            if let avatarURL = item.avatarURL {
+                                CachedAsyncImage(url: avatarURL, animated: false)
+                                    .frame(width: 30, height: 30)
+                                    .clipShape(Circle())
+                            } else {
+                                Image(systemName: "person.crop.circle.fill")
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(width: 30, height: 30)
+                                    .foregroundStyle(.secondary)
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.nickname)
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                if item.isExpired {
+                                    Text("（登录过期，请重新登录）")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(.orange)
+                                        .lineLimit(1)
+                                }
+                                Text(item.platformLabel)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                            if item.isActive {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(Theme.accent)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 9)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(6)
+        let content = ViewThatFits(in: .vertical) {
+            rows.fixedSize(horizontal: false, vertical: true)
+            ScrollView { rows }
+        }
+        .frame(width: 244)
+        .frame(maxHeight: 340)
+        .fixedSize(horizontal: true, vertical: hugsContent)
+
+        if #available(iOS 16.4, *) {
+            content.presentationCompactAdaptation(.popover)
+        } else {
+            content
+        }
+    }
+}
 
 struct IOSLibraryView: View {
     @AppStorage("showQuickAccount") private var showQuickAccount = true
@@ -1960,160 +2292,6 @@ struct IOSLibraryView: View {
         }
     }
 
-    private struct QuickAccountItem: Identifiable {
-        let id: String
-        let nickname: String
-        let platformLabel: String
-        let avatarURL: URL?
-        let isActive: Bool
-        /// 这份保存的登录已经被平台判成过期，需要在名字后面提示重新登录。
-        var isExpired: Bool = false
-        let onSelect: () -> Void
-    }
-
-    private var quickAccountItems: [QuickAccountItem] {
-        var items: [QuickAccountItem] = []
-        for saved in account.savedAccounts {
-            let isActive = account.hasAuthCookie && account.authenticatedAccountID == saved.id
-            items.append(QuickAccountItem(
-                id: "ne:\(saved.id)",
-                nickname: saved.nickname.isEmpty ? "网易云账号" : saved.nickname,
-                platformLabel: "网易云",
-                avatarURL: saved.avatarUrl?.resizedImageURL(80),
-                isActive: isActive,
-                isExpired: AccountSessionHealth.isExpired(platform: .netease, id: String(saved.id)),
-                onSelect: {
-                    showQuickAccountPopover = false
-                    guard !isActive else { return }
-                    Task {
-                        do {
-                            try await account.switchSavedAccount(saved.id)
-                        } catch {
-                            ToastCenter.shared.show("切换失败：\(error.localizedDescription)")
-                        }
-                    }
-                }
-            ))
-        }
-        for saved in qqAuth.savedAccounts {
-            let isActive = !account.hasAuthCookie && qqAuth.isLoggedIn && qqAuth.uin == saved.id
-            items.append(QuickAccountItem(
-                id: "qq:\(saved.id)",
-                nickname: saved.nickname.isEmpty ? "QQ音乐用户" : saved.nickname,
-                platformLabel: "QQ 音乐",
-                avatarURL: URL(string: saved.avatarURL),
-                isActive: isActive,
-                isExpired: AccountSessionHealth.isExpired(platform: .qq, id: saved.id),
-                onSelect: {
-                    showQuickAccountPopover = false
-                    guard !isActive else { return }
-                    Task {
-                        do {
-                            try await qqAuth.switchAccount(saved.id)
-                            await qqAuth.refreshLibrary()
-                            ToastCenter.shared.show("已切换至 QQ 音乐")
-                        } catch {
-                            ToastCenter.shared.show("切换失败：\(error.localizedDescription)")
-                        }
-                    }
-                }
-            ))
-        }
-        for saved in extraAuth.savedAccounts {
-            let isActive = !account.hasAuthCookie && !qqAuth.isLoggedIn && extraAuth.isLoggedIn && extraAuth.activeAccountID == saved.id
-            items.append(QuickAccountItem(
-                id: "ex:\(saved.id)",
-                nickname: saved.nickname.isEmpty ? "\(saved.platform.displayName)用户" : saved.nickname,
-                platformLabel: saved.platform.displayName,
-                avatarURL: URL(string: saved.avatarURL),
-                isActive: isActive,
-                isExpired: AccountSessionHealth.isExpired(platform: saved.platform, id: saved.userID),
-                onSelect: {
-                    showQuickAccountPopover = false
-                    guard !isActive else { return }
-                    Task {
-                        do {
-                            try await extraAuth.switchAccount(saved.id)
-                            ToastCenter.shared.show("已切换至 \(saved.platform.displayName)")
-                        } catch {
-                            ToastCenter.shared.show("切换失败：\(error.localizedDescription)")
-                        }
-                    }
-                }
-            ))
-        }
-        return items.sorted { lhs, rhs in
-            if lhs.isActive != rhs.isActive { return lhs.isActive }
-            return false
-        }
-    }
-
-    @ViewBuilder
-    private var quickAccountPopoverContent: some View {
-        let content = VStack(spacing: 2) {
-            if quickAccountItems.isEmpty {
-                Text("暂无已登录账号")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-            } else {
-                ForEach(quickAccountItems) { item in
-                    Button(action: item.onSelect) {
-                        HStack(spacing: 10) {
-                            if let avatarURL = item.avatarURL {
-                                CachedAsyncImage(url: avatarURL, animated: false)
-                                    .frame(width: 30, height: 30)
-                                    .clipShape(Circle())
-                            } else {
-                                Image(systemName: "person.crop.circle.fill")
-                                    .resizable()
-                                    .scaledToFit()
-                                    .frame(width: 30, height: 30)
-                                    .foregroundStyle(.secondary)
-                            }
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.nickname)
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                if item.isExpired {
-                                    Text("（登录过期，请重新登录）")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(.orange)
-                                        .lineLimit(1)
-                                }
-                                Text(item.platformLabel)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                            Spacer(minLength: 4)
-                            if item.isActive {
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(Theme.accent)
-                            }
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 9)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
-        .padding(6)
-        .frame(width: 244)
-
-        if #available(iOS 16.4, *) {
-            content.presentationCompactAdaptation(.popover)
-        } else {
-            content
-        }
-    }
-
     @Environment(\.presentSettingsSheet) private var presentSettingsSheet
     @Environment(\.openSearch) private var openSearch
     @EnvironmentObject private var settings: SettingsManager
@@ -2200,7 +2378,7 @@ struct IOSLibraryView: View {
                     }
                     .accessibilityLabel("快速切换账号")
                     .popover(isPresented: $showQuickAccountPopover, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
-                        quickAccountPopoverContent
+                        QuickAccountList(showQuickAccountPopover: $showQuickAccountPopover)
                     }
                     }
                     // 私信入口只留给网易云：QQ 音乐那套顶栏不放私信。

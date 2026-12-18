@@ -1016,7 +1016,7 @@ enum MusicAPI {
             // 下载接口这一档给不了、或偷偷降到别的档：问播放接口要这一档的直链，
             // 播放能拿到母带，下载就跟着拿母带。
             if let player = await playerURLDownloadResource(track: track, level: candidate,
-                                                             accountScope: accountScope) {
+                                                             accountScope: accountScope, client: client) {
                 let servedRank = (AudioQuality(rawValue: player.descriptor.identity.quality) ?? .exhigh).qualityRank
                 if servedRank >= requestedRank { return player }
                 if lowerFallback == nil { lowerFallback = player }
@@ -1045,15 +1045,18 @@ enum MusicAPI {
     /// 用「播放接口」的直链做下载源。播放能拿到、下载接口拿不到的档位（网易云母带）
     /// 靠这条兜住：字节从同一条 CDN 拉，档位按播放接口回报的实际档位记录。
     private static func playerURLDownloadResource(track: Track, level: String,
-                                                 accountScope: String) async -> OfflineAudioResource? {
+                                                 accountScope: String, client: MusicClient) async -> OfflineAudioResource? {
         guard track.duration > 0,
-              let data = (try? await songURL(ids: [track.id], level: level))?.first,
+              let data = (try? await songURLRetrying(ids: [track.id], level: level, using: client, useActivePlatform: false))?.first,
               data.id == track.id, data.code == 200, data.freeTrialInfo == nil,
               let raw = data.url, let url = URL(string: raw), !url.isFileURL else { return nil }
-        let quality = data.level ?? level
+        let quality = data.level.flatMap(AudioQuality.init(rawValue:))?.rawValue
+            ?? data.servedQualityLevel(forRequested: "lossless")
+        // 优先使用接口返回的完整文件大小，部分母带 CDN 不接受 HEAD。
+        let expected: Int64? = data.size > 4096 ? Int64(data.size) : await remoteByteCount(of: url)
         guard let format = data.type.flatMap({ OfflineAudioFormat(rawValue: $0.lowercased()) })
                 ?? OfflineAudioFormat(rawValue: url.pathExtension.lowercased()),
-              let byteCount = await remoteByteCount(of: url),
+              let byteCount = expected,
               byteCount > 4_096, byteCount <= 2_000_000_000 else { return nil }
         let identity = OfflineAudioIdentity(
             accountScope: accountScope, trackID: track.id, source: playbackSourceTag,
@@ -1141,14 +1144,14 @@ enum MusicAPI {
     }
 
     /// 下载用的音质回落链：从请求档位一路降到「标准」。
-    /// 不含 jyeffect/sky/jymaster 这类沉浸声档位——它们对下载没有意义。
     static func downloadFallbackLevels(from level: String) -> [String] {
         playbackFallbackLevels(from: level == "higher" ? "exhigh" : level)
     }
 
     static func songDownloadURL(id: Int, level: String, client: MusicClient = .shared) async throws -> SongURLData {
         struct Response: Decodable { let data: SongURLData? }
-        var payload: [String: Any] = ["id": id, "level": level, "immerseType": "c51"]
+        var payload: [String: Any] = ["id": id, "level": level, "encodeType": "flac"]
+        if level == "sky" { payload["immerseType"] = "c51" }
         let body = try await client.eapi("/song/enhance/download/url/v1", payload)
         let response = try client.decoded(Response.self, from: body)
         guard let data = response.data else { throw OfflineAudioError.unavailable }
@@ -1161,7 +1164,8 @@ enum MusicAPI {
         if data.freeTrialInfo != nil { throw OfflineAudioError.needsMembership }
         guard data.id == track.id, data.code == 200,
               let md5 = data.md5?.lowercased(),
-              let quality = data.level ?? requestedQuality,
+              let quality = data.level.flatMap(AudioQuality.init(rawValue:))?.rawValue
+                ?? requestedQuality.map({ data.servedQualityLevel(forRequested: $0 == "jymaster" ? "lossless" : $0) }),
               let format = data.type.flatMap({ OfflineAudioFormat(rawValue: $0.lowercased()) }),
               let rawURL = data.url, var components = URLComponents(string: rawURL),
               ["http", "https"].contains(components.scheme?.lowercased() ?? ""),

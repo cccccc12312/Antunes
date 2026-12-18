@@ -181,6 +181,9 @@ struct AppleMusicNowPlayingView: View {
         .onChange(of: player.isPlaying) { _ in
             registerActivity()
         }
+        .onChange(of: settings.hideTransportWhilePlaying) { _ in
+            registerActivity()
+        }
         .onChange(of: voiceOverEnabled) { _ in
             registerActivity()
         }
@@ -192,7 +195,7 @@ struct AppleMusicNowPlayingView: View {
             }
         }
         .task(id: controlsActivityGeneration) {
-            guard !showsArtwork, player.isPlaying,
+            guard settings.hideTransportWhilePlaying, !showsArtwork, player.isPlaying,
                   usesLyricsInterface, !controlsCollapsed, !voiceOverEnabled,
                   !controlsInteractionActive else { return }
             do { try await Task.sleep(for: .seconds(3)) } catch { return }
@@ -370,7 +373,15 @@ struct AppleMusicNowPlayingView: View {
             .allowsHitTesting(!showsFullControls || !controlsCollapsed)
             .accessibilityHidden(showsFullControls && controlsCollapsed)
             .background {
-                Color.clear.contentShape(Rectangle()).onTapGesture {}
+                // 隐藏后保留原操控栏的点击区域，避免点到后面的歌词。
+                Color.clear
+                    .frame(width: showsFullControls && controlsCollapsed ? size.width : controlsWidth)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        guard controlsCollapsed, usesLyricsInterface,
+                              Date() >= suppressLyricsTapUntil else { return }
+                        registerActivity()
+                    }
             }
             .background {
                 AppleMusicControlsTouchObserver(isEnabled: !controlsCollapsed) { active in
@@ -833,6 +844,9 @@ struct AppleMusicNowPlayingView: View {
             } label: {
                 Label("歌词显示", systemImage: "textformat.size")
             }
+            Toggle(isOn: $settings.hideTransportWhilePlaying) {
+                Label("播放时收起操控栏", systemImage: "rectangle.compress.vertical")
+            }
             Toggle(isOn: $artworkFlow) {
                 Label("背景流光", systemImage: "sparkles")
             }
@@ -954,7 +968,7 @@ struct AppleMusicNowPlayingView: View {
     }
 
     private func toggleControlsFromTap() {
-        guard !controlsCollapsed, usesLyricsInterface,
+        guard settings.hideTransportWhilePlaying, !controlsCollapsed, usesLyricsInterface,
               !voiceOverEnabled, !controlsInteractionActive else {
             registerActivity()
             return
@@ -969,7 +983,7 @@ struct AppleMusicNowPlayingView: View {
         if visible {
             registerActivity()
         } else {
-            guard player.isPlaying, usesLyricsInterface,
+            guard settings.hideTransportWhilePlaying, player.isPlaying, usesLyricsInterface,
                   !voiceOverEnabled, !controlsCollapsed, !controlsInteractionActive else { return }
             controlsActivityGeneration &+= 1
             withAnimation(AppleMusicMotion.interface(duration: 0.34, reduced: reduceMotion)) {

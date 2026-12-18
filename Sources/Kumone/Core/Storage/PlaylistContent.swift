@@ -101,13 +101,13 @@ final class PlaylistContent: ObservableObject {
         defer { if generation == loadGeneration { isLoading = false; isLoadingMore = false; isRefreshing = false } }
         // Without an account scope (the profile is still loading, or failed to)
         // there is no snapshot to read or write; the network still answers.
-        if !skipSnapshot, let scope, let snapshots {
+        if !skipSnapshot || !allowNetwork, let scope, let snapshots {
             var saved = snapshots.cachedSnapshot(id: playlistID, scope: storageScope(scope))
             if saved == nil { saved = await snapshots.load(id: playlistID, scope: storageScope(scope)) }
             guard valid(generation, scope: scope) else { return }
             if let saved {
                 let saved = applyingRecommendations(to: saved)
-                if let artworkSize {
+                if allowNetwork, let artworkSize {
                     await warmLeadingArtwork(saved.detail.tracks, size: artworkSize)
                     guard valid(generation, scope: scope) else { return }
                 }

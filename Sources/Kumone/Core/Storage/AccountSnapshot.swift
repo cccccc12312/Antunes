@@ -14,6 +14,18 @@ struct AccountSnapshotStorage {
     static let shared = AccountSnapshotStorage(url: KumonePaths.applicationSupport.appendingPathComponent("account-snapshot.json"))
     let url: URL
 
+    static func netease(_ userID: Int) -> AccountSnapshotStorage {
+        AccountSnapshotStorage(url: KumonePaths.applicationSupport
+            .appendingPathComponent("netease-snapshots/\(userID).json"))
+    }
+
+    func library(for userID: Int) -> AccountSnapshot? {
+        guard let data = try? Data(contentsOf: url),
+              let snapshot = try? JSONDecoder().decode(AccountSnapshot.self, from: data),
+              snapshot.profile.userId == userID else { return nil }
+        return snapshot
+    }
+
     static func forExtraAccount(_ accountID: String) -> AccountSnapshotStorage {
         let safe = accountID.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression)
         let dir = KumonePaths.applicationSupport.appendingPathComponent("extra-snapshots", isDirectory: true)

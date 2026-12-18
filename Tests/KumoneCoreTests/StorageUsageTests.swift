@@ -21,6 +21,32 @@ struct StorageUsageTests {
         return Int64(info.totalFileAllocatedSize ?? info.fileAllocatedSize ?? info.fileSize ?? 0)
     }
 
+    @Test func documentsHardLinkIsCountedOnceAsDownload() async throws {
+        let fm = FileManager.default
+        let base = root()
+        defer { try? fm.removeItem(at: base) }
+        let support = base.appendingPathComponent("Support")
+        let downloads = support.appendingPathComponent("downloads")
+        let docs = base.appendingPathComponent("Documents")
+        for dir in [downloads, docs] { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+        let original = downloads.appendingPathComponent("track.audio")
+        let mirror = docs.appendingPathComponent("track.flac")
+        let copy = docs.appendingPathComponent("independent.flac")
+        let data = Data(repeating: 42, count: 65536)
+        try data.write(to: original)
+        try fm.linkItem(at: original, to: mirror)
+        try data.write(to: copy)
+        let reader = StorageUsageReader(roots: [docs, support, downloads], imageDirectory: base.appendingPathComponent("images"),
+                                        musicCacheDirectories: [], downloadDirectory: downloads, volumeURL: base)
+        let result = await reader.read(audioFiles: [.init(url: original, accountScope: "other")], accountScope: "current")
+        let downloaded = try size(original)
+        let independent = try size(copy)
+        #expect(result[.downloads] == downloaded)
+        #expect(result.otherAccountDownloads == downloaded)
+        #expect(result[.appData] == independent)
+        #expect(result.appBytes == downloaded + independent)
+    }
+
     @Test func storageBarUsesOneCapacityAndClampsInvalidInputs() {
         let capacity = DeviceStorageCapacity(total: 100, available: 20)
         #expect(capacity.fractions(appBytes: 10) == [0.1, 0.7, 0.2])

@@ -29,9 +29,63 @@ struct DailySongsView: View {
         }
     }
 
+    #if os(iOS)
+    var coverPreference = CollectionCoverPreference()
+    #endif
+
     var body: some View {
+        Group {
+            #if os(iOS)
+            GeometryReader { geo in
+                if !roaming, HomeView.splitsLandscape(geo.size),
+                   coverPreference.style(landscape: true) == "coverFlow",
+                   !tracks.isEmpty, !isLoading, errorMessage == nil {
+                    dailyCovers(width: geo.size.width)
+                } else {
+                    listContent
+                }
+            }
+            #else
+            listContent
+            #endif
+        }
+        .task { await load() }
+        .refreshable { await load(force: true) }
+    }
+
+    #if os(iOS)
+    private func dailyCovers(width: CGFloat) -> some View {
+        GradientCollectionPage(
+            width: width, landscapeLeftWidth: max(240, min(420, width * 0.42)),
+            coverURL: nil, style: .coverFlow, portraitSquareCover: true,
+            coverFlowItems: tracks.map {
+                CoverFlowStripItem(id: String($0.id), coverURL: $0.album.picUrl?.resizedImageURL(768),
+                                   title: $0.name, subtitle: $0.artistNames)
+            },
+            coverFlowOpen: { index in
+                guard tracks.indices.contains(index) else { return }
+                player.play(tracks: tracks, source: receipt == nil ? .none : .daily,
+                            startAt: tracks[index], context: receipt)
+            },
+            title: String(localized: "每日推荐"), author: platform.displayName, description: nil,
+            play: { player.play(tracks: tracks, source: receipt == nil ? .none : .daily, context: receipt) },
+            shuffle: { player.playShuffled(tracks: tracks, source: receipt == nil ? .none : .daily, context: receipt) }
+        ) { EmptyView() } rows: { EmptyView() }
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { Task { await load(force: true) } } label: {
+                    Label("刷新每日推荐", systemImage: "arrow.clockwise")
+                }
+            }
+        }
+    }
+    #endif
+
+    private var listContent: some View {
         let displayed = isLoading || errorMessage != nil ? [] : tracks
-        TrackListScrollView(trackIDs: displayed.map(\.id)) {
+        return TrackListScrollView(trackIDs: displayed.map(\.id)) {
             VStack(alignment: .leading, spacing: 20) {
                 header
                     .padding(.horizontal, Theme.Layout.contentInset)
@@ -63,8 +117,6 @@ struct DailySongsView: View {
             PlayerClearanceSpacer()
         }
         .navigationTitle(title)
-        .task { await load() }
-        .refreshable { await load(force: true) }
     }
 
     @ViewBuilder

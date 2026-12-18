@@ -1252,7 +1252,7 @@ final class PlayerService: ObservableObject {
                 : nil
             if lease == nil {
                 lease = await acquireOfflineLease(for: track, generation: generation, reusing: localLease,
-                                                  preferredQuality: preferred, anyQuality: false)
+                                                  preferredQuality: preferred, anyQuality: usesOfflineQueue)
             }
             if let lease {
                 await playOfflineFile(lease, for: track, generation: generation, resumeAt: resumeAt)
@@ -2670,7 +2670,11 @@ final class PlayerService: ObservableObject {
     var qualityPlatform: MusicPlatform? {
         if let key = customSourcePlatform, let platform = MusicPlatform(lxKey: key) { return platform }
         if let tag = borrowedPlatform, let platform = MusicPlatform(displayTag: tag) { return platform }
-        if playingOffline, let scope = offlineAccountScope, let platform = MusicPlatform(scope: scope) { return platform }
+        if playingOffline, let track = currentTrack {
+            if let source = track.platformSong?.source { return source.platform }
+            if track.album.qqMid != nil || QQMusicAuth.shared.trackMeta(for: track.id) != nil { return .qq }
+            return .netease
+        }
         return Theme.activePlatform
     }
 
@@ -2771,8 +2775,7 @@ final class PlayerService: ObservableObject {
         playingOffline = true
         borrowedPlatform = nil
         customSourcePlatform = nil
-        // 标签要写得出「本地 无损」：始终沿用下载声明的官方/音源档位，不做实测覆写。
-        servedQuality = lease.descriptor.identity.quality
+        servedQuality = lease.localQuality
         if isLocalFLACFile(lease.url, formatHint: lease.descriptor.identity.format) {
             installLocalFLACFile(
                 lease.url,
@@ -3378,10 +3381,10 @@ private extension PlayerService {
     func mixURL(_ deck: MixDeck) async -> URL? {
         let track = deck.candidate.track
         if let lease = await acquireOfflineLease(for: track, generation: deck.generation,
-                                                 preferredQuality: deck.preferred, anyQuality: false) {
+                                                 preferredQuality: deck.preferred, anyQuality: usesOfflineQueue) {
             guard validMix(deck) else { try? await OfflineStore.shared.release(lease); return nil }
             deck.lease = lease
-            deck.quality = lease.descriptor.identity.quality
+            deck.quality = lease.localQuality
             deck.isFLAC = lease.descriptor.identity.format == .flac
             return lease.url
         }

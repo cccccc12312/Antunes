@@ -1712,6 +1712,9 @@ html[data-libwall=on]:not([data-libwall-all=on]) body:has(>#page[data-route=libr
 .hot-cover{width:40px;height:40px;flex:0 0 40px;border-radius:8px;background:color-mix(in srgb,var(--ink) 8%,transparent);overflow:hidden;display:grid;place-items:center;color:var(--secondary)}
 .hot-cover img{width:100%;height:100%;object-fit:cover;display:block}
 .hot-cover svg{width:18px;height:18px;opacity:.55}
+.hot-action{display:flex;color:var(--secondary)}
+.hot-action svg{width:15px;height:15px}
+.hot-item[aria-busy=true] .hot-action{opacity:.35}
 .hot-meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
 .hot-word{font-size:.9375rem;font-weight:500;line-height:1.25;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .hot-artist{font-size:.75rem;color:var(--secondary);line-height:1.25;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

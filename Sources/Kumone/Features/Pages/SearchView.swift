@@ -16,6 +16,7 @@ final class SearchViewModel: ObservableObject {
         let coverURL: String?
         let title: String?
         let artist: String?
+        var track: Track? = nil
     }
 
     var query: String
@@ -56,6 +57,33 @@ final class SearchViewModel: ObservableObject {
         self.hotSearchPlatform = platform
     }
 
+    @Published private(set) var pendingHotKey: String?
+    private var hotSelectionID = UUID()
+
+    func playHot(_ word: String, onSearch: @escaping () -> Void) async {
+        let platform = hotSearchPlatform
+        let key = hotCoverKey(platform, word)
+        guard pendingHotKey != key else { return }
+        let player = PlayerService.shared
+        let intent = player.beginPlaybackIntent()
+        let selection = UUID()
+        hotSelectionID = selection
+        pendingHotKey = key
+        defer { if hotSelectionID == selection { pendingHotKey = nil } }
+        var meta = hotMetaByKey[key]
+        if meta?.track == nil && !hotCoverChecked.contains(key) {
+            meta = await Self.fetchHotMeta(for: platform, word: word)
+        }
+        guard !Task.isCancelled, player.isCurrentPlaybackIntent(intent),
+              pendingHotKey == key, platform == hotSearchPlatform,
+              query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard let track = meta?.track else { onSearch(); return }
+        hotMetaByKey[key] = meta
+        player.play(tracks: [track], source: .none)
+    }
+
+    func cancelHotSelection() { pendingHotKey = nil }
+
     private static let hotLimit = 30
 
     private static func isValidHotWord(_ raw: String) -> Bool {
@@ -69,6 +97,7 @@ final class SearchViewModel: ObservableObject {
     }
 
     func selectHotPlatform(_ newPlatform: MusicPlatform) {
+        cancelHotSelection()
         hotSearchPlatform = newPlatform
         Task { await loadHotSearch(for: newPlatform) }
     }
@@ -117,7 +146,7 @@ final class SearchViewModel: ObservableObject {
                 let artist = track.artistNames.trimmingCharacters(in: .whitespacesAndNewlines)
                 let key = hotCoverKey(target, w)
                 if hotMetaByKey[key] == nil, (pic?.isEmpty == false || !artist.isEmpty) {
-                    hotMetaByKey[key] = HotSearchMeta(coverURL: pic, title: w, artist: artist)
+                    hotMetaByKey[key] = HotSearchMeta(coverURL: pic, title: w, artist: artist, track: track)
                     if pic?.isEmpty == false, !artist.isEmpty {
                         hotCoverChecked.insert(key)
                     }
@@ -160,7 +189,8 @@ final class SearchViewModel: ObservableObject {
                             self.hotMetaByKey[key] = HotSearchMeta(
                                 coverURL: (meta.coverURL?.isEmpty == false) ? meta.coverURL : existing?.coverURL,
                                 title: (meta.title?.isEmpty == false) ? meta.title : existing?.title,
-                                artist: (meta.artist?.isEmpty == false) ? meta.artist : existing?.artist
+                                artist: (meta.artist?.isEmpty == false) ? meta.artist : existing?.artist,
+                                track: meta.track ?? existing?.track
                             )
                         }
                     }
@@ -182,31 +212,25 @@ final class SearchViewModel: ObservableObject {
                 tracks = (try? await ExtraPlatformRouter.shared.search(word, type: .songs, limit: 3, offset: 0, platform: platform))?.songs ?? []
             }
             guard !tracks.isEmpty else { return nil }
-            let picked = tracks.first(where: { !($0.album.picUrl ?? "").isEmpty && !$0.artistNames.isEmpty })
-                ?? tracks.first(where: { !($0.album.picUrl ?? "").isEmpty })
-                ?? tracks[0]
+            // A hot word can be a singer or a topic. Only bind a recording to a song title.
+            let picked = tracks.first {
+                $0.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .compare(word, options: [.caseInsensitive, .widthInsensitive]) == .orderedSame
+            }
+            guard let picked else { return nil }
             return HotSearchMeta(
                 coverURL: picked.album.picUrl,
                 title: picked.name.trimmingCharacters(in: .whitespacesAndNewlines),
-                artist: picked.artistNames.trimmingCharacters(in: .whitespacesAndNewlines)
+                artist: picked.artistNames.trimmingCharacters(in: .whitespacesAndNewlines),
+                track: picked
             )
         }
-        var cover: String?
-        var title: String?
-        var artist: String?
-        let order = [target, .netease, .qq].reduce(into: [MusicPlatform]()) { acc, item in
-            if !acc.contains(item) { acc.append(item) }
+        var searched = Set<MusicPlatform>()
+        for platform in [target, .netease, .qq] where searched.insert(platform).inserted {
+            guard !Task.isCancelled else { return nil }
+            if let hit = await searchOn(platform) { return hit }
         }
-        for platform in order {
-            if let hit = await searchOn(platform) {
-                if cover?.isEmpty != false, let c = hit.coverURL, !c.isEmpty { cover = c }
-                if title?.isEmpty != false, let t = hit.title, !t.isEmpty { title = t }
-                if artist?.isEmpty != false, let a = hit.artist, !a.isEmpty { artist = a }
-            }
-            if cover?.isEmpty == false, artist?.isEmpty == false { break }
-        }
-        if cover == nil && title == nil && artist == nil { return nil }
-        return HotSearchMeta(coverURL: cover, title: title, artist: artist)
+        return nil
     }
 
     private func resetResults() {
@@ -228,6 +252,7 @@ final class SearchViewModel: ObservableObject {
     }
 
     func setQuery(_ newQuery: String) {
+        cancelHotSelection()
         guard newQuery != query else { return }
         query = newQuery
         resetResults()
@@ -633,10 +658,13 @@ struct SearchView: View {
                         let coverURL = meta?.coverURL.flatMap { $0.resizedImageURL(128) }
                         let displayTitle = (meta?.title?.isEmpty == false ? meta?.title : nil) ?? word
                         let displayArtist = meta?.artist?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                        Button {
+                        let search: () -> Void = {
                             searchText = word
                             model.setQuery(word)
                             Task { await model.load(tab: model.tab) }
+                        }
+                        Button {
+                            Task { await model.playHot(word, onSearch: search) }
                         } label: {
                             HStack(spacing: 12) {
                                 Text("\(idx + 1)")
@@ -670,6 +698,12 @@ struct SearchView: View {
                                     }
                                 }
                                 Spacer(minLength: 0)
+                                if model.pendingHotKey == model.hotCoverKey(model.hotSearchPlatform, word) {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Image(systemName: meta?.track == nil ? "magnifyingglass" : "play.fill")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
                             }
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
@@ -679,12 +713,16 @@ struct SearchView: View {
                             )
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            Button(action: search) { Label("搜索关键词", systemImage: "magnifyingglass") }
+                        }
                     }
                 }
                 .padding(.horizontal, Theme.Layout.contentInset)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onDisappear { model.cancelHotSelection() }
         .onAppear {
             Task { await model.loadHotSearch(for: model.hotSearchPlatform) }
         }

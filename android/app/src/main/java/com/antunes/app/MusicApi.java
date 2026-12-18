@@ -913,6 +913,31 @@ final class MusicApi {
         return audioURLFromLevels(id, qualityFallbacks(requestedQuality), submittedSession, true);
     }
 
+    // 下载权限与播放权限分开，先查下载接口，明确返回母带才采用。
+    String offlineDownloadURL(long id, String quality, long submittedSession) throws Exception {
+        if ("jymaster".equals(quality)) {
+            JSONObject data = null;
+            try {
+                data = request("/song/enhance/download/url/v1", new JSONObject()
+                        .put("id", id).put("level", quality).put("encodeType", "flac"), submittedSession)
+                        .optJSONObject("data");
+            } catch (IOException ignored) {
+                // 与原有完整音源路径共用降档逻辑。
+            }
+            if (submittedSession != sessionEpoch()) throw new IOException("账号已切换");
+            if (data != null && data.optLong("id") == id && data.optInt("code") == 200
+                    && quality.equals(data.optString("level")) && data.isNull("freeTrialInfo")
+                    && !data.isNull("url") && !data.optString("url").isEmpty()) {
+                String url = checkedMediaURL(data.getString("url"));
+                lastResolvedLevel.set(quality);
+                lastResolvedType.set(data.optString("type", ""));
+                lastResolvedPreview.set(false);
+                return url;
+            }
+        }
+        return downloadAudioURL(id, quality, submittedSession);
+    }
+
     String downloadAudioURL(long id, String quality, long submittedSession) throws Exception {
         return audioURLFromLevels(id, qualityFallbacks(quality), submittedSession, false);
     }

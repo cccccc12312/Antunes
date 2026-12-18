@@ -38,10 +38,23 @@ struct CoverFlowGeometry: Equatable {
         self.reach = reach
     }
 
-    init(size: CGSize) {
-        side = max(60, min(size.height * 0.66, size.width * 0.46))
-        // The covers and their captions are balanced as one block.
-        center = CGPoint(x: size.width / 2, y: max(side / 2 + 8, size.height * 0.46))
+    static let captionGap: CGFloat = 14
+
+    init(size: CGSize, fitsSafariBars: Bool = false) {
+        if fitsSafariBars {
+            // The caption sits over the reflection. Reserve the taller of the two,
+            // including the 1pt seam, and center the entire visible stack.
+            let margin = min(18, size.height * 0.06)
+            let available = max(1, size.height - 2 * margin)
+            let captionHeight = Self.captionGap + 21 + 3 + 16
+            let reflectedSide = (available - 1) / (1 + Self.reflectionRatio)
+            side = max(1, min(size.width * 0.46, reflectedSide, available - captionHeight))
+            let belowCover = max(captionHeight, 1 + side * Self.reflectionRatio)
+            center = CGPoint(x: size.width / 2, y: (size.height - belowCover) / 2)
+        } else {
+            side = max(60, min(size.height * 0.66, size.width * 0.46))
+            center = CGPoint(x: size.width / 2, y: max(side / 2 + 8, size.height * 0.46))
+        }
         let slots = (size.width / 2 / side - Self.firstGap) / Self.step
         reach = max(2, Int(slots.rounded(.up)) + 2)
     }
@@ -134,6 +147,7 @@ struct PlaylistCoverFlow: View {
     var bottomInset: CGFloat = 0
     /// 整排封面往下挪的像素：顶部要留给歌单名和导航按钮。
     var topInset: CGFloat = 0
+    var fitsSafariBars = false
     /// 「定位当前歌曲」：id 指向哪一首，整排就滚到那一首；nonce 每次点击自增，
     /// 这样连点同一首也能重新触发（只比 id 的话第二次点击不会变）。
     var focusID: String?
@@ -156,14 +170,15 @@ struct PlaylistCoverFlow: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let geometry = CoverFlowGeometry(size: CGSize(width: proxy.size.width, height: max(1, proxy.size.height - bottomInset - topInset)))
+            let available = CGSize(width: proxy.size.width, height: max(1, proxy.size.height - bottomInset - topInset))
+            let geometry = CoverFlowGeometry(size: available, fitsSafariBars: fitsSafariBars)
                 .shifted(y: topInset)
             ZStack(alignment: .top) {
                 CoverFlowStage(position: position, items: items, geometry: geometry, motion: motion, floor: floor, onTap: tap)
                     .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
                 caption
                     .frame(maxWidth: max(0, proxy.size.width - 160))
-                    .padding(.top, geometry.center.y + geometry.side / 2 + 14)
+                    .padding(.top, geometry.center.y + geometry.side / 2 + CoverFlowGeometry.captionGap)
                     .allowsHitTesting(false)
             }
             .frame(width: proxy.size.width, height: proxy.size.height)

@@ -271,7 +271,7 @@ struct QQPlaylistDetailView: View {
             tracks.insert(contentsOf: change.tracks.filter { ids.insert($0.id).inserted }, at: 0)
             Task { await load() }
         }
-        .task(id: playlist.id) {
+        .task(id: "\(playlist.id):\(downloads.network.isKnown):\(downloads.network.connected)") {
             if isOtherAccountPlaylist || publicRead {
                 // 推荐页按来源账号或游客读取，不读取当前会话的旧快照。
                 await load()
@@ -987,6 +987,18 @@ struct QQPlaylistDetailView: View {
     }
 
     private func load() async {
+        let network = DownloadManager.shared.network
+        if network.isKnown && !network.connected {
+            if tracks.isEmpty, !publicRead, !isOtherAccountPlaylist, !playlist.isToplist,
+               downloads.accountScope == "qq:\(qqAuth.uin)" {
+                tracks = isLikedPlaylist
+                    ? downloads.downloadedSongs().filter { qqAuth.likedTrackIDs.contains($0.id) }
+                    : downloads.downloadedSongs(in: "qq-playlist:\(playlist.id)")
+            }
+            isLoading = false
+            errorMessage = tracks.isEmpty ? "当前离线，暂无此歌单的缓存" : nil
+            return
+        }
         if tracks.isEmpty { isLoading = true }
         errorMessage = nil
         if let credentialsOverride {

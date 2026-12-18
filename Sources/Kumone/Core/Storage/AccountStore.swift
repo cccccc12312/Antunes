@@ -79,12 +79,21 @@ final class AccountStore: ObservableObject {
     }
 
     private init() {
-        if let records = try? SavedMusicAccounts.load() { publishSavedAccounts(records) }
+        let records = (try? SavedMusicAccounts.load()) ?? []
+        publishSavedAccounts(records)
         if let snapshot = AccountSnapshotStorage.shared.load(fingerprint: MusicClient.shared.authenticationFingerprint) {
             profile = snapshot.profile
             likedTrackIDs = snapshot.likedTrackIDs
             userPlaylists = snapshot.playlists
             profileBinding = snapshot.authenticationFingerprint
+        } else if let token = MusicClient.shared.cookie(named: "MUSIC_U"), !token.isEmpty,
+                  let saved = records.first(where: { $0.cookies["MUSIC_U"] == token }) {
+            // 仅从当前有效本地会话对应的账号还原资料，快照本身不能建立登录。
+            let snapshot = AccountSnapshotStorage.netease(saved.id).library(for: saved.id)
+            profile = snapshot?.profile ?? UserProfile(savedAccount: saved)
+            likedTrackIDs = snapshot?.likedTrackIDs ?? []
+            userPlaylists = snapshot?.playlists ?? []
+            profileBinding = MusicClient.shared.authenticationFingerprint
         } else if ExtraPlatformAuthStore.shared.isLoggedIn {
             let activeID = ExtraPlatformAuthStore.shared.activeAccountID
             if !activeID.isEmpty,
@@ -116,17 +125,20 @@ final class AccountStore: ObservableObject {
         }
         guard hasAuthCookie else { applyProfile(nil, binding: nil); return }
         if profileBinding != MusicClient.shared.authenticationFingerprint { applyProfile(nil, binding: nil) }
+        if let profile, authenticatedAccountID != nil {
+            applyProfile(profile, binding: profileBinding)
+        }
+        guard !libraryOffline else { return }
         await refreshCookieIfNeeded()
         guard generation == bootstrapGeneration, let binding = MusicClient.shared.authenticationFingerprint else { return }
         if profileBinding != binding { applyProfile(nil, binding: nil) }
         do {
             let fetched = try await MusicAPI.userAccount()
             guard generation == bootstrapGeneration, binding == MusicClient.shared.authenticationFingerprint else { return }
+            guard let fetched, fetched.userId > 0 else { return }
             applyProfile(fetched, binding: binding)
-            if let fetched {
-                try? saveActiveAccount(fetched)
-                AccountSessionHealth.clearExpired(platform: .netease, id: String(fetched.userId))
-            }
+            try? saveActiveAccount(fetched)
+            AccountSessionHealth.clearExpired(platform: .netease, id: String(fetched.userId))
             saveSnapshot()
         } catch {
             // 上游判成未登录：这份当前账号的登录已经过期，账号列表里要提示重新登录。
@@ -162,8 +174,13 @@ final class AccountStore: ObservableObject {
         }
     }
 
+    private var libraryOffline: Bool {
+        let network = DownloadManager.shared.network
+        return network.isKnown && !network.connected
+    }
+
     func refreshLibrary() async {
-        guard let uid = authenticatedAccountID else { return }
+        guard !libraryOffline, let uid = authenticatedAccountID else { return }
         let generation = bootstrapGeneration
         if activePlatform == .qishui {
             // 汽水的自建歌单、喜欢曲目共用 /luna/pc/me/playlist。以前这里并发
@@ -171,7 +188,7 @@ final class AccountStore: ObservableObject {
             // 都会被 try? 当成成功空数组覆盖内存与快照。整份曲库现在一次取回，
             // 任一步失败都保留现有数据，等下次前台/联网刷新恢复。
             let snapshot = try? await ExtraPlatformRouter.shared.qishuiLibrarySnapshot()
-            guard !Task.isCancelled, generation == bootstrapGeneration, authenticatedAccountID == uid else { return }
+            guard !Task.isCancelled, !libraryOffline, generation == bootstrapGeneration, authenticatedAccountID == uid else { return }
             if let snapshot {
                 userPlaylists = snapshot.playlists
                 likedTrackIDs = Set(snapshot.favoriteTracks.map(\.id))
@@ -183,8 +200,12 @@ final class AccountStore: ObservableObject {
         async let playlists = try? MusicAPI.userPlaylists(uid: uid)
         async let liked = try? MusicAPI.likedTrackIDs(uid: uid)
         let (fetchedPlaylists, fetchedLiked) = await (playlists, liked)
-        guard generation == bootstrapGeneration, authenticatedAccountID == uid else { return }
-        userPlaylists = fetchedPlaylists ?? userPlaylists
+        guard !Task.isCancelled, !libraryOffline, generation == bootstrapGeneration, authenticatedAccountID == uid else { return }
+        // 网易云登录账号自带喜欢歌单；空壳响应不应覆盖已有曲库。
+        if let lists = fetchedPlaylists {
+            if activePlatform == .netease && lists.isEmpty && !userPlaylists.isEmpty { return }
+            userPlaylists = lists
+        }
         if let ids = fetchedLiked { likedTrackIDs = Set(ids) }
         saveSnapshot()
         syncPlaylistContents()
@@ -196,8 +217,12 @@ final class AccountStore: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] connected in
                 guard let self else { return }
-                if connected { Task { await self.refreshLibrary() } }
-                else { self.cancelPlaylistSync() }
+                guard connected else { self.cancelPlaylistSync(); return }
+                Task {
+                    if QQMusicAuth.shared.isLoggedIn { await QQMusicAuth.shared.refreshLibrary() }
+                    else if self.hasAuthCookie && self.profile == nil { await self.bootstrap() }
+                    else { await self.refreshLibrary() }
+                }
             }
     }
 
@@ -350,6 +375,7 @@ final class AccountStore: ObservableObject {
         publishSavedAccounts(records)
         bootstrapGeneration += 1
         AccountSnapshotStorage.shared.clear()
+        if let id { AccountSnapshotStorage.netease(id).clear() }
         applyProfile(nil, binding: nil)
         if revokeSession { try await MusicAPI.logout(detachedCookies: cookies) }
     }
@@ -512,6 +538,10 @@ final class AccountStore: ObservableObject {
         PlayerService.shared.suspendForAccountChange()
         UserDefaults.standard.removeObject(forKey: "auth.lastCookieRefresh")
         applyProfile(verified.profile, binding: MusicClient.shared.authenticationFingerprint)
+        if let snapshot = AccountSnapshotStorage.netease(verified.profile.userId).library(for: verified.profile.userId) {
+            userPlaylists = snapshot.playlists
+            likedTrackIDs = snapshot.likedTrackIDs
+        }
         saveSnapshot()
     }
 
@@ -562,8 +592,10 @@ final class AccountStore: ObservableObject {
             return
         }
         guard let binding = profileBinding, binding == MusicClient.shared.authenticationFingerprint else { return }
-        try? AccountSnapshotStorage.shared.save(.init(authenticationFingerprint: binding, profile: profile,
-                                                      likedTrackIDs: likedTrackIDs, playlists: userPlaylists, savedAt: Date()))
+        let snapshot = AccountSnapshot(authenticationFingerprint: binding, profile: profile,
+                                       likedTrackIDs: likedTrackIDs, playlists: userPlaylists, savedAt: Date())
+        try? AccountSnapshotStorage.shared.save(snapshot)
+        try? AccountSnapshotStorage.netease(profile.userId).save(snapshot)
     }
 
     /// Refresh the login cookie at most once per calendar day.
@@ -605,6 +637,17 @@ enum AccountSessionHealth {
 
     private static var expiredTokens: Set<String> {
         Set(UserDefaults.standard.stringArray(forKey: defaultsKey) ?? [])
+    }
+}
+
+private extension UserProfile {
+    init(savedAccount: SavedMusicAccounts.Record) {
+        userId = savedAccount.id
+        nickname = savedAccount.nickname
+        avatarUrl = savedAccount.avatarUrl
+        backgroundUrl = nil
+        signature = nil
+        vipType = savedAccount.vipType ?? 0
     }
 }
 

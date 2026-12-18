@@ -244,9 +244,15 @@ struct PlaylistDetailView: View {
         #else
         let artworkSize: Int? = nil
         #endif
+        let scope = account.offlineScope
+        let summary = canUseCurrentAccount ? account.userPlaylists.first { $0.id == playlistID } : nil
         await model.load(allowNetwork: !downloads.network.isKnown || downloads.network.connected,
-                         summary: canUseCurrentAccount ? account.userPlaylists.first { $0.id == playlistID } : nil,
-                         artworkSize: artworkSize, skipSnapshot: skipSnapshot)
+                         summary: summary, artworkSize: artworkSize, skipSnapshot: skipSnapshot)
+        guard downloads.network.isKnown, !downloads.network.connected, model.tracks.isEmpty,
+              let summary, let scope, scope == account.offlineScope, scope == downloads.accountScope else { return }
+        model.tracks = summary.isLikedSongsList
+            ? downloads.downloadedSongs().filter { account.likedTrackIDs.contains($0.id) }
+            : downloads.downloadedSongs(in: "playlist:\(playlistID)")
     }
 
     @ViewBuilder

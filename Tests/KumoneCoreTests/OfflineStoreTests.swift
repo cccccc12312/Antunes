@@ -53,6 +53,24 @@ struct OfflineStoreTests {
         #expect(try await store.acquire(accountScope: "test-account", trackID: 1, preferredQuality: "exhigh") == nil)
     }
 
+    @Test func playbackDownloadIsAvailableOffline() async throws {
+        let fixture = try OfflineAudioFixture(.flac)
+        let store = fixture.store()
+        defer { try? FileManager.default.removeItem(at: store.directory) }
+        let descriptor = OfflineAudioDescriptor(
+            identity: .init(accountScope: "test-account", trackID: 1, source: MusicAPI.playbackSourceTag,
+                            quality: "lossless", format: .flac, contentMD5: fixture.descriptor.identity.contentMD5),
+            byteCount: fixture.descriptor.byteCount, duration: fixture.descriptor.duration)
+        #expect(descriptor.localQuality(measured: "hires") == "lossless")
+        #expect(descriptor.localQuality(measured: "exhigh") == "exhigh")
+        try await store.importFixture(fixture.data, descriptor: descriptor)
+        let lease = try #require(try await store.acquire(accountScope: "test-account", trackID: 1,
+                                                         preferredQuality: "jymaster"))
+        #expect(lease.localQuality == "lossless")
+        #expect(try Data(contentsOf: lease.url) == fixture.data)
+        try await store.release(lease)
+    }
+
     @Test func preferredQualityCanExcludeLowerQuality() async throws {
         let low = try OfflineAudioFixture(), store = low.store()
         defer { try? FileManager.default.removeItem(at: store.directory) }

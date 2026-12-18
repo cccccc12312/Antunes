@@ -306,7 +306,7 @@ struct AllPlatformLikedView: View {
     @AppStorage("allLikedInCreated") private var allLikedInCreated = false
     @AppStorage("libraryShowsCreatedPlaylists") private var libraryShowsCreatedPlaylists = true
     #if os(iOS)
-    @State private var coverPreference = CollectionCoverPreference()
+    var coverPreference = CollectionCoverPreference()
     #endif
 
     private var effectiveKey: String {
@@ -358,7 +358,11 @@ struct AllPlatformLikedView: View {
                 let styleRaw = coverPreference.style(landscape: geo.size.width > geo.size.height)
                 let gradientStyle = CollectionGradientStyle(rawValue: styleRaw)
                 Group {
-                    if let gradientStyle {
+                    if showSearch {
+                        LocalPlaylistSearchResults(text: $searchText, presented: $showSearch, hint: "搜索歌曲 / 歌手 / 专辑") {
+                            rowsContent
+                        }
+                    } else if let gradientStyle {
                         GradientCollectionPage(
                             width: geo.size.width,
                             landscapeLeftWidth: leftWidth,
@@ -397,13 +401,26 @@ struct AllPlatformLikedView: View {
                         classicContent
                     }
                 }
+                .navigationTitle(gradientStyle == nil && !showSearch ? String(localized: "全平台收藏") : "")
+                .toolbar {
+                    if gradientStyle != nil && leftWidth == nil && !showSearch {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button { showSearch = true } label: {
+                                Label("在歌单内查找", systemImage: "magnifyingglass")
+                            }
+                            .accessibilityIdentifier("playlistSearchButton")
+                        }
+                    }
+                }
                 .toolbarBackground(gradientStyle != nil ? .hidden : .automatic, for: .navigationBar)
             }
             #else
             classicContent
             #endif
         }
+        #if os(macOS)
         .navigationTitle("全平台收藏")
+        #endif
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
@@ -522,11 +539,13 @@ struct AllPlatformLikedView: View {
     @ViewBuilder
     private var rowsContent: some View {
         VStack(spacing: 12) {
+            #if os(macOS)
             if showSearch {
                 TextField("搜索歌曲 / 歌手 / 专辑", text: $searchText)
                     .textFieldStyle(.roundedBorder)
                     .padding(.horizontal, 16)
             }
+            #endif
             if model.isLoading && model.accounts.isEmpty {
                 ProgressView("正在读取各平台收藏…")
                     .padding(.vertical, 40)

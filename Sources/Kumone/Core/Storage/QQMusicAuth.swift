@@ -103,7 +103,21 @@ final class QQMusicAuth: ObservableObject {
     @Published private(set) var collectedPlaylists: [PlaylistSummary] = []
 
     private var records: [SavedRecord] = []
-    private var activeUin = ""
+    private var playlistSync: Task<Void, Never>?
+    private var activeUin = "" {
+        didSet {
+            if activeUin != oldValue {
+                playlistSync?.cancel()
+                playlistSync = nil
+                playlistDetailMemoryCache.removeAll()
+            }
+        }
+    }
+
+    private var libraryOffline: Bool {
+        let network = DownloadManager.shared.network
+        return network.isKnown && !network.connected
+    }
     private var trackRegistry: [Int: TrackMeta] = [:]
     private let defaults = UserDefaults.standard
     private static let guidKey = "antunes.qqmusic.guid.v1"
@@ -442,7 +456,7 @@ final class QQMusicAuth: ObservableObject {
     }
 
     func refreshLibrary() async {
-        guard isLoggedIn, var active = records.first(where: { $0.uin == activeUin }) else { return }
+        guard !libraryOffline, isLoggedIn, var active = records.first(where: { $0.uin == activeUin }) else { return }
         let currentUin = active.uin
         guard !currentUin.isEmpty, currentUin.allSatisfy(\.isNumber) else { return }
 
@@ -565,6 +579,8 @@ final class QQMusicAuth: ObservableObject {
             }
         }
 
+        var receivedCreated = false
+        var receivedCollected = false
         // 1. Modern App channel (required for WeChat 64-bit wxuin / str_musicid accounts)
         if let baseData = await Self.postAppMusicu(
             module: "music.musicasset.PlaylistBaseRead",
@@ -573,6 +589,7 @@ final class QQMusicAuth: ObservableObject {
             uin: currentUin,
             cookies: active.cookies
         ), let rows = baseData["v_playlist"] as? [[String: Any]] {
+            receivedCreated = !rows.isEmpty
             for row in rows {
                 appendDissItem(row, owned: true)
             }
@@ -613,6 +630,7 @@ final class QQMusicAuth: ObservableObject {
                 ), let rows = favData["v_list"] as? [[String: Any]] else {
                     break
                 }
+                receivedCollected = true
                 let prevCount = collected.count
                 for row in rows {
                     appendDissItem(row, owned: false)
@@ -734,19 +752,30 @@ final class QQMusicAuth: ObservableObject {
             }
         }
 
-        guard activeUin == currentUin else { return }
-        likedPlaylist = liked
-        createdPlaylists = created
-        collectedPlaylists = collected
+        guard activeUin == currentUin, !Task.isCancelled, !libraryOffline,
+              liked != nil || !created.isEmpty || !collected.isEmpty else { return }
+        if let liked { likedPlaylist = liked }
+        if receivedCreated || !created.isEmpty { createdPlaylists = created }
+        if receivedCollected || !collected.isEmpty { collectedPlaylists = collected }
         storeCachedLibrary(for: currentUin)
         if let likedId = liked?.id, !likedId.isEmpty, likedId != "201" {
             if let detail = try? await fetchPlaylistDetail(dissid: likedId), activeUin == currentUin {
                 likedTrackIDs = Set(detail.tracks.map(\.id))
                 storeCachedLibrary(for: currentUin)
             }
-        } else {
-            likedTrackIDs = []
-            storeCachedLibrary(for: currentUin)
+        }
+        guard activeUin == currentUin, !Task.isCancelled else { return }
+        playlistSync?.cancel()
+        let pending = createdPlaylists
+        playlistSync = Task(priority: .utility) { [weak self] in
+            for playlist in pending {
+                guard let self, !Task.isCancelled, self.activeUin == currentUin else { return }
+                let network = DownloadManager.shared.network
+                guard network.connected, !network.expensive, !network.constrained else { return }
+                if let saved = self.cachedPlaylistDetail(id: playlist.id),
+                   saved.tracks.count == playlist.trackCount { continue }
+                _ = try? await self.fetchPlaylistDetail(dissid: playlist.id)
+            }
         }
     }
 
@@ -824,6 +853,14 @@ final class QQMusicAuth: ObservableObject {
             .appendingPathComponent("AntunesQQPlaylistCache", isDirectory: true)
     }
 
+    private static var libraryDirectory: URL {
+        KumonePaths.applicationSupport.appendingPathComponent("QQPlaylists", isDirectory: true)
+    }
+
+    private var accountPlaylistDirectory: URL {
+        Self.libraryDirectory.appendingPathComponent(OfflineMetadataStore.key(activeUin), isDirectory: true)
+    }
+
     private static var trackRegistryFileURL: URL {
         playlistCacheDir.appendingPathComponent("track-registry.json")
     }
@@ -845,8 +882,10 @@ final class QQMusicAuth: ObservableObject {
     }
 
     private func restoreCachedLibrary(for targetUin: String) {
-        let file = Self.playlistCacheDir.appendingPathComponent("library-\(targetUin).json")
-        guard let data = try? Data(contentsOf: file),
+        let name = "library-\(targetUin).json"
+        let file = Self.libraryDirectory.appendingPathComponent(name)
+        let legacy = Self.playlistCacheDir.appendingPathComponent(name)
+        guard let data = (try? Data(contentsOf: file)) ?? (try? Data(contentsOf: legacy)),
               let snap = try? JSONDecoder().decode(CachedLibrarySnapshot.self, from: data)
         else {
             likedPlaylist = nil
@@ -889,7 +928,7 @@ final class QQMusicAuth: ObservableObject {
             collectedPlaylists: collectedPlaylists,
             likedTrackIDs: Array(likedTrackIDs)
         )
-        let dir = Self.playlistCacheDir
+        let dir = Self.libraryDirectory
         if let data = try? JSONEncoder().encode(snap) {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try? data.write(to: dir.appendingPathComponent("library-\(targetUin).json"), options: .atomic)
@@ -951,8 +990,11 @@ final class QQMusicAuth: ObservableObject {
         if let hit = playlistDetailMemoryCache[id] {
             return hit
         }
-        let file = Self.playlistCacheDir.appendingPathComponent("\(id).json")
-        guard let data = try? Data(contentsOf: file),
+        let file = accountPlaylistDirectory.appendingPathComponent("\(id).json")
+        let legacy = Self.playlistCacheDir.appendingPathComponent("\(id).json")
+        let known = id != "201" && (likedPlaylist?.id == id || createdPlaylists.contains { $0.id == id }
+            || collectedPlaylists.contains { $0.id == id } || id.hasPrefix("top-"))
+        guard let data = (try? Data(contentsOf: file)) ?? (known ? try? Data(contentsOf: legacy) : nil),
               let snap = try? JSONDecoder().decode(CachedPlaylistSnapshot.self, from: data)
         else { return nil }
         for entry in snap.entries {
@@ -974,7 +1016,7 @@ final class QQMusicAuth: ObservableObject {
             return CachedTrackEntry(track: t, mid: meta?.mid ?? "", mediaMid: meta?.mediaMid ?? "")
         }
         let snap = CachedPlaylistSnapshot(entries: entries, playCount: detail.playCount, description: detail.description)
-        let dir = Self.playlistCacheDir
+        let dir = accountPlaylistDirectory
         if let data = try? JSONEncoder().encode(snap) {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try? data.write(to: dir.appendingPathComponent("\(id).json"), options: .atomic)
@@ -999,12 +1041,19 @@ final class QQMusicAuth: ObservableObject {
             let result = songs.enumerated().compactMap { decodeQQTrack($0.element, fallbackIndex: $0.offset) }
             if !result.isEmpty {
                 let detail = PlaylistDetail(tracks: result, playCount: playCount, description: desc)
+                guard publicRead || currentUin == activeUin else { throw CancellationError() }
                 if !publicRead { storePlaylistDetailCache(id: dissid, detail: detail) }
                 return detail
             }
         }
         let fallback = await fetchPlaylistDetailViaMusicu(dissid: dissid, uin: currentUin,
                                                          cookies: activeCookies, header: header)
+        guard publicRead || currentUin == activeUin else { throw CancellationError() }
+        if !publicRead, fallback.tracks.isEmpty {
+            let summary = likedPlaylist?.id == dissid ? likedPlaylist : createdPlaylists.first { $0.id == dissid }
+            if summary?.trackCount != 0, let cached = cachedPlaylistDetail(id: dissid),
+               !cached.tracks.isEmpty { return cached }
+        }
         if !publicRead, !fallback.tracks.isEmpty { storePlaylistDetailCache(id: dissid, detail: fallback) }
         return fallback
     }
@@ -1111,23 +1160,29 @@ final class QQMusicAuth: ObservableObject {
             tiers = [("F000", "flac", "lossless"), ("M800", "mp3", "exhigh"), ("M500", "mp3", "standard"), ("C400", "m4a", "standard")]
         }
 
+        var currentMediaID = mmid
+        var refreshed = false
         for tier in tiers {
-            var candidate = await Self.requestVkeyURL(songmid: smid, filename: "\(tier.prefix)\(mmid).\(tier.ext)", uin: currentUin, guid: g, cookieHeader: header, cookies: activeCookies)
-            if let downloadTrack, tier.level == "lossless" {
-                guard !Task.isCancelled else { return nil }
-                candidate = Self.sqCandidate(candidate)
-                if candidate == nil {
-                    let refreshed = await refreshedMediaID(track: downloadTrack, songMID: smid) ?? mmid
-                    guard !Task.isCancelled else { return nil }
-                    candidate = Self.sqCandidate(await Self.requestVkeyURL(songmid: smid, filename: "\(tier.prefix)\(refreshed).\(tier.ext)", uin: currentUin, guid: g, cookieHeader: header, cookies: activeCookies))
-                    if candidate != nil, refreshed != mmid, trackRegistry[downloadTrack.id]?.mid == smid {
-                        registerTrack(id: downloadTrack.id, mid: smid, mediaMid: refreshed)
-                    }
-                }
+            let premium = ["AI00", "Q000", "RS01"].contains(tier.prefix)
+            let losslessDownload = downloadTrack != nil && tier.ext == "flac"
+            func candidate(_ mediaID: String) async -> URL? {
+                let filename = "\(tier.prefix)\(mediaID).\(tier.ext)"
+                guard let url = await Self.requestVkeyURL(songmid: smid, filename: filename, uin: currentUin,
+                                                         guid: g, cookieHeader: header, cookies: activeCookies) else { return nil }
+                if losslessDownload && Self.sqCandidate(url) == nil { return nil }
+                if premium, !(await Self.isReachableAudioURL(url)) { return nil }
+                return url
             }
-            if let url = candidate {
-                if ["AI00", "Q000", "RS01"].contains(tier.prefix), !(await Self.isReachableAudioURL(url)) {
-                    continue
+            var url = await candidate(currentMediaID)
+            if url == nil, losslessDownload, let downloadTrack, !refreshed, !Task.isCancelled {
+                refreshed = true
+                currentMediaID = await refreshedMediaID(track: downloadTrack, songMID: smid) ?? mmid
+                url = await candidate(currentMediaID)
+            }
+            guard !Task.isCancelled else { return nil }
+            if let url {
+                if let downloadTrack, currentMediaID != mmid, trackRegistry[downloadTrack.id]?.mid == smid {
+                    registerTrack(id: downloadTrack.id, mid: smid, mediaMid: currentMediaID)
                 }
                 return ResolvedAudio(url: url, fileType: tier.ext, level: tier.level)
             }
@@ -1180,15 +1235,18 @@ final class QQMusicAuth: ObservableObject {
         var req = URLRequest(url: url, timeoutInterval: 6)
         req.httpMethod = "HEAD"
         req.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
-        do {
-            let (_, resp) = try await URLSession.shared.data(for: req)
-            if let http = resp as? HTTPURLResponse {
-                return http.statusCode == 200 || http.statusCode == 206
-            }
-            return false
-        } catch {
-            return false
+        if let (_, response) = try? await URLSession.shared.data(for: req),
+           let http = response as? HTTPURLResponse {
+            if http.statusCode == 200 || http.statusCode == 206 { return true }
+            if http.statusCode == 404 || http.statusCode == 410 { return false }
         }
+        guard !Task.isCancelled else { return false }
+        req.httpMethod = "GET"
+        req.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+        guard let (bytes, response) = try? await URLSession.shared.bytes(for: req),
+              let http = response as? HTTPURLResponse else { return false }
+        defer { bytes.task.cancel() }
+        return http.statusCode == 206 || http.statusCode == 200
     }
 
     private static func requestVkeyURL(songmid: String, filename: String?, uin: String, guid: String, cookieHeader: String, cookies: [String: String]? = nil) async -> URL? {
@@ -2745,6 +2803,7 @@ final class QQMusicAuth: ObservableObject {
 
     func invalidatePlaylistDetailCache(id: String) {
         playlistDetailMemoryCache.removeValue(forKey: id)
+        try? FileManager.default.removeItem(at: accountPlaylistDirectory.appendingPathComponent("\(id).json"))
         try? FileManager.default.removeItem(at: Self.playlistCacheDir.appendingPathComponent("\(id).json"))
     }
 

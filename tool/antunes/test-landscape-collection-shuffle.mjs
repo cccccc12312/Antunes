@@ -22,7 +22,8 @@ if (process.argv[2] !== '--live') {
     toast:message=>calls.push(['toast',message]),
     document:{querySelectorAll:()=>[]},Math:{random:()=>.75,floor:Math.floor,max:Math.max}
   };
-  vm.runInNewContext(extract(android,'function gradientCollectionHTML(','// ── 横屏 Cover Flow'),context);
+  vm.runInNewContext(extract(android,'function toggleCollectionShuffle(', 'function syncCollectionShuffle(')
+    +extract(android,'function gradientCollectionHTML(','// ── 横屏 Cover Flow'),context);
   const info={id:1,name:'Fixture'}, tracks=[{id:10},{id:11},{id:12}];
   for (const kind of ['playlist','album']) {
     for (const queue of [tracks,[]]) {

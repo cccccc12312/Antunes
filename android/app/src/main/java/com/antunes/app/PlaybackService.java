@@ -526,6 +526,7 @@ public class PlaybackService extends Service {
                     OfflineDownload.Entry exact = offline != null
                             && OfflineDownload.sameLevel(OfflineDownload.quality(offline), requestedQuality) ? offline : null;
                     if (exact == null) exact = OfflineDownload.anyAccountAnyPlatform(this, track, requestedQuality, owner);
+                    if (exact == null && offline != null && disconnected()) exact = offline;
                     if (exact != null) {
                         playPrepared(token, submittedSession, mode, owner, track, initialSeekMs,
                                 localAudio(track, exact, origin, originalID), false);
@@ -1651,6 +1652,15 @@ public class PlaybackService extends Service {
         if(customPlaybackFile!=null){customPlaybackFile.close();customPlaybackFile=null;}
         prepared=false;
         lastPlaying=false;
+    }
+
+    private boolean disconnected() {
+        ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+        if (cm == null) return false;
+        Network active = cm.getActiveNetwork();
+        if (active == null) return true;
+        NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+        return caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
     }
 
     static boolean isCellularNetwork(Context ctx) {

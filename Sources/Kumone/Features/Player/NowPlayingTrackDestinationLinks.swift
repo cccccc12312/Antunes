@@ -1,6 +1,7 @@
 import SwiftUI
 #if os(iOS)
 import UIKit
+import CoreText
 #endif
 
 /// Links the current track metadata to its artist and album without requiring
@@ -136,6 +137,12 @@ private final class InteractiveTrackTickerView: UIView {
     private var text = ""
     private var attributed = NSAttributedString()
     private var links: [(range: NSRange, destination: Destination)] = []
+    private struct LinkHitArea {
+        let minX: CGFloat
+        let maxX: CGFloat
+        let destination: Destination
+    }
+    private var linkHitAreas: [LinkHitArea] = []
     private var font: UIFont = .preferredFont(forTextStyle: .body)
     private var textColor: UIColor = .white
     private var showsAlbum = true
@@ -217,6 +224,15 @@ private final class InteractiveTrackTickerView: UIView {
             .foregroundColor: color
         ]
         attributed = NSAttributedString(string: newText, attributes: attributes)
+        // CATextLayer draws through CoreText. Measure the tappable runs on the
+        // same typeset line so point coordinates map to glyph positions rather
+        // than being treated as UTF-16 character indices.
+        let line = CTLineCreateWithAttributedString(attributed)
+        linkHitAreas = links.map { link in
+            let start = CTLineGetOffsetForStringIndex(line, link.range.location, nil)
+            let end = CTLineGetOffsetForStringIndex(line, NSMaxRange(link.range), nil)
+            return LinkHitArea(minX: min(start, end), maxX: max(start, end), destination: link.destination)
+        }
         for textLayer in [first, second] {
             textLayer.string = attributed
         }
@@ -305,17 +321,22 @@ private final class InteractiveTrackTickerView: UIView {
         let location = touch.location(in: self)
         let distance = textWidth + Self.gap
         // Follow the render server's current position, not the model layer.
-        let originX = (scroller.presentation() as? CALayer)?.position.x ?? scroller.position.x
-        let contentX = location.x - originX
-        let index: CGFloat
-        if needsMarquee, contentX >= distance {
-            index = contentX - distance
+        let originX = scroller.presentation()?.position.x ?? scroller.position.x
+        let rawX = location.x - originX
+        let contentX: CGFloat
+        if needsMarquee {
+            // Both copies show the same line. Wrap any touch during the loop
+            // back into the first copy so artist and album stay tappable while
+            // the text is moving.
+            var wrapped = rawX.truncatingRemainder(dividingBy: distance)
+            if wrapped < 0 { wrapped += distance }
+            guard wrapped <= textWidth else { return }
+            contentX = wrapped
         } else {
-            index = contentX
+            contentX = rawX
         }
-        let character = Int(index.rounded(.down))
-        guard character >= 0, character < attributed.length else { return }
-        if let link = links.first(where: { NSLocationInRange(character, $0.range) }) {
+        let slop: CGFloat = 2
+        if let link = linkHitAreas.first(where: { contentX >= $0.minX - slop && contentX <= $0.maxX + slop }) {
             onOpenDestination?(link.destination)
         }
     }

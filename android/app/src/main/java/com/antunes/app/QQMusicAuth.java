@@ -1866,26 +1866,23 @@ final class QQMusicAuth {
             };
         }
 
+        boolean refreshed = false;
         for (String[] tier : tiers) {
-            String filename = tier[0] + mmid + "." + tier[1];
-            String url = requestVkeyURL(smid, filename, currentUin, guid, cookieHeader, cookiesObj);
-            if (download != null && "lossless".equals(tier[2])) {
-                if (isLossyDownload(url)) url = null;
-                if (url == null || url.isEmpty()) {
-                    String fresh = refreshedMediaMid(download, smid);
-                    if (fresh == null || fresh.isEmpty()) fresh = mmid;
-                    url = requestVkeyURL(smid, tier[0] + fresh + "." + tier[1], currentUin, guid, cookieHeader, cookiesObj);
-                    if (isLossyDownload(url)) url = null;
+            boolean premium = "AI00".equals(tier[0]) || "Q000".equals(tier[0]) || "RS01".equals(tier[0]);
+            boolean losslessDownload = download != null && "flac".equals(tier[1]);
+            while (true) {
+                String filename = tier[0] + mmid + "." + tier[1];
+                String url = requestVkeyURL(smid, filename, currentUin, guid, cookieHeader, cookiesObj);
+                if (url != null && !url.isEmpty() && (!losslessDownload || !isLossyDownload(url))
+                        && (!premium || isReachableAudioUrl(url))) {
+                    lastResolvedType = tier[1];
+                    lastResolvedLevel = tier[2];
+                    return new ResolvedAudio(url, tier[1], tier[2]);
                 }
-            }
-            if (url != null && !url.isEmpty()) {
-                // vkey 会对不存在的 AI00/Q000/RS01 也签出 404 链接；先做一次轻量 HEAD 确认文件真实存在，否则顺滑降级到下一档。
-                if (("AI00".equals(tier[0]) || "Q000".equals(tier[0]) || "RS01".equals(tier[0])) && !isReachableAudioUrl(url)) {
-                    continue;
-                }
-                lastResolvedType = tier[1];
-                lastResolvedLevel = tier[2];
-                return new ResolvedAudio(url, tier[1], tier[2]);
+                if (!losslessDownload || refreshed) break;
+                refreshed = true;
+                String fresh = refreshedMediaMid(download, smid);
+                if (fresh != null && !fresh.isEmpty()) mmid = fresh;
             }
         }
         // Fallback: try without explicit filename (let QQ return default m4a/mp3 purl)
@@ -1907,20 +1904,25 @@ final class QQMusicAuth {
     }
 
     private static boolean isReachableAudioUrl(String url) {
-        HttpURLConnection con = null;
-        try {
-            con = (HttpURLConnection) new URL(url).openConnection();
-            con.setRequestMethod("HEAD");
-            con.setConnectTimeout(6000);
-            con.setReadTimeout(6000);
-            con.setRequestProperty("Referer", "https://y.qq.com/");
-            int code = con.getResponseCode();
-            return code == 200 || code == 206;
-        } catch (Exception ignored) {
-            return false;
-        } finally {
-            if (con != null) con.disconnect();
+        for (String method : new String[]{"HEAD", "GET"}) {
+            HttpURLConnection con = null;
+            try {
+                con = (HttpURLConnection) new URL(url).openConnection();
+                con.setRequestMethod(method);
+                if ("GET".equals(method)) con.setRequestProperty("Range", "bytes=0-0");
+                con.setConnectTimeout(6000);
+                con.setReadTimeout(6000);
+                con.setRequestProperty("Referer", "https://y.qq.com/");
+                int code = con.getResponseCode();
+                if (code == 200 || code == 206) return true;
+                if (code == 404 || code == 410) return false;
+            } catch (IOException ignored) {
+                // 部分 CDN 只允许 GET。
+            } finally {
+                if (con != null) con.disconnect();
+            }
         }
+        return false;
     }
 
     private static String requestVkeyURL(String songmid, String filename, String uin, String guid, String cookieHeader, JSONObject cookiesObj) {

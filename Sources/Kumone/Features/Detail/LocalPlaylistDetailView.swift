@@ -234,6 +234,7 @@ struct LocalPlaylistDetailView: View {
         return base.filter {
             $0.track.name.localizedCaseInsensitiveContains(q)
                 || $0.track.artistNames.localizedCaseInsensitiveContains(q)
+                || $0.track.album.name.localizedCaseInsensitiveContains(q)
                 || $0.originPlatform.shortBadge.localizedCaseInsensitiveContains(q)
         }
     }
@@ -246,7 +247,9 @@ struct LocalPlaylistDetailView: View {
                 EmptyStateView(icon: "music.note.list", title: "歌单不存在或已删除")
             }
         }
+        #if os(macOS)
         .navigationTitle(playlist?.name ?? "本地聚合歌单")
+        #endif
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -325,7 +328,11 @@ struct LocalPlaylistDetailView: View {
             let styleRaw = coverPreference.style(landscape: geo.size.width > geo.size.height)
             let gradientStyle = CollectionGradientStyle(rawValue: styleRaw)
             Group {
-                if let gradientStyle {
+                if showSearch {
+                    LocalPlaylistSearchResults(text: $searchText, presented: $showSearch, hint: "搜索歌曲 / 歌手 / 平台") {
+                        trackRows(tracks: tracks, filtered: filtered)
+                    }
+                } else if let gradientStyle {
                     GradientCollectionPage(
                         width: geo.size.width,
                         landscapeLeftWidth: leftWidth,
@@ -368,6 +375,17 @@ struct LocalPlaylistDetailView: View {
                     }
                 } else {
                     classicScrollContent(playlist: playlist, tracks: tracks, filtered: filtered)
+                }
+            }
+            .navigationTitle(gradientStyle == nil && !showSearch ? playlist.name : "")
+            .toolbar {
+                if gradientStyle != nil && leftWidth == nil && !showSearch {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { showSearch = true } label: {
+                            Label("在歌单内查找", systemImage: "magnifyingglass")
+                        }
+                        .accessibilityIdentifier("playlistSearchButton")
+                    }
                 }
             }
             .toolbarBackground(gradientStyle != nil ? .hidden : .automatic, for: .navigationBar)
@@ -423,11 +441,13 @@ struct LocalPlaylistDetailView: View {
     @ViewBuilder
     private func trackRows(tracks: [Track], filtered: [Track]) -> some View {
         VStack(spacing: 12) {
+            #if os(macOS)
             if showSearch {
                 TextField("搜索歌曲 / 歌手 / 平台", text: $searchText)
                     .textFieldStyle(.roundedBorder)
                     .padding(.horizontal, 16)
             }
+            #endif
             if filtered.isEmpty {
                 EmptyStateView(icon: "music.note.list", title: tracks.isEmpty ? "暂无歌曲" : "没有匹配的歌曲", subtitle: tracks.isEmpty ? "可在任意平台歌曲菜单中「收藏到歌单」加入" : nil)
                     .padding(.vertical, 32)
@@ -510,3 +530,30 @@ struct LocalPlaylistDetailView: View {
         }
     }
 }
+
+#if os(iOS)
+/// Keep the field visible even when the landscape cover carousel replaces the song list.
+struct LocalPlaylistSearchResults<Rows: View>: View {
+    @Binding var text: String
+    @Binding var presented: Bool
+    let hint: String
+    @ViewBuilder let rows: () -> Rows
+    @State private var focused = true
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ListSearchBar(text: $text, isFocused: $focused, placeholder: hint, hint: hint) {
+                focused = false
+                text = ""
+                presented = false
+            }
+            .padding(.horizontal, 12)
+            ScrollView {
+                rows()
+                PlayerClearanceSpacer()
+            }
+            .scrollDismissesKeyboard(.interactively)
+        }
+    }
+}
+#endif

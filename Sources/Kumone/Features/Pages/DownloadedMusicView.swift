@@ -51,18 +51,11 @@ struct DownloadedMusicView: View {
         for entry in downloads.downloadedTracks {
             let assets = entry.assets.filter { !$0.retainedBy.isEmpty || $0.state == .complete }
             guard !assets.isEmpty else { continue }
-            let isQQ = entry.track.platformSong?.source == .qq || entry.track.album.qqMid != nil
-                || QQMusicAuth.shared.trackMeta(for: entry.id) != nil
-            func effectiveQuality(_ asset: OfflineAudioRecord) -> String {
-                let declared = asset.descriptor.identity.quality
-                guard isQQ, asset.descriptor.preservesDeclaredQuality != true else { return declared }
-                return AudioQuality.confirmedTier(measured: asset.measuredQuality, declared: declared)
-            }
             guard let best = assets.max(by: {
-                (AudioQuality(rawValue: effectiveQuality($0))?.qualityRank ?? -1)
-                    < (AudioQuality(rawValue: effectiveQuality($1))?.qualityRank ?? -1)
+                (AudioQuality(rawValue: $0.localQuality)?.qualityRank ?? -1)
+                    < (AudioQuality(rawValue: $1.localQuality)?.qualityRank ?? -1)
             }) else { continue }
-            let quality = effectiveQuality(best)
+            let quality = best.localQuality
             result[entry.id] = DownloadFacts(
                 bytes: best.descriptor.byteCount,
                 downloadedAt: assets.compactMap { $0.verifiedModificationDate ?? $0.lastPlayed }.max(),

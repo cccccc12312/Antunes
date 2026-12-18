@@ -88,8 +88,8 @@ actor OfflineStore {
         let rank = AudioQuality.allCases.map(\.rawValue)
         guard let requested = rank.firstIndex(of: quality) else { return nil }
         for record in try db.records(scope: accountScope, trackID: trackID) where record.state == .complete {
-            guard record.descriptor.identity.source == Upstream.tag,
-                  (rank.firstIndex(of: record.descriptor.identity.quality) ?? -1) >= requested else { continue }
+            guard record.descriptor.supportsLocalPlayback,
+                  (rank.firstIndex(of: record.localQuality) ?? -1) >= requested else { continue }
             if var available = try availableRecord(record, database: db) {
                 if let owner { available.retainedBy.insert(owner); try db.save(available) }
                 return available.descriptor
@@ -199,10 +199,10 @@ actor OfflineStore {
             if let matchingDuration, matchingDuration > 0, candidate.descriptor.identity.accountScope != accountScope,
                abs(candidate.descriptor.duration - matchingDuration) > 2 { continue }
             if sameLevelOnly, let requestedLevel,
-               AudioQuality(rawValue: candidate.descriptor.identity.quality)?.matchingLevel != requestedLevel { continue }
+               AudioQuality(rawValue: candidate.localQuality)?.matchingLevel != requestedLevel { continue }
             if !allowLowerQuality {
                 guard let requested = qualities.firstIndex(of: preferredQuality),
-                      let stored = qualities.firstIndex(of: candidate.descriptor.identity.quality), stored >= requested else { continue }
+                      let stored = qualities.firstIndex(of: candidate.localQuality), stored >= requested else { continue }
             }
             guard var record = try availableRecord(candidate, database: db) else { continue }
             record.lastPlayed = Date()
@@ -228,14 +228,14 @@ actor OfflineStore {
             ? try preparedDatabase().allRecords().filter { $0.descriptor.identity.trackID == trackID }
             : try preparedDatabase().records(scope: accountScope, trackID: trackID)
         return candidates
-            .filter { $0.state == .complete && $0.descriptor.identity.source == Upstream.tag }
+            .filter { $0.state == .complete && $0.descriptor.supportsLocalPlayback }
             .sorted {
                 let qualities = AudioQuality.allCases.map(\.rawValue)
                 let lhs = $0.descriptor.identity, rhs = $1.descriptor.identity
                 // 本账号优先，其次同档位，最后按档位从高到低。
                 if (lhs.accountScope == accountScope) != (rhs.accountScope == accountScope) { return lhs.accountScope == accountScope }
-                if (lhs.quality == preferredQuality) != (rhs.quality == preferredQuality) { return lhs.quality == preferredQuality }
-                return (qualities.firstIndex(of: lhs.quality) ?? -1) > (qualities.firstIndex(of: rhs.quality) ?? -1)
+                if ($0.localQuality == preferredQuality) != ($1.localQuality == preferredQuality) { return $0.localQuality == preferredQuality }
+                return (qualities.firstIndex(of: $0.localQuality) ?? -1) > (qualities.firstIndex(of: $1.localQuality) ?? -1)
             }
     }
 

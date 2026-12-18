@@ -2,6 +2,10 @@ import SwiftUI
 
 #if os(iOS)
 
+extension EnvironmentValues {
+    @Entry var usesSafariBottomBar = false
+}
+
 struct CollectionCoverPreference: DynamicProperty {
     @AppStorage("collectionCoverStyle") private var portrait = "gradient"
     @AppStorage("collectionCoverStyleLandscape") private var landscape = "gradientFlow"
@@ -81,6 +85,7 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// 迷你播放条矩形（屏幕坐标）：封面正方形取底边，文字块停在它上沿。
     @Environment(\.miniPlayerFrame) private var miniPlayerFrame
+    @Environment(\.usesSafariBottomBar) private var usesSafariBottomBar
 
     @MainActor
     init(
@@ -213,9 +218,10 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
                 GeometryReader { proxy in
                     PlaylistCoverFlow(items: coverFlowItems,
                                       initialID: coverFlowItems.first?.id,
-                                      bottomInset: proxy.safeAreaInsets.bottom + 92,
-                                      // 顶部留给导航栏那排圆钮，整块往下挪，避免被按钮压住。
-                                      topInset: 64,
+                                      // Safari 的安全区已包括播放条和板块栏，只有自绘底栏需要额外让位。
+                                      bottomInset: proxy.safeAreaInsets.bottom + (usesSafariBottomBar ? 0 : 92),
+                                      topInset: usesSafariBottomBar ? max(64, proxy.safeAreaInsets.top) : 64,
+                                      fitsSafariBars: usesSafariBottomBar,
                                       focusID: coverFlowFocusRequest,
                                       focusNonce: coverFlowFocusNonce,
                                       onFocus: { id in

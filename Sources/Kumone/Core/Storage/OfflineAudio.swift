@@ -62,6 +62,21 @@ struct OfflineAudioDescriptor: Codable, Equatable {
     /// 自定义音源下载时保留脚本声明的返回音质标识，不被本地实测覆盖。
     var preservesDeclaredQuality: Bool? = nil
 
+    var supportsLocalPlayback: Bool {
+        identity.source == Upstream.tag || identity.source == MusicAPI.playbackSourceTag
+    }
+
+    // 文件参数能识别有损降档，但不能据此把官方 SQ 升为 Hi-Res，或把母带改成普通 FLAC。
+    func localQuality(measured: String?) -> String {
+        let declared = identity.quality
+        guard preservesDeclaredQuality != true, let measured, let actual = AudioQuality(rawValue: measured) else { return declared }
+        guard let tier = AudioQuality(rawValue: declared) else { return measured }
+        if actual.qualityRank >= AudioQuality.lossless.qualityRank && tier.qualityRank >= AudioQuality.lossless.qualityRank {
+            return declared
+        }
+        return AudioQuality.confirmedTier(measured: measured, declared: declared)
+    }
+
     func validate() throws {
         guard !identity.accountScope.isEmpty, identity.trackID > 0,
               !identity.source.isEmpty, !identity.quality.isEmpty,
@@ -90,6 +105,7 @@ struct OfflineAudioRecord: Codable {
     var lastPlayed: Date?
     var verifiedModificationDate: Date?
     var measuredQuality: String? = nil
+    var localQuality: String { descriptor.localQuality(measured: measuredQuality) }
     var id: String { descriptor.identity.id }
 }
 
@@ -98,4 +114,5 @@ struct OfflinePlaybackLease {
     let descriptor: OfflineAudioDescriptor
     let url: URL
     var measuredQuality: String? = nil
+    var localQuality: String { descriptor.localQuality(measured: measuredQuality) }
 }

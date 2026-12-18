@@ -793,7 +793,7 @@ public class MainActivity extends Activity {
                     case "clearMotionCoverCache":
                         MotionCoverStore.shared(MainActivity.this).clear();
                         break;
-                    case "download":result=download(a.getJSONObject("track"),requestSession,requestDownloadOwner,requestDownloadQuality,requestDownloadMode,requestDownloadRevision);break;
+                    case "download":result=download(a.getJSONObject("track"),requestSession,requestDownloadOwner,MusicApi.normalizeQuality(a.optString("quality",requestDownloadQuality)),requestDownloadMode,requestDownloadRevision);break;
                     case "deleteDownload":
                         long songId=a.getLong("id");if(songId<=0)throw new Exception("歌曲无效");
                         String delPlatform=a.optString("platform","");
@@ -1215,6 +1215,7 @@ public class MainActivity extends Activity {
                 && OfflineDownload.sameLevel(playing.quality, quality)
                 && !track.has("pc") && track.optString("kugouCloudAudioId","").isEmpty();
         boolean reusedPlayingCustom = reusedPlaying && playing.isCustomSource;
+        String servedTier = reusedPlaying ? playing.quality : null;
         if (reusedPlaying) {
             url = playing.url;
             if (playing.referer != null && !playing.referer.isEmpty()) {
@@ -1251,6 +1252,7 @@ public class MainActivity extends Activity {
                     platform.isEmpty() ? isQQ ? "qq" : "netease" : platform, quality, submittedSession, api, qqAuth, extraAuth);
             if(stream==null)throw new TransferRejected("其他会员平台未返回完整音源");
             url=stream.url();
+            servedTier=stream.quality();
             extraHeaders=stream.headers();
         }else if(isExtra){
             if("kugou".equals(platform)&&!track.optString("kugouCloudAudioId","").isEmpty()){
@@ -1258,12 +1260,15 @@ public class MainActivity extends Activity {
             }
             ExtraPlatformAuth.ResolvedAudio ra=extraAuth.resolveAudioDescending(track,quality,true);
             url=ra.url;
+            servedTier=ra.quality;
             extraHeaders=ra.headers;
         }else if(isQQ){
             QQMusicAuth.ResolvedAudio ra=qqAuth.resolveDownload(track,quality);
             url=ra.url;
+            servedTier=ra.level;
         }else{
-            url=api.downloadAudioURL(id,quality,submittedSession);
+            url=api.offlineDownloadURL(id,quality,submittedSession);
+            servedTier=api.lastResolvedLevel();
         }
         requireDownloadOwner(owner,submittedSession,revision);
         String fileKey=isExtra?(platform+"_"+id):(isQQ?("qq_"+id):String.valueOf(id));
@@ -1319,17 +1324,13 @@ public class MainActivity extends Activity {
             if (reusedPlaying && isQQ && !usingCustom && !usingMember && !reusedPlayingCustom
                     && "lossless".equals(quality) && MusicApi.qualityTierRank(actualQuality) < MusicApi.qualityTierRank(quality))
                 throw new TransferRejected("播放缓存低于 SQ，重新获取下载地址");
-            if(!reusedPlayingCustom && MusicApi.qualityTierRank(actualQuality)>MusicApi.qualityTierRank(quality))
-                throw new TransferRejected("实际音质高于所选档位");
             requireDownloadOwner(owner,submittedSession,revision);
-            // 实测只能分辨到 Hi-Res：母带/全景声的物理文件就是 24bit/96kHz FLAC，和 Hi-Res 同分辨率。
-            // 声明档位高于 Hi-Res 且实测不低于 Hi-Res 时保留声明档位；自定义音源直接跟随脚本返回标识。
+            // 官方档位来自实际响应。仅凭 FLAC 采样率无法区分 SQ、Hi-Res 与母带。
             String shownQuality = actualQuality;
-            if (reusedPlayingCustom && playing.quality != null && !playing.quality.isEmpty()) {
-                shownQuality = playing.quality;
-            } else if (MusicApi.qualityTierRank(quality) > MusicApi.qualityTierRank("hires")
-                    && MusicApi.qualityTierRank(actualQuality) >= MusicApi.qualityTierRank("hires")) {
-                shownQuality = quality;
+            if (servedTier != null && !servedTier.isEmpty() && (reusedPlayingCustom ||
+                    (MusicApi.qualityTierRank(servedTier) >= MusicApi.qualityTierRank("lossless")
+                    && MusicApi.qualityTierRank(actualQuality) >= MusicApi.qualityTierRank("lossless")))) {
+                shownQuality = servedTier;
             }
             track.put("quality",shownQuality).put("verifiedAudio",true).put("downloadedAt",System.currentTimeMillis());
             OfflineDownload.publish(dir,fileKey,tmp,track,owner);

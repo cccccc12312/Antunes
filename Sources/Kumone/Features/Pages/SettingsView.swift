@@ -80,9 +80,25 @@ struct SettingsView: View {
     @AppStorage("bottomBarIconWeight") private var bottomBarIconWeight = "thin"
     @AppStorage("touchFeedback") private var touchFeedback = false
     @AppStorage("bottomBarLyrics") private var bottomBarLyrics = true
-    /// iOS 26+ 原生 Safari 式底栏：直接从 Kumone 原版移植的独立外观。
-    /// 默认关闭，关闭时继续使用 Antunes 原有的自绘底栏和播放条。
     @AppStorage("safariTabBar") private var safariTabBar = false
+    @AppStorage("verticalTabBar") private var verticalTabBar = false
+
+    #if os(iOS)
+    private enum BottomBarStyle: Hashable { case sections, lyrics, safari, vertical }
+
+    // Keep existing per-account choices and use the original keys for older clients.
+    private var bottomBarStyle: Binding<BottomBarStyle> {
+        Binding(get: {
+            if verticalTabBar { return .vertical }
+            if #available(iOS 26.0, *), safariTabBar { return .safari }
+            return bottomBarLyrics ? .lyrics : .sections
+        }, set: { style in
+            if style == .sections || style == .lyrics { bottomBarLyrics = style == .lyrics }
+            verticalTabBar = style == .vertical
+            safariTabBar = style == .safari
+        })
+    }
+    #endif
     @AppStorage("libraryGlass") private var libraryGlassOn = false
     #if os(iOS)
     // 「我的」页壁纸：横竖屏各存一张 JPEG，键名与安卓端 prefs 对应
@@ -272,7 +288,7 @@ struct SettingsView: View {
     }
 
     private var matchesCustomSourcesSection: Bool { matchesSearch("自定义音源", "音源", "脚本", "导入") }
-    private var matchesHomeTabsGroup: Bool { matchesSearch("底栏管理", "底栏歌词", "Safari底栏", "Safari", "原生底栏", "底栏图标粗细", "主页板块", "推荐", "精选", "探索", "漫游", "搜索", "我的", "底栏", "板块管理") }
+    private var matchesHomeTabsGroup: Bool { matchesSearch("底栏管理", "底栏风格", "仅板块底栏", "歌词底栏", "竖式底栏", "长按切换账号", "底栏歌词", "Safari底栏", "Safari", "原生底栏", "底栏图标粗细", "主页板块", "推荐", "精选", "探索", "漫游", "搜索", "我的", "底栏", "板块管理") }
     private var matchesLibraryRowsGroup: Bool { matchesSearch("我的音乐板块", "我喜欢的音乐", "每日推荐", "最近播放", "我的收藏", "我的下载", "音乐云盘", "听歌排行", "板块管理") }
     private var matchesLibraryPlaylistsGroup: Bool { matchesSearch("主页歌单展示", "展示创建的歌单", "展示收藏的歌单", "我喜欢的音乐显示在创建的歌单", "展示其他已登录账号的歌单", "板块管理") }
     private var matchesRecommendedSectionsGroup: Bool { matchesSearch("推荐页板块", "推荐板块", "分组方式", "全屏分组", "不分组", "横屏分组", "网易云", "QQ音乐", "酷狗", "汽水", "波点", "板块管理") }
@@ -561,10 +577,11 @@ struct SettingsView: View {
     }
 
     private func reorderRow(_ key: String, title: String, isOn: Binding<Bool>,
-                            store: @escaping () -> ReorderStore) -> some View {
+                            toggleLocked: Bool = false, store: @escaping () -> ReorderStore) -> some View {
         let current = store()
         return HStack {
             Toggle(title, isOn: isOn)
+                .disabled(toggleLocked)
             Menu {
                 ForEach(RowMove.allCases, id: \.self) { move in
                     Button {
@@ -595,9 +612,8 @@ struct SettingsView: View {
         // 「我的」是兜底板块：其它四个（推荐/精选/漫游/搜索）全部关闭后才允许关闭它，
         // 否则底栏会无处可去，设置页本身也会跟着一起被关掉。
         let locked = key == "library" && !settings.otherSectionsAllOff
-        return reorderRow(key, title: tabTitle(key), isOn: binding(for: key), store: { tabStore })
-            .disabled(locked)
-            .opacity(locked ? 0.45 : 1)
+        return reorderRow(key, title: tabTitle(key), isOn: binding(for: key),
+                          toggleLocked: locked, store: { tabStore })
     }
 
     private func librarySectionRow(_ key: String) -> some View {
@@ -829,10 +845,16 @@ struct SettingsView: View {
             Section("板块管理") {
                 if matchesHomeTabsGroup {
                 DisclosureGroup("底栏管理", isExpanded: groupExpanded("homeTabs")) {
-                    Toggle("底栏歌词", isOn: $bottomBarLyrics)
-                        .moveDisabled(true)
-                    Toggle("Safari底栏", isOn: $safariTabBar)
-                        .moveDisabled(true)
+                    Picker("底栏风格", selection: bottomBarStyle) {
+                        Text("仅板块底栏").tag(BottomBarStyle.sections)
+                        Text("歌词底栏").tag(BottomBarStyle.lyrics)
+                        if #available(iOS 26.0, *) {
+                            Text("Safari底栏").tag(BottomBarStyle.safari)
+                        }
+                        Text("竖式底栏").tag(BottomBarStyle.vertical)
+                    }
+                    .pickerStyle(.menu)
+                    .moveDisabled(true)
                     Picker("底栏图标粗细", selection: $bottomBarIconWeight) {
                         Text("细").tag("thin")
                         Text("粗").tag("bold")
@@ -843,7 +865,16 @@ struct SettingsView: View {
                     ForEach(orderedTabs, id: \.self) { tab in
                         sectionRow(tab)
                     }
-                    Text("点右侧三个点可移到顶部、上移、下移、移到底部（顺序即底栏从左到右）；只留一项时底栏显示该项图标。「我的」只能在其它四个板块全部关闭后关闭，全部关闭时默认显示「我的」。")
+                    if bottomBarStyle.wrappedValue == .vertical {
+                        Text("轻点右下角圆钮展开或收起板块，长按切换账号。板块从上到下按这里的顺序排列。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else if bottomBarStyle.wrappedValue == .safari {
+                        Text("收缩后，播放键右侧显示最右边的板块。若为「我的」，则显示当前账号头像。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("点右侧的三个点调整板块顺序。「我的」可自由移动，其他板块全部关闭后才可关闭。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
