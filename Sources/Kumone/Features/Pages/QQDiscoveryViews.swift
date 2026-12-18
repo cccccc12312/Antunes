@@ -420,7 +420,7 @@ struct QQAlbumDetailView: View {
     @State private var isLoading = true
     @State private var containerSize: CGSize = .zero
     #if os(iOS)
-    private var coverPreference = CollectionCoverPreference()
+    var coverPreference = CollectionCoverPreference()
     #endif
 
     private var isLandscape: Bool {

@@ -11,7 +11,7 @@ struct AlbumDetailView: View {
     @State private var errorMessage: String?
     @State private var showFullDescription = false
     #if os(iOS)
-    private var coverPreference = CollectionCoverPreference()
+    var coverPreference = CollectionCoverPreference()
     @State private var showGradientSearch = false
     @State private var gradientQuery = ""
     #endif

@@ -50,7 +50,7 @@ struct QQPlaylistDetailView: View {
     @State private var locateRequest = 0
 
     #if os(iOS)
-    private var coverPreference = CollectionCoverPreference()
+    var coverPreference = CollectionCoverPreference()
     /// 竖屏经典封面的操作按钮偏好与网易云歌单共用：只保存被关掉的按钮，默认全部显示。
     @AppStorage("playlistActionHidden") private var hiddenPlaylistActionIDs = ""
     @State private var showPlaylistActionSettings = false

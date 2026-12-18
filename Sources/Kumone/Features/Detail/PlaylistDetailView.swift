@@ -31,7 +31,7 @@ struct PlaylistDetailView: View {
     @State private var playlistWasDeleted = false
     /// 页面可用尺寸：横屏时顶部信息要按「小播放器右边缘」收窄，需要真实窗口宽度。
     @State private var containerSize: CGSize = UIScreen.main.bounds.size
-    private var coverPreference = CollectionCoverPreference()
+    var coverPreference = CollectionCoverPreference()
     @State private var showSearch = false
     @State private var searchFocused = false
     @State private var locateTrackID: Int?

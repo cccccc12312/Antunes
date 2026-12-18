@@ -71,7 +71,7 @@ struct SettingsView: View {
     }
 
     #if os(iOS)
-    private var coverPreference = CollectionCoverPreference()
+    var coverPreference = CollectionCoverPreference()
     #endif
     @AppStorage("tabBarShowsLabels") private var showsTabBarLabels = false
     @AppStorage("showQuickAccount") private var showQuickAccount = true

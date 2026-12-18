@@ -213,7 +213,7 @@ struct LocalPlaylistDetailView: View {
     @ObservedObject private var settings = SettingsManager.shared
     @Environment(\.dismiss) private var dismiss
     #if os(iOS)
-    private var coverPreference = CollectionCoverPreference()
+    var coverPreference = CollectionCoverPreference()
     #endif
     @State private var searchText = ""
     @State private var showSearch = false
