@@ -957,6 +957,9 @@ enum MusicAPI {
             return try await PlayerService.shared.downloadFromMember(track: track, level: level, accountScope: accountScope)
         case .pathPriority, .qualityPriority, .official:
             return try await officialDownloadResource(track: track, level: level, accountScope: accountScope, client: client)
+        case .apple:
+            // Apple 层只有约 30 秒试听片段，不能当整曲下载落盘。
+            throw OfflineAudioError.unavailable
         }
         #else
         do {

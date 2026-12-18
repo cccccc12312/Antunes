@@ -116,6 +116,7 @@ struct NowPlayingScrubber: View {
             case "酷狗": return ("播放来源：\(mode.title) · 酷狗音乐", Self.options(forPlatform: .kugou))
             case "汽水": return ("播放来源：\(mode.title) · 汽水音乐", Self.options(forPlatform: .qishui))
             case "波点": return ("播放来源：\(mode.title) · 波点音乐", Self.options(forPlatform: .bodian))
+            case "Apple Music 试听": return ("播放来源：\(mode.title) · Apple Music 试听（约 30 秒）", Self.options(forPlatform: Theme.activePlatform))
             default:
                 let effPlatform = Self.musicPlatform(forLXKey: player.customSourcePlatform) ?? Theme.activePlatform
                 return ("播放来源：\(mode.title) · \(tag)", customSourceOptions(scriptName: tag, platform: effPlatform))

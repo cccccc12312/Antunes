@@ -1451,11 +1451,24 @@ struct SavedPlaybackAccount {
 @MainActor
 final class PlaybackSources: ObservableObject {
     enum Mode: String, CaseIterable {
-        /// 路径优先：官方（含跨官方匹配）→ 其他已登录平台 → 自定义音源，每层各自从高到低取档。
+        /// 路径优先：官方（含跨官方匹配）→ 其他已登录平台 → 自定义音源 → Apple Music 试听，每层各自从高到低取档。
         case pathPriority = "path"
-        /// 音质优先：外层按档位从高到低，每档依次 官方 → 其他已登录平台 → 自定义音源。
+        /// 音质优先：外层按档位从高到低，每档依次 官方 → 其他已登录平台 → 自定义音源；Apple Music 试听只在标准档兜底。
         case qualityPriority = "quality"
         case official, accounts, custom
+        /// Apple Music 目录试听（约 30 秒）：完整播放需要与开发者账号绑定的
+        /// MusicKit 权限加订阅，自签名安装拿不到，所以这一层只有试听片段。
+        case apple
+
+        /// Apple 试听层目前只接了 iOS 播放链，macOS 的来源列表里不展示它，
+        /// 免得选了却播不了；自动模式在 macOS 也不会走到这一层。
+        static var allCases: [Mode] {
+            #if os(iOS)
+            [.pathPriority, .qualityPriority, .official, .accounts, .custom, .apple]
+            #else
+            [.pathPriority, .qualityPriority, .official, .accounts, .custom]
+            #endif
+        }
 
         /// 旧版本存的是 "automatic"/"auto"/空串：统一迁移到路径优先。
         init(stored value: String?) {
@@ -1469,11 +1482,12 @@ final class PlaybackSources: ObservableObject {
         /// 弹窗中展示的来源说明（不含适用人群）。
         var summary: String {
             switch self {
-            case .pathPriority: "路径优先 · 先在当前平台从目标音质逐档降低。全部不可用时，再依次尝试其他已登录平台、自定义音源，每条路径都从目标音质开始。"
+            case .pathPriority: "路径优先 · 先在当前平台从目标音质逐档降低。全部不可用时，再依次尝试其他已登录平台、自定义音源，每条路径都从目标音质开始；最后以 Apple Music 试听兜底。"
             case .qualityPriority: "音质优先 · 先在所有可用来源查找目标音质，命中即播放。都不可用时再降低一档。"
             case .official: "官方 · 仅使用当前平台的官方音源，目标音质不可用时逐档降低。"
             case .accounts: "其他已登录平台 · 只使用其他已登录平台的音源。"
             case .custom: "自定义音源 · 仅使用已启用的第三方音源，跳过官方和其他平台的查找，通常比路径优先更快。"
+            case .apple: "Apple Music · 使用 Apple 目录的试听音频，约 30 秒，无需订阅或登录。完整播放需要与开发者账号绑定的 MusicKit 权限加 Apple Music 订阅，自签名安装无法提供，所以这里只有试听片段，不是整首歌。"
             }
         }
 
@@ -1485,6 +1499,7 @@ final class PlaybackSources: ObservableObject {
             case .official: "适合以当前平台官方音源为主、希望稳定获得官方音质的用户。"
             case .accounts: "适合在其他平台有会员、希望保留当前歌单的用户。"
             case .custom: "适合只使用第三方音源的用户。"
+            case .apple: "适合没有会员、想先试听确认歌曲，或其他来源都拿不到时兜底的用户。"
             }
         }
 
@@ -1497,14 +1512,16 @@ final class PlaybackSources: ObservableObject {
             case .official: "官方"
             case .accounts: "其他已登录平台"
             case .custom: "自定义音源"
+            case .apple: "Apple Music"
             }
         }
 
-        /// 两个自动模式都是三层全试。
+        /// 两个自动模式各层全试，Apple 试听排在最后。
         var isAutomatic: Bool { self == .pathPriority || self == .qualityPriority }
         var allowsOfficial: Bool { isAutomatic || self == .official }
         var allowsAccounts: Bool { isAutomatic || self == .accounts }
         var allowsCustom: Bool { isAutomatic || self == .custom }
+        var allowsApple: Bool { isAutomatic || self == .apple }
     }
     static let shared = PlaybackSources()
     static let modeKey = "playbackSourceSelection.v3"

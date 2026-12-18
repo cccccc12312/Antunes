@@ -662,6 +662,60 @@ final class PlayerService: ObservableObject {
         persistState()
     }
 
+    /// 批量移除播放列表里选中的行。当前曲永远保留；同名重复曲按行
+    /// （ListEntry.id 的出现位置）删，不误删另一首。FM 模式队列由电台
+    /// 控制，不允许批量删。
+    func removePlaylistEntries(_ entries: [PlaybackQueuePlan.ListEntry]) {
+        guard !isFMMode else { return }
+        // 倒序删除：先删靠后的行，靠前行的下标在轮到它时还没被挪动。
+        let queueRows = entries.compactMap { entry -> (index: Int, trackID: Int)? in
+            guard !entry.isCurrent, case .queue(let index) = entry.id else { return nil }
+            return (index, entry.track.id)
+        }.sorted { $0.index > $1.index }
+        let insertedRows = entries.compactMap { entry -> (index: Int, trackID: Int)? in
+            guard !entry.isCurrent, case .inserted(let index) = entry.id else { return nil }
+            return (index, entry.track.id)
+        }.sorted { $0.index > $1.index }
+        guard !queueRows.isEmpty || !insertedRows.isEmpty else { return }
+        for row in insertedRows {
+            guard playNextList.indices.contains(row.index),
+                  playNextList[row.index].id == row.trackID else { continue }
+            playNextList.remove(at: row.index)
+        }
+        for row in queueRows {
+            let active = activeQueue
+            guard active.indices.contains(row.index), active[row.index].id == row.trackID,
+                  row.index != currentIndex || currentTrack?.id != row.trackID else { continue }
+            removeQueueRow(at: row.index, trackID: row.trackID)
+            if row.index <= currentIndex { currentIndex -= 1 }
+        }
+        persistState()
+    }
+
+    /// 清空播放列表，只保留正在播的这一首继续播。FM 模式队列由电台
+    /// 控制，不允许清空。
+    func clearPlaylistKeepingCurrent() {
+        guard !isFMMode else { return }
+        playNextList.removeAll()
+        let active = activeQueue
+        if let currentTrack, active.indices.contains(currentIndex),
+           active[currentIndex].id == currentTrack.id {
+            // 队列里只留当前这一行（重复曲也只留正在播的这次出现），
+            // 两个顺序保持一致，随机开关之后切回去还是这一首。
+            let keep = active[currentIndex]
+            queue = [keep]
+            shuffledQueue = shuffleEnabled ? [keep] : []
+            currentIndex = 0
+        } else {
+            // 当前曲不在队列里（游离当前曲）或根本没有当前曲：
+            // 队列全清，正在播的照常播完。
+            queue = []
+            shuffledQueue = []
+            currentIndex = -1
+        }
+        persistState()
+    }
+
     /// Queue rows carry their occurrence, so a repeated song selects the row
     /// the listener clicked rather than its first occurrence.
     func jumpToUpcoming(at index: Int, matching trackID: Int) {
@@ -1582,7 +1636,37 @@ final class PlayerService: ObservableObject {
         guard generation == resolveGeneration, settings.mode == mode else { return false }
         if await tryCustomSourceLayer(for: track, generation: generation, requested: requested,
                                       exactTier: exactTier, mode: mode, resumeAt: resumeAt) { return true }
+        guard generation == resolveGeneration, settings.mode == mode else { return false }
+        // Apple Music 试听是最后一层：显式 Apple 模式只走它（前两层已被
+        // allowsAccounts / allowsCustom 关掉），自动模式全部失败后才兜底。
+        if await tryApplePreviewLayer(for: track, generation: generation,
+                                      exactTier: exactTier, mode: mode, resumeAt: resumeAt) { return true }
         return false
+    }
+
+    /// Apple Music 试听层：目录里匹配同一首歌，播约 30 秒的试听片段。
+    /// 试听按标准档计，音质优先只在降到标准档时才接受它。
+    private func tryApplePreviewLayer(for track: Track, generation: Int,
+                                      exactTier: AudioQuality?, mode: PlaybackSources.Mode,
+                                      resumeAt: TimeInterval) async -> Bool {
+        guard mode.allowsApple else { return false }
+        if let exactTier, exactTier.qualityRank > AudioQuality.standard.qualityRank { return false }
+        guard let url = await ApplePreviewSource.previewURL(for: track),
+              generation == resolveGeneration, PlaybackSources.shared.mode == mode else { return false }
+        playingAlternateSource = true
+        playingOffline = false
+        borrowedPlatform = "Apple Music 试听"
+        customSourcePlatform = nil
+        servedQuality = AudioQuality.standard.rawValue
+        // 和官方试听片段同等对待：不进缓存、不给下载复用这条流。
+        isTrial = true
+        if mode == .apple {
+            ToastCenter.shared.show(String(localized: "Apple Music 试听，约 30 秒"))
+        }
+        await installResolvedAsset(AVURLAsset(url: url), for: track, generation: generation,
+                                   durationMS: ApplePreviewSource.previewDurationMS,
+                                   remoteURL: url, resourceLoader: nil, resumeAt: resumeAt)
+        return generation == resolveGeneration
     }
 
     /// 自定义音源层。exactTier 非 nil 时只接受实际档位 >= 该档的结果（低档视为该档失败）。
