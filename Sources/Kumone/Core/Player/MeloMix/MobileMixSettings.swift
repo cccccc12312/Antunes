@@ -13,7 +13,8 @@ struct AutoMixConfiguration: Equatable, Sendable {
     let transitionBars: Int
     let tailCutBars: Int
     let fixedDuration: TimeInterval
-    static let preloadLeadTime: TimeInterval = 20
+    /// 提前预加载下一首的秒数：留足解析音源+缓冲的时间，手动切歌也能直接用。
+    static let preloadLeadTime: TimeInterval = 45
     let fadeCurve: AutoMixFadeCurve
     let tempoMatchingEnabled: Bool
     let maximumTempoAdjustmentPercent: Double
@@ -27,13 +28,18 @@ struct AutoMixConfiguration: Equatable, Sendable {
 extension AutoMixConfiguration {
     static var user: Self? {
         let d = UserDefaults.standard
-        guard d.bool(forKey: "mix.enabled") else { return nil }
+        // 默认开启小量交叉淡化（像 Apple Music 的无感切歌）；用户显式关过才关。
+        guard d.object(forKey: "mix.enabled") == nil || d.bool(forKey: "mix.enabled") else { return nil }
         func value(_ key: String, _ fallback: Double) -> Double {
             d.object(forKey: "mix." + key) == nil ? fallback : d.double(forKey: "mix." + key)
         }
-        return Self(mode: AutoMixMode(rawValue: d.string(forKey: "mix.mode") ?? "") ?? .smart,
+        let mode = AutoMixMode(rawValue: d.string(forKey: "mix.mode") ?? "") ?? .fixed
+        let seconds = value("seconds", 2)
+        // 固定淡化 0 秒 = 只做无缝衔接（预加载下一首、曲终立即起播），不叠化。
+        if mode == .fixed && seconds <= 0 { return nil }
+        return Self(mode: mode,
             transitionBars: Int(value("bars", 8)), tailCutBars: Int(value("cut", 4)),
-            fixedDuration: value("seconds", 8),
+            fixedDuration: seconds,
             fadeCurve: AutoMixFadeCurve(rawValue: d.string(forKey: "mix.curve") ?? "") ?? .equalPower,
             tempoMatchingEnabled: value("tempo", 1) != 0, maximumTempoAdjustmentPercent: value("maxRate", 5),
             skipsQuietOpening: value("skip", 1) != 0, minimumAnalysisConfidence: value("confidence", 0.42),
@@ -43,11 +49,11 @@ extension AutoMixConfiguration {
 }
 
 struct MobileMixSettings: View {
-    @AppStorage("mix.enabled") var enabled = false
-    @AppStorage("mix.mode") var mode = "smart"
+    @AppStorage("mix.enabled") var enabled = true
+    @AppStorage("mix.mode") var mode = "fixed"
     @AppStorage("mix.bars") var bars = 8
     @AppStorage("mix.cut") var cut = 4
-    @AppStorage("mix.seconds") var seconds = 8.0
+    @AppStorage("mix.seconds") var seconds = 2.0
     @AppStorage("mix.curve") var curve = "equalPower"
     @AppStorage("mix.tempo") var tempo = true
     @AppStorage("mix.maxRate") var maxRate = 5.0
@@ -65,7 +71,7 @@ struct MobileMixSettings: View {
                         Text("智能混音").tag("smart")
                         Text("固定淡化").tag("fixed")
                     }
-                    Stepper("淡化时长 \(Int(seconds)) 秒", value: $seconds, in: 3...20)
+                    Stepper(seconds <= 0 ? "淡化时长 关闭（无缝衔接）" : "淡化时长 \(Int(seconds)) 秒", value: $seconds, in: 0...12)
                     Picker("淡化曲线", selection: $curve) {
                         Text("等功率").tag("equalPower")
                         Text("平滑").tag("smooth")
@@ -73,7 +79,7 @@ struct MobileMixSettings: View {
                     }
                 }
             } footer: {
-                Text("剩余 20 秒时自动缓冲下一首，拖动进度条同样生效。若下一首没有可用音源，则尝试下下首。开启混音后，在线分析可能额外消耗流量。单曲循环和定时结束当前歌曲时不混音。")
+                Text("剩余 45 秒时自动缓冲下一首，上一首尾部淡出、下一首头部淡入，无感切歌；淡化时长设为 0 时只做无缝衔接。拖动进度条同样生效。若下一首没有可用音源，则尝试下下首。智能混音的在线分析可能额外消耗流量。单曲循环和定时结束当前歌曲时不混音。")
             }
             if enabled && mode == "smart" {
                 Section("智能衔接") {

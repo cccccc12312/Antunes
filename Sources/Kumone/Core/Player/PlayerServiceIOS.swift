@@ -225,6 +225,9 @@ final class PlayerService: ObservableObject {
         #if os(iOS)
         checkMix(remaining: remaining)
         if mixAutomation != nil { return }
+        // 下一首已预加载就绪、曲终会无缝衔接时，不要再做末尾渐弱，
+        // 否则接缝处会有一个明显的音量凹陷。
+        if let deck = incomingMix, deck.ready, deck.isReadyNow, validMix(deck) { return }
         #endif
         guard duration > 3, remaining > 0, remaining <= 0.3, isPlaying else { return }
         let factor = Float(max(0, remaining / 0.3))
@@ -930,6 +933,15 @@ final class PlayerService: ObservableObject {
     // MARK: - Advancing
 
     private func advanceToNext(userInitiated: Bool) {
+        #if os(iOS)
+        // 手动切歌也用已预加载好的下一首：立即起播，不再从头解析造成空隙。
+        // 只接「正好是下一首」的预加载（skipped 是跳过无源曲后的下下首，手动切不能跳歌）。
+        if userInitiated, isPlaying, !isScrubbing, let deck = incomingMix,
+           deck.skipped == nil, deck.ready, deck.isReadyNow, validMix(deck),
+           promoteMix(deck) {
+            return
+        }
+        #endif
         if usesOfflineQueue, !nextCandidates().isEmpty {
             pendingAutoAdvance = !userInitiated
             advanceOffline()
