@@ -10,6 +10,7 @@ struct QQPlaylistDetailView: View {
     /// 不读写当前账号的缓存，也不提供改名/收藏等写操作。
     var credentialsOverride: [String: String]?
     var accountUinOverride: String?
+    var canRemoveSavedTracks = false
     var ownerNameOverride: String?
     var publicRead = false
     @Environment(\.dismiss) private var dismiss
@@ -71,7 +72,7 @@ struct QQPlaylistDetailView: View {
         effectiveDirID == 201 || qqAuth.likedPlaylist?.id == playlist.id
     }
 
-    /// 其他账号的歌单只读（即便 id 恰好和当前账号的歌单重名）。
+    /// 其他账号不能通过当前账号的接口编辑。
     private var isOtherAccountPlaylist: Bool { credentialsOverride != nil || (publicRead && !qqAuth.isLoggedIn) }
 
     private var isOwnPlaylist: Bool {
@@ -139,13 +140,13 @@ struct QQPlaylistDetailView: View {
         self.publicRead = publicRead
         let key = playlist.isToplist ? "top-\(playlist.id)" : playlist.id
         let auth = QQMusicAuth.shared
-        let liked = playlist.dirid == 201 || auth.likedPlaylist?.id == playlist.id
-        let cached = auth.cachedPlaylistDetail(id: key)
+        let liked = credentialsOverride == nil && (playlist.dirid == 201 || auth.likedPlaylist?.id == playlist.id)
+        let cached = credentialsOverride == nil ? auth.cachedPlaylistDetail(id: key) : nil
         _tracks = State(initialValue: cached?.tracks ?? [])
         _playCount = State(initialValue: cached?.playCount ?? 0)
         _descriptionText = State(initialValue: liked ? auth.localPlaylistDescription(playlistID: playlist.id) : (cached?.description ?? ""))
         _isSubscribed = State(initialValue: auth.collectedPlaylists.contains { $0.id == playlist.id })
-        let orderKey = Self.manualOrderKey(uin: auth.uin, playlistID: playlist.id)
+        let orderKey = Self.manualOrderKey(uin: accountUinOverride ?? auth.uin, playlistID: playlist.id)
         _manualOrder = State(initialValue: UserDefaults.standard.array(forKey: orderKey) as? [Int] ?? [])
     }
 
@@ -172,7 +173,7 @@ struct QQPlaylistDetailView: View {
         order.insert(id, at: index + (after ? 1 : 0))
         guard order != current.map(\.id) else { return }
         manualOrder = order
-        UserDefaults.standard.set(order, forKey: Self.manualOrderKey(uin: qqAuth.uin, playlistID: playlist.id))
+        UserDefaults.standard.set(order, forKey: Self.manualOrderKey(uin: accountUinOverride ?? qqAuth.uin, playlistID: playlist.id))
     }
 
     private var isLandscape: Bool {
@@ -231,7 +232,7 @@ struct QQPlaylistDetailView: View {
                         .accessibilityIdentifier("playlist-action-display")
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                GlassToolbarItem {
                     Button {
                         withAnimation(AppAnimation.standard) {
                             showSearch.toggle()
@@ -466,6 +467,14 @@ struct QQPlaylistDetailView: View {
                 layout: .stack,
                 queue: orderedTracks
             )
+            .environment(\.savedRemovals) { track in
+                guard canRemoveSavedTracks, let uin = accountUinOverride else { return [] }
+                return [SavedRemoval(platform: .qq, accountID: uin, accountName: ownerNameOverride ?? uin,
+                                     playlistName: playlist.name, playlistID: playlist.id, dirid: playlist.dirid,
+                                     track: track, didRemove: {
+                    tracks.removeAll { $0.id == track.id }
+                })]
+            }
             .padding(.horizontal, 6)
         }
     }

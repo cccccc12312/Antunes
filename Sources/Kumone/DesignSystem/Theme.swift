@@ -387,9 +387,9 @@ extension View {
         }
         #elseif os(iOS)
         if #available(iOS 26.0, *) {
-            self.glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
+            self.appGlassEffect(interactive ? .regular.interactive() : .regular, in: shape)
         } else {
-            self.background(.ultraThinMaterial, in: shape)
+            self.appMaterial(.ultraThinMaterial, in: shape)
         }
         #else
         self.background(.ultraThinMaterial, in: shape)
@@ -443,6 +443,7 @@ private struct LandscapeTopEdgeEffect: ViewModifier {
 }
 
 private struct TopBarBackground: ViewModifier {
+    @AppStorage("customGlass") private var customGlass = false
     let isWideLayout: Bool
     @Environment(\.isLandscapeWindow) private var isLandscapeWindow
 
@@ -453,6 +454,14 @@ private struct TopBarBackground: ViewModifier {
             content
                 .toolbarBackground(.hidden, for: .navigationBar)
                 .compatSymmetricTopEdgeEffect()
+        } else if customGlass {
+            content
+                .toolbarBackground(.hidden, for: .navigationBar)
+                .overlay(alignment: .top) {
+                    AnyuGlassSurface(shape: Rectangle())
+                        .frame(height: 44)
+                        .offset(y: -44)
+                }
         } else {
             content
                 .toolbarBackground(.visible, for: .navigationBar)
@@ -461,5 +470,132 @@ private struct TopBarBackground: ViewModifier {
         #else
         content
         #endif
+    }
+}
+
+// MARK: - Anyu .liquid-glass (src/index.css)
+#if os(iOS)
+enum CustomGlassStrength {
+    static let key = "customGlassStrength"
+    static let original = 0.12
+}
+/// 用遮罩控制固定磨砂材质的覆盖率，避免系统模糊动画在低档位跳变。
+private struct AnyuBackdrop: UIViewRepresentable {
+    let coverage: Double
+
+    final class Backdrop: UIVisualEffectView {
+        private let coverageMask = UIView()
+        var coverage: CGFloat = 0 {
+            didSet {
+                isHidden = coverage == 0
+                if coverage != oldValue || mask == nil { updateMask() }
+            }
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if coverageMask.frame != bounds { updateMask() }
+        }
+
+        private func updateMask() {
+            coverageMask.frame = bounds
+            coverageMask.backgroundColor = UIColor.black.withAlphaComponent(coverage)
+            // UIVisualEffectView 会复制遮罩，尺寸或覆盖率变化时需重新赋值。
+            mask = coverageMask
+        }
+    }
+
+    func makeUIView(context: Context) -> Backdrop {
+        let view = Backdrop(effect: UIBlurEffect(style: .systemUltraThinMaterial))
+        view.isUserInteractionEnabled = false
+        view.coverage = CGFloat(coverage)
+        return view
+    }
+
+    func updateUIView(_ view: Backdrop, context: Context) {
+        view.coverage = CGFloat(coverage)
+    }
+}
+
+struct AnyuGlassSurface<S: Shape>: View {
+    let shape: S
+    var tint: Color? = nil
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    @AppStorage(CustomGlassStrength.key) private var strength = CustomGlassStrength.original
+
+    var body: some View {
+        let value = reduceTransparency ? 1.0 : min(1, max(0, strength))
+        // 实色层覆盖 v² 后，磨砂层实际占 (1-v²) × v/(1+v) = v(1-v)。
+        // 两层合计恰好是 v，原背景始终保留 1-v，两个端点也沿用同一公式。
+        let fill = value * value
+        ZStack {
+            AnyuBackdrop(coverage: value / (1 + value))
+
+            Color(uiColor: .secondarySystemBackground)
+                .overlay { if let tint { tint.opacity(0.72) } }
+                .compositingGroup()
+                .opacity(fill)
+            // 裁掉描边外半圈，保留 1.4pt 内描边。
+            shape.stroke(LinearGradient(colors: [0.45, 0.15, 0, 0, 0.15, 0.45].map {
+                Color.white.opacity($0 * value)
+            }, startPoint: .top, endPoint: .bottom), lineWidth: 2.8)
+            shape.stroke(Color.white.opacity(0.10 * value), lineWidth: 1)
+                .offset(y: 1).mask(LinearGradient(colors: [.white, .clear], startPoint: .top, endPoint: .center))
+        }
+        .clipShape(shape)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+@available(iOS 26.0, *)
+private struct AppGlassEffect<S: Shape>: ViewModifier {
+    let glass: Glass
+    let shape: S
+    let tint: Color?
+    @AppStorage("customGlass") private var customGlass = false
+
+    func body(content: Content) -> some View {
+        if customGlass {
+            content.background { AnyuGlassSurface(shape: shape, tint: tint) }
+        } else {
+            content.glassEffect(glass, in: shape)
+        }
+    }
+}
+
+extension View {
+    @available(iOS 26.0, *)
+    func appGlassEffect(_ glass: Glass, in shape: some Shape, tint: Color? = nil) -> some View {
+        modifier(AppGlassEffect(glass: glass, shape: shape, tint: tint))
+    }
+}
+#endif
+
+private struct AppMaterialModifier<Style: ShapeStyle, S: Shape>: ViewModifier {
+    let style: Style
+    let shape: S
+    let tint: Color?
+    #if os(iOS)
+    @AppStorage("customGlass") private var customGlass = false
+    #endif
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if customGlass {
+            content.background { AnyuGlassSurface(shape: shape, tint: tint) }
+        } else {
+            content.background(style, in: shape)
+        }
+        #else
+        content.background(style, in: shape)
+        #endif
+    }
+}
+
+extension View {
+    func appMaterial(_ style: some ShapeStyle, in shape: some Shape, tint: Color? = nil) -> some View {
+        modifier(AppMaterialModifier(style: style, shape: shape, tint: tint))
     }
 }

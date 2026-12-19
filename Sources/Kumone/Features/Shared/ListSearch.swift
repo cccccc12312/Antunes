@@ -39,6 +39,7 @@ struct ListSearchBar: View {
     var hint = String(localized: "按歌名、歌手或专辑搜索")
     var identifier = "likedSongsSearch"
     let onCancel: () -> Void
+    @AppStorage("customGlass") private var customGlass = false
 
     var body: some View {
         HStack(spacing: 4) {
@@ -46,6 +47,9 @@ struct ListSearchBar: View {
                                 placeholder: placeholder, hint: hint, identifier: identifier)
             Button("取消", action: onCancel)
                 .buttonStyle(.plain)
+                .padding(.horizontal, customGlass ? 10 : 0)
+                .frame(minHeight: 44)
+                .appMaterial(Color.clear, in: Capsule())
                 .padding(.trailing, 8)
         }
         .frame(height: 52)

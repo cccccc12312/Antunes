@@ -22,7 +22,16 @@ struct AlbumRef: Codable, Hashable, Identifiable {
     private(set) var qqMid: String?
     let id: Int
     let name: String
-    let picUrl: String?
+    private(set) var picUrl: String?
+
+    func fillingQQArtwork(from source: AlbumRef) -> AlbumRef {
+        guard picUrl?.isEmpty != false, source.picUrl?.isEmpty == false, id > 0, id == source.id else { return self }
+        if let current = qqMid, !current.isEmpty, let other = source.qqMid, !other.isEmpty, current != other { return self }
+        var copy = self
+        copy.picUrl = source.picUrl
+        if qqMid?.isEmpty != false { copy.qqMid = source.qqMid }
+        return copy
+    }
 
     init(id: Int, name: String, picUrl: String?) {
         self.id = id
@@ -68,6 +77,12 @@ struct Track: Codable, Hashable, Identifiable {
     func preferringActiveOfficial(_ value: Bool) -> Track {
         var copy = self
         copy.preferActiveOfficial = value
+        return copy
+    }
+
+    func fillingQQArtwork(from source: AlbumRef) -> Track {
+        var copy = self
+        copy.album = album.fillingQQArtwork(from: source)
         return copy
     }
 

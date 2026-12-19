@@ -15,6 +15,48 @@ private final class ThumbnailFailureProtocol: URLProtocol {
 struct ImageThumbnailTests {
     private let cover = "https://example.test/large-cover.jpg"
 
+    @Test func qqAlbumArtworkHandlesEmptyAndAlternateFields() {
+        let album = QQAlbumArtwork(["albumMID": " ", "albumMid": "abc123", "albumPic": ""], albumResult: true)
+        #expect(album.cover.hasSuffix("M000abc123.jpg"))
+        let song = QQAlbumArtwork(["mid": "songOnly", "album": ["mid": "album1", "pmid": "photo1"]])
+        #expect(song.mid == "album1")
+        #expect(song.cover.hasSuffix("M000photo1.jpg"))
+        #expect(QQAlbumArtwork(["mid": "songOnly"]).cover.isEmpty)
+        #expect(QQAlbumArtwork(["albumPic": "//example.test/art.jpg"]).cover == "https://example.test/art.jpg")
+        #expect(QQAlbumArtwork(["album": ["mid": ""], "albumMID": "alt1"]).mid == "alt1")
+    }
+
+    @Test func qqSearchKeepsAlbumIdentityWhenFillingACover() {
+        let missing = AlbumRef(id: 41, name: "Album", picUrl: nil)
+        let other = AlbumRef(id: 42, name: "Album", picUrl: cover)
+        #expect(missing.fillingQQArtwork(from: other).picUrl == nil)
+        let source = AlbumRef(id: 41, name: "", picUrl: cover)
+        let result = missing.fillingQQArtwork(from: source)
+        #expect(result.name == "Album")
+        #expect(result.picUrl == cover)
+    }
+
+    @Test func qqMissingThumbnailUsesAnotherSizeWithoutPollutingTheCache() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = "https://y.gtimg.cn/music/photo_new/T002R800x800M000album1.jpg"
+        let small = try #require(original.resizedImageURL(128))
+        let medium = try #require(original.resizedImageURL(500))
+        let large = try #require(original.resizedImageURL(800))
+        #expect(ImageCache.qqAlbumVariants(for: small) == [medium, large])
+        #expect(ImageCache.qqAlbumVariants(for: small.appendingPathComponent("other.jpg")).isEmpty)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ThumbnailFailureProtocol.self]
+        let data = try largeCover()
+        let cache = ImageCache(directory: root, session: URLSession(configuration: config),
+                               offlineArtwork: { $0 == medium ? data : nil })
+        let image = await cache.image(for: small)
+        #expect(image != nil)
+        #expect(cache.cachedImage(for: small) == nil)
+        #expect(cache.cachedImage(for: medium) != nil)
+        #expect(cache.cachedPreview(for: large) != nil)
+    }
+
     @Test func resizingReplacesAnExistingSizeAndPreservesOtherParameters() throws {
         let url = try #require("http://example.test/cover.jpg?param=2048y2048&version=2".resizedImageURL(96))
         let components = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))

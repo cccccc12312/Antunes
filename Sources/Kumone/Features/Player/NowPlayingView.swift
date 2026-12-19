@@ -92,6 +92,8 @@ struct NowPlayingView: View {
                 #else
                 if isCompact {
                     compactLayout(size: geo.size)
+                } else if geo.size.width > geo.size.height {
+                    iosLandscapeLayout(size: geo.size)
                 } else {
                     switch settings.landscapeNowPlayingStyle {
                     case .classic:
@@ -124,7 +126,7 @@ struct NowPlayingView: View {
             }
             #else
             .overlay(alignment: .topLeading) {
-                if showsClassicChrome(isCompact: isCompact) {
+                if geo.size.width <= geo.size.height, showsClassicChrome(isCompact: isCompact) {
                     collapseButton(diameter: 36, glyphSize: 14)
                         .padding(.top, 20)
                         .padding(.leading, 20)
@@ -393,6 +395,38 @@ struct NowPlayingView: View {
         .padding(.vertical, size.height < 500 ? 24 : 40)
     }
 
+    #if os(iOS)
+    private var landscapeAlbumAction: (() -> Void)? {
+        guard settings.openAlbumOnArtworkClick, let track = player.currentTrack,
+              track.album.id > 0 || track.qqAlbumMID != nil, !track.album.name.isEmpty else { return nil }
+        return { onOpenDestination(track.albumDestination) }
+    }
+
+    private func iosLandscapeLayout(size: CGSize) -> some View {
+        let count = settings.playerBottomActions.filter { $0 != .lyrics }.count
+        return LandscapePlayerColumns(size: size, image: artworkImage, openAlbum: landscapeAlbumAction,
+                                      actionCount: count) { width in
+            CompactTrackHeader(showsExpandedArtwork: false, onOpenDestination: onOpenDestination,
+                               onOpenSoundEffects: { showSoundEffects = true },
+                               hidesArtworkSlot: true, landscape: true)
+                .frame(width: width)
+        } actions: { panel, spacing in
+            CompactSecondaryControls(
+                showsVolumeControl: $showsVolumeControl,
+                showsLyrics: true, showsQueue: panel.wrappedValue == .queue,
+                onToggleLyrics: {}, onToggleQueue: {
+                    panel.wrappedValue = panel.wrappedValue == .queue ? .lyrics : .queue
+                }, onOpenComments: {
+                    panel.wrappedValue = panel.wrappedValue == .comments ? .lyrics : .comments
+                }, onOpenSoundEffects: { showSoundEffects = true },
+                landscapeSpacing: spacing, showsComments: panel.wrappedValue == .comments
+            )
+        } lyrics: { height in
+            lyricsScroll(topInset: height * 0.4, bottomInset: height * 0.4, horizontalPadding: 4)
+        }
+    }
+    #endif
+
     /// Reference layout: cover and transport at left, lyrics or comments at right.
     private func landscapeImmersiveLayout(size: CGSize) -> some View {
         let gap = min(26, max(12, size.height * 0.06))
@@ -582,6 +616,7 @@ struct NowPlayingView: View {
                     lyricsColumn
                         .contentShape(Rectangle())
                         .onTapGesture {
+                            AppTouchFeedback.perform()
                             withAnimation(AppAnimation.standard) {
                                 showLyricsOnMobile = false
                             }
@@ -773,7 +808,10 @@ struct NowPlayingView: View {
                         Color.clear
                             .contentShape(Rectangle())
                             .ignoresSafeArea()
-                            .onTapGesture(perform: closeVolumeControl)
+                            .onTapGesture {
+                                AppTouchFeedback.perform()
+                                closeVolumeControl()
+                            }
                             .accessibilityHidden(true)
                     }
 
@@ -807,7 +845,10 @@ struct NowPlayingView: View {
         .accessibilityIdentifier("immersiveControls")
         // 收起后这一片空白仍然能点：一碰就展开，并重新开始计时。
         .contentShape(Rectangle())
-        .simultaneousGesture(TapGesture().onEnded { registerControlsActivity() })
+        .simultaneousGesture(TapGesture().onEnded {
+            if transportCollapsed { AppTouchFeedback.perform() }
+            registerControlsActivity()
+        })
         .task(id: controlsActivityGeneration) {
             guard settings.hideTransportWhilePlaying, player.isPlaying, showLyricsOnMobile,
                   !transportCollapsed else { return }
@@ -871,7 +912,10 @@ struct NowPlayingView: View {
         Color.clear
             .frame(height: Self.collapsedControlsHandleHeight)
             .contentShape(Rectangle())
-            .onTapGesture { registerControlsActivity() }
+            .onTapGesture {
+                if transportCollapsed { AppTouchFeedback.perform() }
+                registerControlsActivity()
+            }
             .gesture(
                 DragGesture(minimumDistance: 12).onEnded { value in
                     // 只认下滑：上滑留给歌词自己滚，横滑留给翻到评论页。
@@ -892,6 +936,7 @@ struct NowPlayingView: View {
     /// 点歌词：收起状态下先把操控区拿回来，展开状态下才回封面。
     private func handleImmersiveLyricsTap() {
         guard Date() >= suppressLyricsTapUntil else { return }
+        if transportCollapsed || showLyricsOnMobile { AppTouchFeedback.perform() }
         if transportCollapsed && settings.hideTransportWhilePlaying {
             registerControlsActivity()
             return
@@ -1109,6 +1154,7 @@ struct NowPlayingView: View {
 
     private func toggleMinimalLyrics() {
         guard showLyricsOnMobile || player.lyrics?.isEmpty == false else { return }
+        AppTouchFeedback.perform()
         showLyricsOnMobile.toggle()
     }
 
@@ -1839,6 +1885,7 @@ private struct IOSImmersiveLyricsColumn: View {
     private func lyricLine(_ line: LyricLine, isActive: Bool, flow: LyricFlowSlice? = nil) -> some View {
         Button {
             guard !isLyricsTapSuppressed() else { return }
+            AppTouchFeedback.perform()
             player.seek(to: line.time)
         } label: {
             VStack(alignment: settings.lyricsAlignment.frameAlignment.horizontal, spacing: 5) {
@@ -1931,6 +1978,7 @@ private struct CompactTrackHeader: View {
     var onOpenSoundEffects: (() -> Void)? = nil
     var onToggleVolume: (() -> Void)? = nil
     var hidesArtworkSlot: Bool = false
+    var landscape = false
 
     private var currentPlayModeTitle: String {
         if player.repeatMode == .one { return "单曲循环" }
@@ -1955,7 +2003,11 @@ private struct CompactTrackHeader: View {
                         value: .bounds
                     ) { [.compact: $0] }
                     .contentShape(Rectangle())
-                    .onTapGesture { onTapArtwork?() }
+                    .onTapGesture {
+                        guard let onTapArtwork else { return }
+                        AppTouchFeedback.perform()
+                        onTapArtwork()
+                    }
             }
 
             VStack(alignment: .leading, spacing: 4) {
@@ -1973,6 +2025,8 @@ private struct CompactTrackHeader: View {
                         track: track,
                         font: .subheadline,
                         color: .white.opacity(0.62),
+                        showsAlbum: true, scrolls: landscape,
+                        platformFont: .preferredFont(forTextStyle: .subheadline),
                         onOpenDestination: onOpenDestination
                     )
                 }
@@ -1990,9 +2044,9 @@ private struct CompactTrackHeader: View {
                 let liked = account.isLiked(track)
                 HStack(spacing: 0) {
                     FavoriteAccountButton(track: track) {
-                        Image(systemName: liked ? "heart.fill" : "heart")
+                        Image(systemName: landscape ? (liked ? "star.fill" : "star") : (liked ? "heart.fill" : "heart"))
                             .font(.system(size: 21, weight: .medium))
-                            .foregroundStyle(liked ? Theme.heartColor : .white.opacity(0.88))
+                            .foregroundStyle(landscape ? Color.white : (liked ? Theme.heartColor : .white.opacity(0.88)))
                             .frame(width: 44, height: 44)
                     }
                     .accessibilityLabel(liked ? "取消收藏" : "收藏")
@@ -2136,30 +2190,182 @@ private struct CompactTrackHeader: View {
     }
 }
 
+#if os(iOS)
+enum LandscapePanel {
+    case lyrics, comments, queue
+}
+
+/// The panel belongs to this layout so rotation never writes portrait preferences.
+struct LandscapePlayerColumns<Metadata: View, Actions: View, Lyrics: View>: View {
+    let size: CGSize
+    let image: PlatformImage?
+    let openAlbum: (() -> Void)?
+    let actionCount: Int
+    @ViewBuilder let metadata: (CGFloat) -> Metadata
+    @ViewBuilder let actions: (Binding<LandscapePanel>, CGFloat) -> Actions
+    @ViewBuilder let lyrics: (CGFloat) -> Lyrics
+
+    @EnvironmentObject private var player: PlayerService
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var panel = LandscapePanel.lyrics
+    @EnvironmentObject private var settings: SettingsManager
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @GestureState private var draggingLyrics = false
+    @State private var controlsHidden = false
+    @State private var activity = 0
+
+    private var canHide: Bool {
+        settings.hideTransportWhilePlaying && player.isPlaying && player.showNowPlaying
+            && panel == .lyrics && !voiceOver && !draggingLyrics
+    }
+
+    private func revealControls() {
+        controlsHidden = false
+        activity &+= 1
+    }
+
+    private func landscapeButtons<Buttons: View>(_ buttons: Buttons) -> some View {
+        let hidden = canHide && controlsHidden
+        return buttons
+            .simultaneousGesture(TapGesture().onEnded { revealControls() })
+            .opacity(hidden ? 0 : 1)
+            .allowsHitTesting(!hidden)
+            .accessibilityHidden(hidden)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: hidden)
+    }
+
+    var body: some View {
+        let margin = min(24, size.width * 0.03)
+        let gap = min(44, max(16, size.width * 0.04))
+        let width = max(0, size.width - margin * 2 - gap)
+        let left = width * 0.46
+        let right = width - left
+        let height = max(0, size.height - 32)
+        let side = max(1, min(480, left - 12, height - 74))
+        let count = CGFloat(max(1, actionCount))
+        let spacing = min(8, max(0, (right - 44 * count) / max(1, count - 1)))
+        let toolsWidth = 44 * count + spacing * (count - 1)
+        HStack(spacing: gap) {
+            VStack(spacing: 14) {
+                cover(side: side)
+                    .frame(maxHeight: .infinity)
+                metadata(min(left, max(260, side)))
+                    .frame(height: 54)
+            }
+            .frame(width: left, height: height)
+
+            Group {
+                if panel == .queue {
+                    AppleMusicInlineQueueView()
+                        .padding(.vertical, 70)
+                } else if panel == .comments, let track = player.currentTrack {
+                    RegularCommentsPanel(track: track)
+                        .id(track.id)
+                        .environment(\.colorScheme, .dark)
+                        .padding(.vertical, 70)
+                } else {
+                    GeometryReader { viewport in
+                        lyrics(viewport.size.height)
+                            .frame(width: viewport.size.width, height: viewport.size.height)
+                            .clipped()
+                            .contentShape(Rectangle())
+                            .simultaneousGesture(DragGesture(minimumDistance: 6)
+                                .updating($draggingLyrics) { drag, active, _ in
+                                    if abs(drag.translation.height) > abs(drag.translation.width) {
+                                        active = true
+                                    }
+                                })
+                    }
+                    .ignoresSafeArea(.container, edges: .vertical)
+                }
+            }
+            .frame(width: right, height: size.height)
+            .overlay(alignment: .topTrailing) {
+                landscapeButtons(
+                    actions($panel, spacing)
+                        .frame(width: toolsWidth, height: 44)
+                        .compatGlass(in: Capsule())
+                )
+                    .scaleEffect(min(1, right / toolsWidth), anchor: .trailing)
+                    .padding(.top, 16)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                landscapeButtons(
+                    CompactTransportControls(landscape: true)
+                        .frame(width: min(right, 148), height: 44)
+                        .compatGlass(in: Capsule())
+                )
+                    .accessibilityIdentifier("landscapeTransportRow")
+                    .padding(.bottom, 21)
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .onChange(of: player.showNowPlaying) { visible in
+            if visible { panel = .lyrics }
+        }
+        .onChange(of: canHide) { _ in revealControls() }
+        .onChange(of: player.currentTrack?.id) { _ in activity &+= 1 }
+        .task(id: canHide ? activity : nil) {
+            guard canHide, !controlsHidden else { return }
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            guard !Task.isCancelled, canHide else { return }
+            controlsHidden = true
+        }
+    }
+
+    private func cover(side: CGFloat) -> some View {
+        let art = AppleMusicPortraitArtwork(image: image, isArtworkPage: false, isPlaying: player.isPlaying)
+            .frame(width: side, height: side)
+            .shadow(color: .black.opacity(0.28), radius: 20, y: 10)
+        return Group {
+            if let openAlbum {
+                Button(action: openAlbum) { art }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("打开专辑")
+            } else if panel != .lyrics {
+                Button { panel = .lyrics } label: { art }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("返回歌词")
+            } else {
+                art
+            }
+        }
+        .overlay {
+            LandscapeCoverProgress(side: side)
+                .id(player.currentTrack?.id)
+        }
+        .scaleEffect(player.isPlaying ? 1 : 0.84)
+        .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.86), value: player.isPlaying)
+    }
+}
+#endif
+
 private struct CompactTransportControls: View {
     @EnvironmentObject private var player: PlayerService
+
+    var landscape = false
 
     var body: some View {
         HStack(spacing: 0) {
             Button(action: player.isFMMode ? player.fmTrash : player.previous) {
                 Image(systemName: player.isFMMode ? "trash" : "backward.fill")
-                    .font(.system(size: 25, weight: .semibold))
-                    .frame(maxWidth: .infinity, minHeight: 58)
+                    .font(.system(size: landscape ? 21 : 25, weight: .semibold))
+                    .frame(maxWidth: .infinity, minHeight: landscape ? 44 : 58)
             }
             .accessibilityLabel(player.isFMMode ? "不喜欢" : "上一首")
 
             Button(action: player.togglePlayPause) {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 36, weight: .bold))
+                    .font(.system(size: landscape ? 26 : 36, weight: .bold))
                     .contentTransition(.opacity)
-                    .frame(maxWidth: .infinity, minHeight: 64)
+                    .frame(maxWidth: .infinity, minHeight: landscape ? 44 : 64)
             }
             .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
 
             Button(action: player.next) {
                 Image(systemName: "forward.fill")
-                    .font(.system(size: 25, weight: .semibold))
-                    .frame(maxWidth: .infinity, minHeight: 58)
+                    .font(.system(size: landscape ? 21 : 25, weight: .semibold))
+                    .frame(maxWidth: .infinity, minHeight: landscape ? 44 : 58)
             }
             .accessibilityLabel("下一首")
         }
@@ -2214,7 +2420,7 @@ private struct CompactVolumePopover: View {
         .foregroundStyle(.white.opacity(0.85))
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .appMaterial(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(alignment: .bottom) {
             Triangle()
                 .fill(.white.opacity(0.18))
@@ -2254,9 +2460,10 @@ private struct CompactSecondaryControls: View {
     @EnvironmentObject private var player: PlayerService
     @EnvironmentObject private var settings: SettingsManager
 
-    // 与歌词共用封面明暗判定，选中时保留平台强调色。
-    private var lightBackdrop: Bool { backdropInk == Color.black }
-    private var buttonInk: Color { (backdropInk ?? .white).opacity(0.72) }
+    // 自建玻璃固定使用白色图标和深色材质，选中时保留平台强调色。
+    @AppStorage("customGlass") private var customGlass = false
+    private var lightBackdrop: Bool { !customGlass && backdropInk == Color.black }
+    private var buttonInk: Color { customGlass ? .white : (backdropInk ?? .white).opacity(0.72) }
     private var selectedInk: Color { lightBackdrop ? Theme.accentDeep : Theme.accent }
     @Binding var showsVolumeControl: Bool
     let showsLyrics: Bool
@@ -2267,11 +2474,40 @@ private struct CompactSecondaryControls: View {
     let onOpenSoundEffects: () -> Void
     @State private var showAddToPlaylist = false
 
-    private var actions: [PlayerBottomAction] { settings.playerBottomActions }
+    var landscapeSpacing: CGFloat? = nil
+    var showsComments = false
+
+    private var actions: [PlayerBottomAction] {
+        settings.playerBottomActions.filter { landscapeSpacing == nil || $0 != .lyrics }
+    }
+
+    @ViewBuilder
+    private func styledIcon<Icon: View>(selected: Bool = false, @ViewBuilder icon: () -> Icon) -> some View {
+        if landscapeSpacing != nil {
+            icon()
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(.white.opacity(selected ? 1 : 0.65))
+                .frame(width: 44, height: 44)
+                .background {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(.white.opacity(selected ? 0.16 : 0))
+                        .padding(3)
+                }
+                .contentShape(Rectangle())
+        } else {
+            icon()
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(selected ? selectedInk : buttonInk)
+                .frame(width: 50, height: 50)
+                .compatGlass(interactive: true, in: Circle())
+                .environment(\.colorScheme, lightBackdrop ? .light : .dark)
+                .frame(maxWidth: .infinity)
+        }
+    }
 
     var body: some View {
         // 底部常用按钮由“设置 → 播放器 → 底部常用功能管理”定制，2...5 个。
-        HStack(spacing: 0) {
+        HStack(spacing: landscapeSpacing ?? 0) {
             ForEach(actions) { action in
                 control(for: action)
             }
@@ -2293,7 +2529,7 @@ private struct CompactSecondaryControls: View {
             ) { onToggleLyrics() }
 
         case .comments:
-            secondaryButton(icon: "text.bubble", label: "查看评论", identifier: "comments") {
+            secondaryButton(icon: "text.bubble", label: showsComments ? "返回歌词" : "查看评论", isActive: showsComments, identifier: "comments") {
                 onOpenComments()
             }
 
@@ -2411,13 +2647,7 @@ private struct CompactSecondaryControls: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 20, weight: .medium))
-                .foregroundStyle(isActive ? selectedInk : buttonInk)
-                .frame(width: 50, height: 50)
-                .compatGlass(interactive: true, in: Circle())
-                .environment(\.colorScheme, lightBackdrop ? .light : .dark)
-                .frame(maxWidth: .infinity)
+            styledIcon(selected: isActive) { Image(systemName: icon) }
         }
         .buttonStyle(.pressable)
         .accessibilityLabel(Text(label))
@@ -2434,27 +2664,14 @@ private struct CompactSecondaryControls: View {
         Menu {
             content()
         } label: {
-            Image(systemName: icon)
-                .font(.system(size: 20, weight: .medium))
-                .foregroundStyle(buttonInk)
-                .frame(width: 50, height: 50)
-                .compatGlass(interactive: true, in: Circle())
-                .environment(\.colorScheme, lightBackdrop ? .light : .dark)
-                .frame(maxWidth: .infinity)
+            styledIcon { Image(systemName: icon) }
         }
         .accessibilityLabel(Text(label))
         .accessibilityIdentifier("nowPlayingBottom-\(identifier)")
     }
 
     private func glassMenuLabel<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        content()
-            .labelStyle(.iconOnly)
-            .font(.system(size: 20, weight: .medium))
-            .foregroundStyle(buttonInk)
-            .frame(width: 50, height: 50)
-            .compatGlass(interactive: true, in: Circle())
-            .environment(\.colorScheme, lightBackdrop ? .light : .dark)
-            .frame(maxWidth: .infinity)
+        styledIcon { content().labelStyle(.iconOnly) }
     }
 }
 
@@ -2529,6 +2746,7 @@ private struct IOSMinimalLyricsColumn: View {
                                         selectionTimeoutTask?.cancel()
                                         selectionTimeoutTask = nil
                                         suppressesAutoScroll = true
+                                        AppTouchFeedback.perform()
                                         player.seek(to: line.time) {
                                             suppressesAutoScroll = false
                                         }
@@ -2557,7 +2775,10 @@ private struct IOSMinimalLyricsColumn: View {
                         .coordinateSpace(name: "immersiveLyrics")
                         .mask(edgeMask)
                         .contentShape(Rectangle())
-                        .onTapGesture(perform: closeLyrics)
+                        .onTapGesture {
+                            AppTouchFeedback.perform()
+                            closeLyrics()
+                        }
                         .accessibilityIdentifier("syncedLyricsScroll")
                         .onPreferenceChange(MinimalLyricCentersKey.self) { centers in
                             lineCenters = centers
@@ -2655,7 +2876,10 @@ private struct IOSMinimalLyricsColumn: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .contentShape(Rectangle())
-                    .onTapGesture(perform: closeLyrics)
+                    .onTapGesture {
+                        AppTouchFeedback.perform()
+                        closeLyrics()
+                    }
                 } else if player.isLoadingLyrics {
                     ProgressView()
                         .controlSize(.small)
@@ -2667,7 +2891,10 @@ private struct IOSMinimalLyricsColumn: View {
                         .foregroundStyle(.white.opacity(0.55))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .contentShape(Rectangle())
-                        .onTapGesture(perform: closeLyrics)
+                        .onTapGesture {
+                            AppTouchFeedback.perform()
+                            closeLyrics()
+                        }
                 }
             }
         }

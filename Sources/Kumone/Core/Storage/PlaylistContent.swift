@@ -5,6 +5,7 @@ import Foundation
 final class PlaylistContent: ObservableObject {
     let playlistID: Int
     private let sourcePlatform: MusicPlatform?
+    private let savedOwnerScope: String?
     @Published var detail: PlaylistDetail?
     @Published var tracks: [Track] = [] {
         didSet { refreshOrderedTracks() }
@@ -35,6 +36,7 @@ final class PlaylistContent: ObservableObject {
 
     init(playlistID: Int,
          sourcePlatform: MusicPlatform? = nil,
+         savedOwnerScope: String? = nil,
          snapshots: PlaylistSnapshotStore? = .shared,
          preparesArtwork: Bool = false,
          accountScope: @escaping @MainActor () -> String? = { AccountStore.shared.offlineScope },
@@ -42,6 +44,7 @@ final class PlaylistContent: ObservableObject {
          tracksLoader: @escaping ([Int]) async throws -> MusicAPI.SongDetailResponse = { try await MusicAPI.songDetails(ids: $0) }) {
         self.playlistID = playlistID
         self.sourcePlatform = sourcePlatform
+        self.savedOwnerScope = savedOwnerScope
         self.detailLoader = detailLoader
         self.tracksLoader = tracksLoader
         self.snapshots = snapshots
@@ -242,6 +245,7 @@ final class PlaylistContent: ObservableObject {
     }
 
     private func storageScope(_ scope: String) -> String {
+        if let savedOwnerScope { return savedOwnerScope }
         guard let sourcePlatform else { return scope }
         let owner: String
         if sourcePlatform == .netease {

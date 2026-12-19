@@ -73,6 +73,7 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
     @ViewBuilder var rows: () -> Rows
 
     /// 横屏 Cover Flow 的「定位当前歌曲」：写入当前曲目 id，整排封面滚到它。
+    @AppStorage("customGlass") private var customGlass = false
     @State private var coverFlowFocusRequest: String?
     @State private var coverFlowFocusNonce = 0
     @ObservedObject private var player = PlayerService.shared
@@ -316,59 +317,16 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
                 }
             }
             if landscapeLeftWidth != nil {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if showsCoverFlow {
-                        // 和安卓一致：当前歌曲在这张歌单里时，右上角出现定位键，
-                        // 点了把整排封面滚到它。
-                        Button {
-                            guard let index = coverFlowCurrentIndex else { return }
-                            coverFlowFocusRequest = coverFlowItems[index].id
-                            coverFlowFocusNonce += 1
-                            coverFlowFocus(index)
-                        } label: {
-                            Label("定位当前歌曲", systemImage: "scope")
-                        }
-                        .labelStyle(.iconOnly)
-                        .disabled(coverFlowCurrentIndex == nil)
-                        .opacity(coverFlowCurrentIndex == nil ? 0 : 1)
-                        .allowsHitTesting(coverFlowCurrentIndex != nil)
-                        .accessibilityIdentifier("collection-locate-current")
-                    } else if let locateCurrent {
-                        // 三种渐变封面的横屏：定位键同样放在导航栏右上角，
-                        // 页面右下角那颗旧的收起来，四种风格入口一致。
-                        Button(action: locateCurrent) {
-                            Label("定位当前歌曲", systemImage: "scope")
-                        }
-                        .labelStyle(.iconOnly)
-                        .disabled(!canLocateCurrent)
-                        .opacity(canLocateCurrent ? 1 : 0)
-                        .allowsHitTesting(canLocateCurrent)
-                        .accessibilityIdentifier("collection-locate-current")
+                if #available(iOS 26.0, *), customGlass {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        HStack(spacing: 16) { landscapeActions }
+                            .padding(.horizontal, 14)
+                            .frame(height: 40)
+                            .background { AnyuGlassSurface(shape: Capsule()) }
                     }
-                    Button(action: shuffle) {
-                        Label("随机播放", systemImage: "shuffle")
-                    }
-                    .labelStyle(.iconOnly)
-                    .tint(player.shuffleEnabled ? Theme.accent : nil)
-                    .disabled(!canPlay)
-                    .accessibilityIdentifier("collection-shuffle")
-                    Button(action: play) {
-                        Label("播放全部", systemImage: "play.fill")
-                    }
-                    .labelStyle(.iconOnly)
-                    .disabled(!canPlay)
-                    Button { favorite?() } label: {
-                        Label(isFavorite ? "取消收藏" : "收藏", systemImage: isFavorite ? "heart.fill" : "heart")
-                    }
-                    .labelStyle(.iconOnly)
-                    .disabled(favorite == nil)
-                    if let search {
-                        Button(action: search) {
-                            Label(searchLabel, systemImage: "magnifyingglass")
-                        }
-                        .labelStyle(.iconOnly)
-                        .accessibilityIdentifier("playlistSearchButton")
-                    }
+                    .sharedBackgroundVisibility(.hidden)
+                } else {
+                    ToolbarItemGroup(placement: .topBarTrailing) { landscapeActions }
                 }
             }
         }
@@ -514,6 +472,62 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
         return min(frame.midY, max(120, available * 0.62))
     }
 
+    @ViewBuilder
+    private var landscapeActions: some View {
+        if showsCoverFlow {
+            // 和安卓一致：当前歌曲在这张歌单里时，右上角出现定位键，
+            // 点了把整排封面滚到它。
+            Button {
+                guard let index = coverFlowCurrentIndex else { return }
+                coverFlowFocusRequest = coverFlowItems[index].id
+                coverFlowFocusNonce += 1
+                coverFlowFocus(index)
+            } label: {
+                Label("定位当前歌曲", systemImage: "scope")
+            }
+            .labelStyle(.iconOnly)
+            .disabled(coverFlowCurrentIndex == nil)
+            .opacity(coverFlowCurrentIndex == nil ? 0 : 1)
+            .allowsHitTesting(coverFlowCurrentIndex != nil)
+            .accessibilityIdentifier("collection-locate-current")
+        } else if let locateCurrent {
+            // 三种渐变封面的横屏：定位键同样放在导航栏右上角，
+            // 页面右下角那颗旧的收起来，四种风格入口一致。
+            Button(action: locateCurrent) {
+                Label("定位当前歌曲", systemImage: "scope")
+            }
+            .labelStyle(.iconOnly)
+            .disabled(!canLocateCurrent)
+            .opacity(canLocateCurrent ? 1 : 0)
+            .allowsHitTesting(canLocateCurrent)
+            .accessibilityIdentifier("collection-locate-current")
+        }
+        Button(action: shuffle) {
+            Label("随机播放", systemImage: "shuffle")
+        }
+        .labelStyle(.iconOnly)
+        .tint(player.shuffleEnabled ? Theme.accent : nil)
+        .disabled(!canPlay)
+        .accessibilityIdentifier("collection-shuffle")
+        Button(action: play) {
+            Label("播放全部", systemImage: "play.fill")
+        }
+        .labelStyle(.iconOnly)
+        .disabled(!canPlay)
+        Button { favorite?() } label: {
+            Label(isFavorite ? "取消收藏" : "收藏", systemImage: isFavorite ? "heart.fill" : "heart")
+        }
+        .labelStyle(.iconOnly)
+        .disabled(favorite == nil)
+        if let search {
+            Button(action: search) {
+                Label(searchLabel, systemImage: "magnifyingglass")
+            }
+            .labelStyle(.iconOnly)
+            .accessibilityIdentifier("playlistSearchButton")
+        }
+    }
+
     /// 文字块可用的高度：屏幕顶到播放条上沿，再留 12pt 间隙。
     private func copyHeight(column: CGSize, topInset: CGFloat) -> CGFloat {
         guard let frame = miniPlayerFrame, frame.minY > 0 else {
@@ -647,9 +661,9 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
     @ViewBuilder
     private func playPillSurface(_ accent: Color) -> some View {
         if #available(iOS 26.0, *) {
-            Rectangle().fill(.clear).glassEffect(.regular.tint(accent).interactive(), in: Capsule())
+            Rectangle().fill(.clear).appGlassEffect(.regular.tint(accent).interactive(), in: Capsule(), tint: accent)
         } else {
-            Capsule().fill(accent)
+            Color.clear.appMaterial(accent, in: Capsule(), tint: accent)
         }
     }
 
@@ -722,9 +736,9 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
 @ViewBuilder
 func collectionRoundGlassSurface(fallback: Color = Color.primary.opacity(0.06)) -> some View {
     if #available(iOS 26.0, *) {
-        Circle().fill(.clear).glassEffect(.regular.interactive(), in: Circle())
+        Circle().fill(.clear).appGlassEffect(.regular.interactive(), in: Circle())
     } else {
-        Circle().fill(fallback)
+        Color.clear.appMaterial(fallback, in: Circle())
     }
 }
 

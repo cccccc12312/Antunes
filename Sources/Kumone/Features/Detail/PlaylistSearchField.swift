@@ -2,7 +2,136 @@
 import SwiftUI
 import UIKit
 
-struct PlaylistSearchField: UIViewRepresentable {
+struct PlaylistSearchField: View {
+    @Binding var text: String
+    @Binding var isFocused: Bool
+    var placeholder = String(localized: "搜索歌单内歌曲")
+    var hint = String(localized: "按歌名、歌手或专辑搜索")
+    var identifier = "likedSongsSearch"
+    @AppStorage("customGlass") private var customGlass = false
+
+    var body: some View {
+        if customGlass {
+            AnyuSearchField(text: $text, placeholder: placeholder, externalFocus: $isFocused)
+                .accessibilityHint(hint)
+                .accessibilityIdentifier(identifier)
+        } else {
+            SystemPlaylistSearchField(text: $text, isFocused: $isFocused, placeholder: placeholder,
+                                      hint: hint, identifier: identifier)
+        }
+    }
+}
+
+private struct AnyuSearchField: View {
+    @Binding var text: String
+    let placeholder: String
+    var externalFocus: Binding<Bool>?
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField(placeholder, text: $text)
+                .textFieldStyle(.plain)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .submitLabel(.search)
+                .focused($focused)
+                .onAppear { focused = externalFocus?.wrappedValue ?? false }
+                .onChange(of: externalFocus?.wrappedValue) { value in
+                    if let value { focused = value }
+                }
+                .onChange(of: focused) { externalFocus?.wrappedValue = $0 }
+            if !text.isEmpty {
+                Button { text = ""; focused = true } label: {
+                    Image(systemName: "xmark").font(.caption.bold())
+                        .frame(width: 26, height: 26)
+                        .background { AnyuGlassSurface(shape: Circle()) }
+                        .frame(width: 40, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清空搜索")
+            }
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, 5)
+        .frame(minHeight: 44)
+        .background { AnyuGlassSurface(shape: Capsule()) }
+    }
+}
+
+private struct AppSearchField: ViewModifier {
+    @Binding var text: String
+    let placeholder: String
+    @AppStorage("customGlass") private var customGlass = false
+    @State private var editing = false
+
+    func body(content: Content) -> some View {
+        if !customGlass {
+            content.searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: Text(LocalizedStringKey(placeholder)))
+        } else {
+            content.safeAreaInset(edge: .top, spacing: 0) {
+                HStack(spacing: 8) {
+                    AnyuSearchField(text: $text, placeholder: placeholder, externalFocus: $editing)
+                    if editing {
+                        Button("取消") { editing = false; text = "" }
+                            .buttonStyle(.plain)
+                            .padding(.horizontal, 12).frame(height: 44)
+                            .background { AnyuGlassSurface(shape: Capsule()) }
+                    }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 6)
+            }
+        }
+    }
+}
+
+extension View {
+    func appSearchable(text: Binding<String>, prompt: String) -> some View {
+        modifier(AppSearchField(text: text, placeholder: prompt))
+    }
+}
+
+struct AppInlineSearch: View {
+    let placeholder: String
+    @Binding var text: String
+    @AppStorage("customGlass") private var customGlass = false
+
+    var body: some View {
+        if customGlass {
+            AnyuSearchField(text: $text, placeholder: placeholder)
+        } else {
+            TextField(LocalizedStringKey(placeholder), text: $text).textFieldStyle(.roundedBorder)
+        }
+    }
+}
+
+struct GlassToolbarItem<Label: View>: ToolbarContent {
+    var placement: ToolbarItemPlacement = .topBarTrailing
+    @ViewBuilder var label: () -> Label
+    @AppStorage("customGlass") private var customGlass = false
+
+    var body: some ToolbarContent {
+        if #available(iOS 26.0, *), customGlass {
+            ToolbarItem(placement: placement) {
+                label().frame(width: 44, height: 44)
+                    .background { AnyuGlassSurface(shape: Circle()) }
+            }
+            .sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: placement) {
+                if customGlass {
+                    label().frame(width: 40, height: 40)
+                        .background { AnyuGlassSurface(shape: Circle()) }
+                } else {
+                    label()
+                }
+            }
+        }
+    }
+}
+
+private struct SystemPlaylistSearchField: UIViewRepresentable {
     @Binding var text: String
     @Binding var isFocused: Bool
     var placeholder = String(localized: "搜索歌单内歌曲")
@@ -46,9 +175,9 @@ struct PlaylistSearchField: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     final class Coordinator: NSObject, UISearchBarDelegate {
-        var parent: PlaylistSearchField
+        var parent: SystemPlaylistSearchField
 
-        init(_ parent: PlaylistSearchField) { self.parent = parent }
+        init(_ parent: SystemPlaylistSearchField) { self.parent = parent }
 
         func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
             guard searchBar.searchTextField.markedTextRange == nil else { return }

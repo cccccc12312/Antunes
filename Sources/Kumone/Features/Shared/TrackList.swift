@@ -191,6 +191,7 @@ struct TrackRow: View {
     }
 
     private func playSelectedTrack() {
+        if isPlayable || needsNetwork { AppTouchFeedback.perform() }
         if needsNetwork { ToastCenter.shared.show(String(localized: "此歌曲需要联网播放")) }
         else if isPlayable { onPlay() }
     }
@@ -228,7 +229,7 @@ struct TrackRow: View {
                     if hidesLeadingIndex, isCurrent {
                         PlayingIndicator(animating: player.isPlaying && !player.showNowPlaying)
                             .padding(5)
-                            .background(
+                            .appMaterial(
                                 .ultraThinMaterial,
                                 in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                             )
@@ -367,7 +368,158 @@ struct TrackRow: View {
     }
 }
 
+struct SavedRemoval: Identifiable {
+    let platform: MusicPlatform
+    let accountID: String
+    let accountName: String
+    let playlistName: String
+    var playlistID: String? = nil
+    var dirid = 0
+    let track: Track
+    var didRemove: @MainActor () async -> Void = {}
+
+    var id: String { "\(platform.rawValue):\(accountID):\(playlistID ?? "liked")" }
+    var label: String { "\(platform.displayName) · \(accountName) · \(playlistName)" }
+
+    @MainActor func perform() async throws {
+        if let playlistID {
+            try await OtherAccountPlaylistsModel.removeTracks(platform: platform, accountID: accountID,
+                playlistID: playlistID, dirid: dirid, tracks: [track])
+        } else {
+            try await OtherAccountPlaylistsModel.removeFavorite(track: track, platform: platform, accountID: accountID)
+        }
+        await didRemove()
+    }
+}
+
+private struct SavedRemovalsKey: EnvironmentKey {
+    static let defaultValue: @MainActor (Track) -> [SavedRemoval] = { _ in [] }
+}
+
+extension EnvironmentValues {
+    var savedRemovals: @MainActor (Track) -> [SavedRemoval] {
+        get { self[SavedRemovalsKey.self] }
+        set { self[SavedRemovalsKey.self] = newValue }
+    }
+}
+
+#if os(iOS)
+/// Keep the original action closures. Presenting a picker or alert must wait
+/// until the action sheet has actually left the presentation stack.
+private struct GlassMenuButtonStyle: PrimitiveButtonStyle {
+    let select: (@escaping () -> Void) -> Void
+
+    func makeBody(configuration: Configuration) -> some View {
+        Button(role: configuration.role) {
+            select { configuration.trigger() }
+        } label: {
+            configuration.label
+                .font(.body)
+                .foregroundStyle(configuration.role == .destructive ? Color.red : Color.primary)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .padding(.horizontal, 14)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct GlassContextMenu<Actions: View>: ViewModifier {
+    let title: String
+    let enabled: Bool
+    let actions: () -> Actions
+    @AppStorage("customGlass") private var customGlass = false
+    @State private var showing = false
+    @State private var pending: (() -> Void)?
+    @State private var menuHeight: CGFloat = 320
+
+    func body(content: Content) -> some View {
+        if !enabled {
+            content
+        } else if customGlass {
+            content
+                .onLongPressGesture {
+                    AppTouchFeedback.perform()
+                    showing = true
+                }
+                .accessibilityAction(named: Text("更多操作")) { showing = true }
+                .sheet(isPresented: $showing, onDismiss: {
+                    let action = pending
+                    pending = nil
+                    action?()
+                }) {
+                    if #available(iOS 16.4, *) {
+                        panel.presentationBackground(.clear)
+                    } else {
+                        panel
+                    }
+                }
+        } else {
+            content.contextMenu(menuItems: actions)
+        }
+    }
+
+    private var panel: some View {
+        VStack(spacing: 6) {
+            HStack {
+                Text(title).font(.headline).lineLimit(1).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button { showing = false } label: {
+                    Image(systemName: "xmark").font(.body.weight(.semibold))
+                        .frame(width: 40, height: 40).contentShape(Circle())
+                        .background { AnyuGlassSurface(shape: Circle()) }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭")
+            }
+            .padding(.leading, 14)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    actions()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    // Header, divider and insets occupy 96pt. Long lists scroll.
+                    menuHeight = min(510, max(150, height + 96))
+                }
+                .buttonStyle(GlassMenuButtonStyle { action in
+                    guard pending == nil else { return }
+                    AppTouchFeedback.perform()
+                    pending = action
+                    showing = false
+                })
+            }
+        }
+        .padding(12)
+        .background { AnyuGlassSurface(shape: RoundedRectangle(cornerRadius: 28, style: .continuous)) }
+        .padding(8)
+        .presentationDetents([.height(menuHeight), .large])
+        .presentationDragIndicator(.hidden)
+    }
+}
+#endif
+
+extension View {
+    @ViewBuilder func appContextMenu<Actions: View>(_ title: String, enabled: Bool = true,
+                                                   @ViewBuilder actions: @escaping () -> Actions) -> some View {
+        #if os(iOS)
+        modifier(GlassContextMenu(title: title, enabled: enabled, actions: actions))
+        #else
+        if enabled { contextMenu(menuItems: actions) } else { self }
+        #endif
+    }
+}
+
 struct TrackContextMenu: ViewModifier {
+    #if os(iOS)
+    @AppStorage("customGlass") private var customGlass = false
+    #else
+    private let customGlass = false
+    #endif
+    @Environment(\.savedRemovals) private var savedRemovals
+    @State private var pendingRemoval: SavedRemoval?
+    @State private var removing = false
     let track: Track
     var removableFromPlaylistID: Int?
     var onRemoved: (() -> Void)?
@@ -385,7 +537,22 @@ struct TrackContextMenu: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .contextMenu { contextMenuItems }
+            .appContextMenu(track.name) { contextMenuItems }
+            .alert(item: $pendingRemoval) { target in
+                Alert(title: Text("确认移除歌曲？"),
+                      message: Text("将《\(target.track.name)》从「\(target.label)」移除，保留本地下载。"),
+                      primaryButton: .destructive(Text("移除")) {
+                          guard !removing else { return }
+                          removing = true
+                          Task { @MainActor in
+                              defer { removing = false }
+                              do {
+                                  try await target.perform()
+                                  ToastCenter.shared.show("已移除歌曲")
+                              } catch { ToastCenter.shared.show(error.localizedDescription) }
+                          }
+                      }, secondaryButton: .cancel())
+            }
             .addToPlaylistPicker(item: $addToPlaylistTrack) { selectedTrack in
                 AddToPlaylistSheet(track: selectedTrack)
             }
@@ -406,9 +573,16 @@ struct TrackContextMenu: ViewModifier {
             player.addToPlayNext(track)
         }
         Divider()
-        let liked = account.isLiked(track)
-        Button(liked ? String(localized: "从「我喜欢」中移除") : String(localized: "添加到「我喜欢」")) {
-            Task { await account.toggleLike(track: track) }
+        let targets = savedRemovals(track)
+        if !targets.contains(where: { $0.playlistID == nil }) {
+            let liked = account.isLiked(track)
+            Button(liked ? String(localized: "从「我喜欢」中移除") : String(localized: "添加到「我喜欢」")) {
+                Task { await account.toggleLike(track: track) }
+            }
+        }
+        ForEach(targets) { target in
+            Button("从「\(target.label)」移除", role: .destructive) { pendingRemoval = target }
+                .disabled(removing)
         }
         Button("收藏到歌单…") {
             addToPlaylistTrack = track
@@ -444,7 +618,7 @@ struct TrackContextMenu: ViewModifier {
             }
             .disabled(isReplacingRecommendation)
         }
-        TrackBlacklistMenu(track: track)
+        TrackBlacklistMenu(track: track, inGlassMenu: customGlass)
         SongCommentsMenuButton(track: track) {
             commentsTrack = track
         }
@@ -1032,7 +1206,11 @@ struct AddToPlaylistSheet: View {
             ZStack {
                 Color.black.opacity(0.18)
                     .ignoresSafeArea()
-                    .onTapGesture { if !isBusy { dismiss() } }
+                    .onTapGesture {
+                        guard !isBusy else { return }
+                        AppTouchFeedback.perform()
+                        dismiss()
+                    }
                     .accessibilityHidden(true)
 
                 let listHeight = min(380, max(0, geometry.size.height - 200))
@@ -1041,9 +1219,9 @@ struct AddToPlaylistSheet: View {
                     .frame(width: min(420, max(0, geometry.size.width - 20)))
                     .accessibilityElement(children: .contain)
                 if #available(iOS 26.0, *) {
-                    content.glassEffect(.regular, in: shape)
+                    content.appGlassEffect(.regular, in: shape)
                 } else {
-                    content.background(.regularMaterial, in: shape)
+                    content.appMaterial(.regularMaterial, in: shape)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1064,6 +1242,7 @@ struct AddToPlaylistSheet: View {
                     } label: {
                         Image(systemName: "xmark")
                             .frame(width: 44, height: 44)
+                            .appMaterial(Color.clear, in: Circle())
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -1412,9 +1591,9 @@ private struct PlaylistInputGlass: ViewModifier {
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
         if #available(iOS 26.0, *) {
-            content.glassEffect(.regular.interactive(), in: shape)
+            content.appGlassEffect(.regular.interactive(), in: shape)
         } else {
-            content.background(.regularMaterial, in: shape)
+            content.appMaterial(.regularMaterial, in: shape)
         }
     }
 }
@@ -1423,9 +1602,9 @@ private struct PlaylistCreateGlass: ViewModifier {
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
         if #available(iOS 26.0, *) {
-            content.glassEffect(.regular.tint(.blue).interactive(), in: shape)
+            content.appGlassEffect(.regular.tint(.blue).interactive(), in: shape, tint: .blue)
         } else {
-            content.background(Color.blue, in: shape)
+            content.appMaterial(Color.blue, in: shape, tint: .blue)
         }
     }
 }

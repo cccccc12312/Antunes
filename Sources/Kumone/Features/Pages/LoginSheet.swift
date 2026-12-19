@@ -269,7 +269,7 @@ struct LoginSheet: View {
                         }
                     }
                     .padding(12)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .appMaterial(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
             }
 
@@ -547,7 +547,7 @@ struct LoginSheet: View {
                             .foregroundStyle(.secondary)
                     }
                     .padding(16)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .appMaterial(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -225,7 +225,7 @@ struct SidebarView: View {
             isSelected: selection == item,
             action: { selection = item }
         )
-        .contextMenu {
+        .appContextMenu(playlist.name) {
             Button("播放") {
                 Task {
                     if let detail = try? await MusicAPI.playlistDetail(id: playlist.id) {
@@ -311,7 +311,7 @@ struct SidebarView: View {
                 .accessibilityLabel(Text("设置"))
             }
         }
-        .background(.ultraThinMaterial)
+        .appMaterial(.ultraThinMaterial, in: Rectangle())
     }
 
     @ViewBuilder

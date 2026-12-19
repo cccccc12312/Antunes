@@ -380,7 +380,7 @@ struct LocalPlaylistDetailView: View {
             .navigationTitle(gradientStyle == nil && !showSearch ? playlist.name : "")
             .toolbar {
                 if gradientStyle != nil && leftWidth == nil && !showSearch {
-                    ToolbarItem(placement: .topBarTrailing) {
+                    GlassToolbarItem {
                         Button { showSearch = true } label: {
                             Label("在歌单内查找", systemImage: "magnifyingglass")
                         }

@@ -11,6 +11,8 @@ public struct IOSMainWindow: View {
     @ObservedObject private var toasts = ToastCenter.shared
     @StateObject private var artworkStore = NowPlayingArtworkStore()
     @State private var safariInline: Bool?
+    @AppStorage("customGlass") private var customGlass = false
+    @State private var customSafariCollapsed = false
     @Namespace private var nowPlayingTransition
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.scenePhase) private var scenePhase
@@ -37,6 +39,7 @@ public struct IOSMainWindow: View {
     /// every download and playlist each time.
 
     @State private var lastForegroundRefresh: Date?
+    @Environment(\.verticalSizeClass) private var windowVerticalSizeClass
     @State private var interfaceSize: CGSize = .zero
     /// 迷你播放条矩形（屏幕坐标系），横屏封面与文字块都要用。
     @State private var miniPlayerFrame: CGRect?
@@ -67,6 +70,7 @@ public struct IOSMainWindow: View {
 
     public var body: some View {
         gatedBody
+            .background(TouchFeedbackHost())
             .modifier(FavoriteDestinationPresenter(enabled: !player.showNowPlaying))
             .tint(Theme.accent)
             .preferredColorScheme(settings.appearance.colorScheme)
@@ -345,7 +349,11 @@ public struct IOSMainWindow: View {
         // 底栏、头像折叠、歌词胶囊和自绘迷你播放条都不再构建。
         Group {
             if !verticalTabBar, safariTabBar, #available(iOS 26.0, *) {
-                iOS26TabInterface
+                if customGlass {
+                    customSafariInterface
+                } else {
+                    iOS26TabInterface
+                }
             } else if #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom == .phone {
                 // 与 Safari 一样由原生 TabView 承载 zoom 转场。只保留一个宿主页，
                 // 板块平移、壁纸与浮动底栏仍由 customTabInterface 管理。
@@ -360,7 +368,6 @@ public struct IOSMainWindow: View {
             }
         }
         .coordinateSpace(name: "tabViewport")
-        .background(TouchFeedbackHost())
         .onPreferenceChange(MiniPlayerFramePreference.self) { value in
             miniPlayerFrame = value
         }
@@ -409,6 +416,7 @@ public struct IOSMainWindow: View {
                         }
                     }
                     .tint(Theme.accent)
+                    .toolbarVisibility(customGlass ? .hidden : .automatic, for: .tabBar)
                 } label: {
                     Label {
                         Text(item.title)
@@ -421,8 +429,99 @@ public struct IOSMainWindow: View {
         .tint(Theme.accent)
     }
 
+    // The system accessory draws its own glass. Keep the same TabView and
+    // navigation paths but supply both surfaces when custom glass is enabled.
+    @available(iOS 26.0, *)
+    private var customSafariInterface: some View {
+        iOS26TabView
+            .environment(\.usesSafariBottomBar, true)
+            .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { value in
+                let delta = value.translation
+                guard abs(delta.height) > max(30, abs(delta.width)) else { return }
+                customSafariCollapsed = delta.height < 0
+            })
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if !isReadingConversation {
+                    customSafariDock
+                        .frame(maxWidth: 640)
+                        .padding(.horizontal, 18)
+                        .padding(.bottom, 6)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .onDisappear { customSafariCollapsed = false }
+    }
+
+    @available(iOS 26.0, *)
+    private var customSafariDock: some View {
+        let items = visibleTabItems
+        let inline = customSafariCollapsed && player.miniPlayerTrack != nil
+        return VStack(spacing: 8) {
+            if player.miniPlayerTrack != nil {
+                HStack(spacing: 8) {
+                    if inline, let current = items.first(where: { $0.tab == activeTab }) {
+                        Button { customSafariCollapsed = false } label: {
+                            SafariTabIcon(item: current, selected: true)
+                                .frame(width: 48, height: 48)
+                                .contentShape(Circle())
+                        }
+                        .accessibilityLabel("展开板块")
+                        .background { AnyuGlassSurface(shape: Circle()) }
+                    }
+                    KumoneSafariMiniPlayer(presentation: inline ? .inlineAccessory : .bottomAccessory)
+                        .frame(height: 48)
+                        .background { AnyuGlassSurface(shape: Capsule()) }
+                        .nowPlayingTransitionSource(in: nowPlayingTransition)
+                    if inline, items.count > 1, let last = items.last {
+                        Button {
+                            selectedTab = last.tab
+                            customSafariCollapsed = false
+                        } label: {
+                            Group {
+                                if last.tab == .library, let url = safariAvatar {
+                                    CachedAsyncImage(url: url, animated: false) {
+                                        SafariTabIcon(item: last, selected: selectedTab == last.tab)
+                                    }
+                                    .frame(width: 34, height: 34)
+                                    .clipShape(Circle())
+                                } else {
+                                    SafariTabIcon(item: last, selected: selectedTab == last.tab)
+                                }
+                            }
+                                .frame(width: 48, height: 48)
+                                .contentShape(Circle())
+                        }
+                        .accessibilityLabel(Text(last.title))
+                        .background { AnyuGlassSurface(shape: Circle()) }
+                    }
+                }
+                .font(.system(size: 21, weight: .semibold))
+            }
+            if !inline {
+                GlassTabBar(items: items, selection: $selectedTab,
+                            onReselect: { popToRoot($0) }, forceLabels: true)
+                    .frame(height: 64)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(reduceTabMotion ? nil : .spring(response: 0.32, dampingFraction: 0.88), value: inline)
+    }
+
+    private var safariAvatar: URL? {
+        let raw = account.activePlatform == .qq ? qqAuth.avatarURL : account.profile?.avatarUrl ?? ""
+        return raw.isEmpty ? nil : URL(string: raw)
+    }
+
     private var customTabInterface: some View {
         customTabContent(size: interfaceSize)
+            // 从页面读取可用宽度，避免横屏两个定宽胶囊撑大测量区域。
+            .background {
+                GeometryReader { geo in
+                    Color.clear.preference(key: InterfaceSizeKey.self, value: geo.size)
+                }
+                .allowsHitTesting(false)
+                .ignoresSafeArea(.keyboard)
+            }
             .onPreferenceChange(InterfaceSizeKey.self) { size in
                 guard size.width > 0, size.height > 0, size != interfaceSize else { return }
                 interfaceSize = size
@@ -441,6 +540,7 @@ public struct IOSMainWindow: View {
     private func customTabContent(size: CGSize) -> some View {
         Group {
             let isLandscape = size.width > size.height && size.width >= 500
+                && (UIDevice.current.userInterfaceIdiom != .phone || windowVerticalSizeClass == .compact)
             let hasTrack = (player.miniPlayerTrack != nil)
             let showsBottomBar = showsBottomNavigation || (lyricsOpen && hasTrack)
             let playerOnly = hasTrack && !showsBottomBar
@@ -545,12 +645,6 @@ public struct IOSMainWindow: View {
                 }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                .background {
-                    GeometryReader { geo in
-                        Color.clear.preference(key: InterfaceSizeKey.self, value: geo.size)
-                    }
-                    .allowsHitTesting(false)
-                }
                 // 键盘可覆盖两条底栏，但不改变它们的位置或横竖布局。
                 .ignoresSafeArea(.keyboard, edges: .bottom)
                 .ignoresSafeArea(.container, edges: isLandscape ? .bottom : [])
@@ -636,7 +730,10 @@ public struct IOSMainWindow: View {
                 .glassMorphID("lyric", in: barGlass)
                 // 仅在板块展开时点歌词条才收起板块；歌词已展开时不触发状态变更。
                 .onTapGesture {
-                    if !folded && tabsExpanded.wrappedValue { setExpanded(false) }
+                    if !folded && tabsExpanded.wrappedValue {
+                        AppTouchFeedback.perform()
+                        setExpanded(false)
+                    }
                 }
             }
 
@@ -872,12 +969,23 @@ public struct IOSMainWindow: View {
 
     private func popToRoot(_ tab: IOSTab) {
         switch tab {
-        case .home: homePath = []
-        case .explore: explorePath = []
-        case .fm: fmPath = []
-        case .search: searchPath = []
-        case .library: libraryPath = []
+        case .home:
+            guard !homePath.isEmpty else { return }
+            homePath = []
+        case .explore:
+            guard !explorePath.isEmpty else { return }
+            explorePath = []
+        case .fm:
+            guard !fmPath.isEmpty else { return }
+            fmPath = []
+        case .search:
+            guard !searchPath.isEmpty else { return }
+            searchPath = []
+        case .library:
+            guard !libraryPath.isEmpty else { return }
+            libraryPath = []
         }
+        AppTouchFeedback.perform()
     }
 
     /// 「我的」页工具条里的搜索按钮：切到搜索板块并回到它的根页。
@@ -1169,6 +1277,7 @@ private struct VerticalBottomDock: View {
                 if expanded || accounts {
                     Color.clear.contentShape(Rectangle())
                         .onTapGesture {
+                            AppTouchFeedback.perform()
                             expanded = false
                             accounts = false
                         }
@@ -1195,9 +1304,11 @@ private struct VerticalBottomDock: View {
                 .padding(.bottom, bottomPadding)
 
                 if expanded {
-                    rail(available: size.height - railBottom - 12)
+                    VerticalGlassRail(items: items, selection: $selection, onReselect: onReselect,
+                                      available: size.height - railBottom - 12)
+                        .accessibilityAction(.escape) { expanded = false }
                         .transition(reduceMotion ? .opacity : .scale(scale: 0.15, anchor: .bottom).combined(with: .opacity))
-                        .padding(.trailing, inset - 4)
+                        .padding(.trailing, inset - (Theme.Layout.FloatingChrome.tabBarHeight - diameter) / 2)
                         .padding(.bottom, railBottom)
                 }
 
@@ -1215,88 +1326,117 @@ private struct VerticalBottomDock: View {
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: accounts)
     }
 
-    private func rail(available: CGFloat) -> some View {
-        let count = CGFloat(max(1, items.count))
-        let row = min(diameter, max(44, (available - 8) / count))
-        let buttons = VStack(spacing: 0) {
-            ForEach(items) { item in
-                let selected = selection == item.tab
-                Button {
-                    expanded = false
-                    if selected { onReselect(item.tab) } else { selection = item.tab }
-                } label: {
-                    Group {
-                        if #available(iOS 26.0, *) {
-                            SafariTabIcon(item: item, selected: selected)
-                        } else if item.icon == "dot.radiowaves.right" {
-                            Image(uiImage: GlassTabBar.radioImage)
-                        } else {
-                            Image(systemName: item.icon)
-                        }
-                    }
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(selected ? Theme.accent : Color.primary)
-                    .frame(width: diameter, height: row)
-                    .background { if selected { Circle().fill(Color.primary.opacity(0.09)) } }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text(item.title))
-                .accessibilityAddTraits(selected ? .isSelected : [])
-            }
-        }
-        return Group {
-            if row * count + 8 > available {
-                ScrollView(showsIndicators: false) { buttons }
-                    .frame(width: diameter, height: max(44, available - 8))
+    @ViewBuilder
+    private func selectedIcon(_ item: GlassTabBar.Item) -> some View {
+        Group {
+            if #available(iOS 26.0, *) {
+                SafariTabIcon(item: item, selected: true)
+            } else if item.icon == "dot.radiowaves.right" {
+                Image(uiImage: GlassTabBar.radioImage)
             } else {
-                buttons
+                Image(systemName: item.icon).symbolVariant(.fill)
             }
         }
-        .padding(4)
-        .compatGlass(in: Capsule())
-        .accessibilityAction(.escape) { expanded = false }
+        .font(.system(size: 23, weight: .semibold))
+        .foregroundStyle(Theme.accent)
     }
 
     private func openAccounts() {
+        AppTouchFeedback.perform()
         expanded = false
         accounts.toggle()
     }
 
-    private var trigger: some View {
-        Image(systemName: "house.fill")
-            .font(.system(size: 23, weight: .semibold))
-            .foregroundStyle(Theme.accent)
-            .frame(width: diameter, height: diameter)
-            .compatGlass(interactive: true, in: Circle())
-            .contentShape(Circle())
-            .gesture(LongPressGesture(minimumDuration: 0.4).exclusively(before: TapGesture())
-                .onEnded { gesture in
-                    switch gesture {
-                    case .first: openAccounts()
-                    case .second:
-                        if accounts {
-                            accounts = false
-                        } else {
-                            expanded.toggle()
-                        }
-                    }
-                })
-            .accessibilityAddTraits(.isButton)
-            .accessibilityLabel(expanded ? "收起板块" : "展开板块")
-            .accessibilityHint("长按切换账号")
-            .accessibilityAction { expanded.toggle() }
-            .accessibilityAction(named: Text("切换账号")) {
-                expanded = false
-                accounts = true
+    private func toggleSections() {
+        AppTouchFeedback.perform()
+        if accounts { accounts = false } else { expanded.toggle() }
+    }
+
+    private var triggerFace: some View {
+        ZStack {
+            if let current = items.first(where: { $0.tab == selection }) ?? items.first {
+                selectedIcon(current)
             }
+        }
+        .frame(width: diameter, height: diameter)
+        .nativeGlassCircle()
+        .contentShape(Circle())
+    }
+
+    private var trigger: some View {
+        Group {
+            if #available(iOS 17.0, *) {
+                triggerFace
+                    .gesture(LongPressGesture(minimumDuration: 0.4).exclusively(before: TapGesture())
+                        .onEnded { gesture in
+                            switch gesture {
+                            case .first: openAccounts()
+                            case .second: toggleSections()
+                            }
+                        })
+            } else {
+                // iOS 16 不让点按等待 SwiftUI 的互斥长按手势判定。
+                // 触控层在玻璃之上，系统材质和自建玻璃共用整个圆形热区。
+                ZStack {
+                    triggerFace.allowsHitTesting(false)
+                    DockTriggerControl(onTap: toggleSections, onHold: openAccounts)
+                        .frame(width: diameter, height: diameter)
+                }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(accounts ? "关闭账号列表" : (expanded ? "收起板块" : "展开板块"))
+        .accessibilityHint("长按切换账号")
+        .accessibilityAction { toggleSections() }
+        .accessibilityAction(named: Text("切换账号")) {
+            expanded = false
+            accounts = true
+        }
+    }
+}
+
+private struct DockTriggerControl: UIViewRepresentable {
+    let onTap: () -> Void
+    let onHold: () -> Void
+
+    final class Control: UIControl {
+        var onTap: (() -> Void)?
+        var onHold: (() -> Void)?
+
+        override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+            UIBezierPath(ovalIn: bounds).contains(point)
+        }
+
+        @objc func tap() { onTap?() }
+
+        @objc func hold(_ gesture: UILongPressGestureRecognizer) {
+            guard gesture.state == .began else { return }
+            onHold?()
+        }
+    }
+
+    func makeUIView(context: Context) -> Control {
+        let control = Control(frame: .zero)
+        control.addTarget(control, action: #selector(Control.tap), for: .touchUpInside)
+        let hold = UILongPressGestureRecognizer(target: control, action: #selector(Control.hold(_:)))
+        hold.minimumPressDuration = 0.4
+        // 长按一旦生效，取消本次 UIControl 跟踪，松手时不会再触发点按。
+        hold.cancelsTouchesInView = true
+        control.addGestureRecognizer(hold)
+        return control
+    }
+
+    func updateUIView(_ control: Control, context: Context) {
+        control.onTap = onTap
+        control.onHold = onHold
     }
 }
 
 // MARK: - Mini player bar for iOS
 
 @available(iOS 26.0, *)
-private struct SafariTabIcon: View {
+struct SafariTabIcon: View {
     let item: GlassTabBar.Item
     let selected: Bool
     @AppStorage("bottomBarIconWeight") private var weight = "thin"
@@ -1494,6 +1634,7 @@ private struct KumoneSafariMiniPlayer: View {
                     translation: value.translation.height,
                     predictedTranslation: value.predictedEndTranslation.height
                 ) else { return }
+                AppTouchFeedback.perform()
                 player.showNowPlaying = true
             }
     }
@@ -1742,6 +1883,7 @@ struct IOSMiniPlayerBar: View {
     }
 
     private func showNowPlaying() {
+        AppTouchFeedback.perform()
         player.showNowPlaying = true
     }
 }
@@ -1918,6 +2060,7 @@ private struct QuickAccountList: View {
 }
 
 struct IOSLibraryView: View {
+    @AppStorage("customGlass") private var customGlass = false
     @AppStorage("showQuickAccount") private var showQuickAccount = true
     @AppStorage("showQuickSearch") private var showQuickSearch = true
     @AppStorage("showQuickMessages") private var showQuickMessages = true
@@ -2143,7 +2286,7 @@ struct IOSLibraryView: View {
                     .task(id: playlist.coverURL) { await ImageCache.shared.prefetch(playlist.coverURL?.resizedImageURL(512)) }
             }
         case .other(let entry):
-            NavigationLink(value: Destination.createdPlaylist(entry.playlist.id)) {
+            NavigationLink(value: Destination.otherCreatedPlaylist(entry)) {
                 libraryCreatedLabel(item)
                     .task(id: entry.playlist.coverURL) { await ImageCache.shared.prefetch(entry.playlist.coverURL?.resizedImageURL(512)) }
             }
@@ -2364,53 +2507,16 @@ struct IOSLibraryView: View {
             )
         }
         .toolbar {
-            // 两个按钮放进同一个分组，系统才会把它们并排靠在一起；
-            // 分两条 ToolbarItem 会被拉开成左右两端。
-            // 搜索按钮常驻在「我的」页右上角，与底栏「搜索」板块的开关无关；
-            // 两个按钮放进同一个 HStack，间距由这里定。
-            ToolbarItem(placement: .topBarTrailing) {
-                HStack(spacing: 12) {
-                    if showQuickAccount {
-                    Button {
-                        showQuickAccountPopover.toggle()
-                    } label: {
-                        Image(systemName: "person.2")
-                    }
-                    .accessibilityLabel("快速切换账号")
-                    .popover(isPresented: $showQuickAccountPopover, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
-                        QuickAccountList(showQuickAccountPopover: $showQuickAccountPopover)
-                    }
-                    }
-                    // 私信入口只留给网易云：QQ 音乐那套顶栏不放私信。
-                    if showQuickMessages && account.activePlatform == .netease {
-                        NavigationLink(value: Destination.messages) {
-                            Image(systemName: "bubble.left.and.bubble.right")
-                                .overlay(alignment: .topTrailing) {
-                                    if hasUnreadMessages {
-                                        Circle().fill(.red).frame(width: 8, height: 8)
-                                            .offset(x: 4, y: -3)
-                                            .accessibilityHidden(true)
-                                    }
-                                }
-                        }
-                        .accessibilityLabel(hasUnreadMessages ? "私信，有未读消息" : "私信")
-                    }
-                    if showQuickSearch {
-                    Button {
-                        openSearch()
-                    } label: {
-                        Image(systemName: "magnifyingglass")
-                    }
-                    .accessibilityLabel("搜索音乐")
-                    .accessibilityIdentifier("library-search-button")
-                    }
-                    Button {
-                        presentSettingsSheet()
-                    } label: {
-                        Image(systemName: "gearshape")
-                    }
-                    .accessibilityLabel("设置")
+            if #available(iOS 26.0, *), customGlass {
+                ToolbarItem(placement: .topBarTrailing) {
+                    libraryActions
+                        .padding(.horizontal, 12)
+                        .frame(height: 40)
+                        .background { AnyuGlassSurface(shape: Capsule()) }
                 }
+                .sharedBackgroundVisibility(.hidden)
+            } else {
+                ToolbarItem(placement: .topBarTrailing) { libraryActions }
             }
         }
         .task(id: scenePhase == .active ? account.authenticatedAccountID : nil) {
@@ -2483,6 +2589,51 @@ struct IOSLibraryView: View {
         }
     }
 
+    private var libraryActions: some View {
+        HStack(spacing: 12) {
+            if showQuickAccount {
+                Button {
+                    showQuickAccountPopover.toggle()
+                } label: {
+                    Image(systemName: "person.2")
+                }
+                .accessibilityLabel("快速切换账号")
+                .popover(isPresented: $showQuickAccountPopover, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+                    QuickAccountList(showQuickAccountPopover: $showQuickAccountPopover)
+                }
+            }
+            // 私信入口只留给网易云：QQ 音乐那套顶栏不放私信。
+            if showQuickMessages && account.activePlatform == .netease {
+                NavigationLink(value: Destination.messages) {
+                    Image(systemName: "bubble.left.and.bubble.right")
+                        .overlay(alignment: .topTrailing) {
+                            if hasUnreadMessages {
+                                Circle().fill(.red).frame(width: 8, height: 8)
+                                    .offset(x: 4, y: -3)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                }
+                .accessibilityLabel(hasUnreadMessages ? "私信，有未读消息" : "私信")
+            }
+            if showQuickSearch {
+                Button {
+                    openSearch()
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                }
+                .accessibilityLabel("搜索音乐")
+                .accessibilityIdentifier("library-search-button")
+            }
+            Button {
+                presentSettingsSheet()
+            } label: {
+                Image(systemName: "gearshape")
+            }
+            .accessibilityLabel("设置")
+        }
+    }
+
     /// 左栏宽度 = 底栏播放器胶囊的右边缘，和安卓端 `--player-edge` 同一条公式。
     static func libraryColumnWidth(in size: CGSize) -> CGFloat {
         12 + min(336, max(218, (size.width - 24) * 0.38))
@@ -2536,7 +2687,7 @@ struct IOSLibraryView: View {
                             .padding(.vertical, section.header.isEmpty ? 8 : 0)
                             .buttonStyle(LibraryGlassRowButtonStyle(showsChevron: !section.header.isEmpty, minHeight: rowMinHeight))
                             .navigationLinkIndicatorVisibility(.hidden)
-                            .glassEffect(.clear, in: RoundedRectangle(cornerRadius: 24))
+                            .appGlassEffect(.clear, in: RoundedRectangle(cornerRadius: 24))
                         }
                     }
                 }
@@ -2942,6 +3093,7 @@ private struct LibraryGlassRowButtonStyle: ButtonStyle {
         .foregroundStyle(.primary)
         .contentShape(Rectangle())
         .opacity(configuration.isPressed ? 0.7 : 1)
+        .trackFeedbackPress(configuration.isPressed)
     }
 }
 
@@ -2969,7 +3121,7 @@ private extension View {
         if #available(iOS 26.0, *) {
             self
         } else if on {
-            listRowBackground(Rectangle().fill(.thinMaterial))
+            listRowBackground(Color.clear.appMaterial(.thinMaterial, in: Rectangle()))
                 .listRowSeparator(.hidden)
                 .listSectionSeparator(.hidden)
         } else {
@@ -3273,7 +3425,8 @@ private struct InterfaceSizeKey: PreferenceKey {
 private struct TouchFeedbackHost: UIViewRepresentable {
     final class Host: UIView, UIGestureRecognizerDelegate {
         private lazy var tap = UITapGestureRecognizer(target: self, action: #selector(feedback))
-        private let generator = UISelectionFeedbackGenerator()
+        private var startedAt: TimeInterval = 0
+        private var interactive = false
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
@@ -3284,9 +3437,75 @@ private struct TouchFeedbackHost: UIViewRepresentable {
             window?.addGestureRecognizer(tap)
         }
 
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard AppTouchFeedback.enabled, let view = touch.view, let window = touch.window else { return false }
+            startedAt = touch.timestamp
+            interactive = isAction(view, at: touch.location(in: window), window: window)
+            return true
+        }
+
+        private func isAction(_ view: UIView, at point: CGPoint, window: UIWindow) -> Bool {
+            var current: UIView? = view
+            while let candidate = current {
+                guard candidate.isUserInteractionEnabled, !candidate.accessibilityTraits.contains(.notEnabled) else { return false }
+                if let control = candidate as? UIControl {
+                    guard control.isEnabled else { return false }
+                    if control is UISwitch || control is UISlider || control is UISegmentedControl {
+                        // Drags can change the value without completing a tap.
+                        let action = #selector(valueChanged(_:))
+                        control.removeTarget(self, action: action, for: .valueChanged)
+                        control.addTarget(self, action: action, for: .valueChanged)
+                        return false
+                    }
+                    return control is UIButton || control is UITextField || !control.allControlEvents.isEmpty || isActionElement(control)
+                }
+                if isActionElement(candidate) { return true }
+                current = candidate.superview
+            }
+
+            // A SwiftUI button or link may only exist as an accessibility element
+            // within a host shared with static text and empty space.
+            let screenPoint = window.convert(point, to: window.screen.coordinateSpace)
+            if #available(iOS 18.0, *),
+               let hit = window.accessibilityHitTest(screenPoint, event: nil) as? NSObject,
+               hit.isAccessibilityElement {
+                return isActionElement(hit)
+            }
+            // Older systems: inspect just the touched subtree, not the entire list.
+            var budget = 80
+            return containsAction(view, at: screenPoint, budget: &budget)
+        }
+
+        private func isActionElement(_ element: NSObject) -> Bool {
+            let traits = element.accessibilityTraits
+            guard !traits.contains(.notEnabled), !element.accessibilityElementsHidden else { return false }
+            if traits.contains(.button) || traits.contains(.link) || traits.contains(.adjustable) { return true }
+            return element.isAccessibilityElement && element.accessibilityRespondsToUserInteraction
+        }
+
+        private func containsAction(_ container: NSObject, at point: CGPoint, budget: inout Int) -> Bool {
+            guard budget > 0, !container.accessibilityElementsHidden,
+                  !container.accessibilityTraits.contains(.notEnabled) else { return false }
+            let count = container.accessibilityElementCount()
+            guard count > 0, count != NSNotFound else { return false }
+            for index in 0..<min(count, budget) {
+                guard budget > 0 else { break }
+                budget -= 1
+                guard let child = container.accessibilityElement(at: index) as? NSObject,
+                      child !== container, child.accessibilityFrame.contains(point) else { continue }
+                if isActionElement(child) { return true }
+                if !child.isAccessibilityElement, containsAction(child, at: point, budget: &budget) { return true }
+            }
+            return false
+        }
+
+        @objc private func valueChanged(_ sender: UIControl) {
+            sender.removeTarget(self, action: #selector(valueChanged(_:)), for: .valueChanged)
+            if sender.isEnabled { AppTouchFeedback.perform() }
+        }
+
         @objc private func feedback() {
-            guard UserDefaults.standard.bool(forKey: "touchFeedback") else { return }
-            generator.selectionChanged()
+            AppTouchFeedback.completedTap(startedAt: startedAt, interactive: interactive)
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,

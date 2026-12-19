@@ -153,7 +153,8 @@ struct IOSNowPlayingPresentation<Content: View>: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let isInteractive = proxy.size.width < 720 && mode != .classic
+            let landscape = proxy.size.width > proxy.size.height
+            let isInteractive = (landscape || proxy.size.width < 720) && mode != .classic
             let usesCustomDrag = isInteractive && !usesSystemInteractiveDismissal
 
             ZStack(alignment: .top) {
@@ -167,7 +168,7 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                 if isInteractive {
                     // 压在内容之上：歌词页的横向分页手势在下面，右滑才能稳定退出。
                     edgeSwipeBack.allowsHitTesting(true)
-                    dragIndicator
+                    dragIndicator(landscape: landscape)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -176,13 +177,13 @@ struct IOSNowPlayingPresentation<Content: View>: View {
     }
 
     @ViewBuilder
-    private var dragIndicator: some View {
+    private func dragIndicator(landscape: Bool) -> some View {
         if usesSystemInteractiveDismissal {
-            dragIndicatorSurface
+            dragIndicatorSurface(landscape: landscape)
                 .accessibilityLabel("下拉关闭播放页")
                 .accessibilityAction(named: Text("关闭播放页"), dismiss)
         } else {
-            dragIndicatorSurface
+            dragIndicatorSurface(landscape: landscape)
                 .contentShape(Rectangle())
                 .gesture(dismissGesture)
                 .accessibilityLabel("下拉关闭播放页")
@@ -190,7 +191,7 @@ struct IOSNowPlayingPresentation<Content: View>: View {
         }
     }
 
-    private var dragIndicatorSurface: some View {
+    private func dragIndicatorSurface(landscape: Bool) -> some View {
         ZStack(alignment: .top) {
             Color.clear
 
@@ -204,7 +205,7 @@ struct IOSNowPlayingPresentation<Content: View>: View {
         }
         .frame(
             width: NowPlayingPresentationMetrics.indicatorHitWidth,
-            height: NowPlayingPresentationMetrics.indicatorHitHeight
+            height: landscape ? 18 : NowPlayingPresentationMetrics.indicatorHitHeight
         )
         .accessibilityIdentifier("nowPlayingDismissIndicator")
     }
@@ -280,6 +281,7 @@ struct IOSNowPlayingPresentation<Content: View>: View {
     }
 
     private func dismiss() {
+        AppTouchFeedback.perform()
         if let dismissAnimation {
             withAnimation(dismissAnimation) {
                 isPresented = false

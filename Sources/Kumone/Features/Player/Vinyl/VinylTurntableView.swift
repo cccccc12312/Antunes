@@ -54,7 +54,9 @@ public struct VinylTurntableView: View {
             .contentShape(Circle())
             .gesture(dragAndSwipeGesture(discSize: discSize))
             .onTapGesture {
-                onTap?()
+                guard let onTap else { return }
+                AppTouchFeedback.perform()
+                onTap()
             }
             .zIndex(1)
 

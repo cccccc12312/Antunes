@@ -68,9 +68,16 @@ struct LyricColorPickerSheet: View {
             .navigationTitle("颜色")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                #if os(iOS)
+                GlassToolbarItem(placement: .cancellationAction) {
+                    Button { dismiss() } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel("关闭")
+                }
+                #else
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: { Image(systemName: "xmark") }
                 }
+                #endif
                 ToolbarItem(placement: .principal) {
                     EmptyView()
                 }
@@ -217,7 +224,10 @@ struct LyricColorPickerSheet: View {
                         .fill(LyricColor.color(hex: hex) ?? .clear)
                         .frame(height: 44)
                         .overlay(Circle().strokeBorder(.black.opacity(0.06)))
-                        .onTapGesture { setHex(hex) }
+                        .onTapGesture {
+                            AppTouchFeedback.perform()
+                            setHex(hex)
+                        }
                 }
             }
             .padding(16)

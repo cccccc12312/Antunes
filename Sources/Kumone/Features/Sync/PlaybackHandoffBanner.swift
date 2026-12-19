@@ -69,14 +69,14 @@ struct PlaybackHandoffBanner: View {
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(.secondary)
                         .frame(width: 22, height: 22)
-                        .background(Color.primary.opacity(0.06), in: Circle())
+                        .appMaterial(Color.primary.opacity(0.06), in: Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("关闭")
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(.ultraThinMaterial, in: Capsule())
+            .appMaterial(.ultraThinMaterial, in: Capsule())
             .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
             .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
             .padding(.horizontal, 16)

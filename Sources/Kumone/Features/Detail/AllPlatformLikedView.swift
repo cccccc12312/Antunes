@@ -404,7 +404,7 @@ struct AllPlatformLikedView: View {
                 .navigationTitle(gradientStyle == nil && !showSearch ? String(localized: "全平台收藏") : "")
                 .toolbar {
                     if gradientStyle != nil && leftWidth == nil && !showSearch {
-                        ToolbarItem(placement: .topBarTrailing) {
+                        GlassToolbarItem {
                             Button { showSearch = true } label: {
                                 Label("在歌单内查找", systemImage: "magnifyingglass")
                             }
@@ -569,6 +569,20 @@ struct AllPlatformLikedView: View {
                     source: .none,
                     context: .playlist(id: 0, name: "全平台收藏")
                 )
+                .environment(\.savedRemovals) { track in
+                    let saved = PlaybackSources.shared.savedAccounts()
+                    let origin = selectedAccount?.platform ?? model.accounts.first {
+                        $0.tracks.contains(track)
+                    }?.platform
+                    return model.accounts.compactMap { collection -> SavedRemoval? in
+                        guard collection.platform == origin,
+                              selectedAccount == nil || selectedAccount?.id == collection.id,
+                              let owned = collection.tracks.first(where: { $0.id == track.id }),
+                              let owner = saved.first(where: { $0.key == collection.id }) else { return nil }
+                        return SavedRemoval(platform: collection.platform, accountID: owner.id,
+                                            accountName: collection.nickname, playlistName: "我喜欢的音乐", track: owned)
+                    }
+                }
                 .padding(.horizontal, Theme.Layout.contentInset - 10)
             }
             if !model.errors.isEmpty {

@@ -61,7 +61,7 @@ struct TrackDownloadButton: View {
             Button("取消", role: .cancel) {}
         }
         .onChange(of: state.accountScope) { _ in confirmRemoval = false }
-        .contextMenu {
+        .appContextMenu(track.name, enabled: state.jobID != nil && status != nil) {
             if let jobID = state.jobID, let status {
                 if [.queued, .resolving, .downloading, .waitingNetwork].contains(status) {
                     Button("暂停下载") { Task { await downloads.pause(jobID) } }

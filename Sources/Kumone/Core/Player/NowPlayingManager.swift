@@ -31,10 +31,7 @@ final class NowPlayingManager {
     private var playbackStateCancellables: Set<AnyCancellable> = []
     private var lyricCancellables: Set<AnyCancellable> = []
     private var info: [String: Any] = [:]
-    /// The second text line of the system card. While lyrics are loaded it
-    /// carries the line being sung: that slot is the only lyric-shaped place
-    /// the system offers — `MPNowPlayingInfoCenter` has no lyric key — and it
-    /// falls back to the track's artists when there is nothing to sing.
+    /// Keep the original metadata available when the system card switches modes.
     private var artistLine = ""
     private var songTitle = ""
     private var lastSungLine = ""
@@ -75,6 +72,16 @@ final class NowPlayingManager {
             .store(in: &lyricCancellables)
 
         #if os(iOS)
+        SettingsManager.shared.$systemPlayerLyricsEnabled
+            .dropFirst()
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                // Paused tracks may not receive another cursor change.
+                self?.lastSungLine = ""
+                self?.refreshSungLine()
+            }
+            .store(in: &lyricCancellables)
         SettingsManager.shared.$motionCoverEnabled
             .dropFirst()
             .receive(on: DispatchQueue.main)
@@ -88,9 +95,17 @@ final class NowPlayingManager {
         #endif
     }
 
+    private var showsSystemLyrics: Bool {
+        #if os(iOS)
+        SettingsManager.shared.systemPlayerLyricsEnabled
+        #else
+        true
+        #endif
+    }
+
     /// The line being sung, or empty between lines and before the lyrics load.
     private func sungLine() -> String {
-        guard let player, let lyrics = player.lyrics,
+        guard showsSystemLyrics, let player, let lyrics = player.lyrics,
               let index = player.lyricsCursor.activeIndex,
               lyrics.lines.indices.contains(index) else { return "" }
         return lyrics.lines[index].text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -98,11 +113,12 @@ final class NowPlayingManager {
 
     /// 大标题槽位：正在唱的那句歌词；没有歌词时回到歌名。
     private var titleLine: String {
-        lastSungLine.isEmpty ? songTitle : lastSungLine
+        showsSystemLyrics && !lastSungLine.isEmpty ? lastSungLine : songTitle
     }
 
     /// 小字槽位：歌名 — 作者（破折号与字号等宽，系统播放器里最像一条横线）。歌词占了标题之后，这里要能认出是哪首歌。
     private var subtitle: String {
+        guard showsSystemLyrics else { return artistLine }
         switch (songTitle.isEmpty, artistLine.isEmpty) {
         case (true, true): return ""
         case (true, false): return artistLine
@@ -111,9 +127,7 @@ final class NowPlayingManager {
         }
     }
 
-    /// Repaints the artist slot when the sung line changes. A line that is empty
-    /// (instrumental break, or the gap before the first syllable) keeps the
-    /// previous one rather than flickering back to the artist names.
+    /// Keep the previous lyric across instrumental gaps until the track or mode changes.
     private func refreshSungLine() {
         push(line: sungLine())
     }
@@ -316,12 +330,12 @@ final class NowPlayingManager {
                 MPNowPlayingInfoPropertyIsLiveStream: false,
                 MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
             ]
+            #if os(iOS)
+            refreshAnimatedArtwork(for: track, publish: false)
+            #endif
             infoCenter.nowPlayingInfo = info
             infoCenter.playbackState = playing ? .playing : .paused
             refreshLikeState()
-            #if os(iOS)
-            refreshAnimatedArtwork(for: track)
-            #endif
         }
 
         artworkTask?.cancel()
@@ -414,11 +428,11 @@ final class NowPlayingManager {
         }
     }
 
-    private func refreshAnimatedArtwork(for track: Track) {
+    private func refreshAnimatedArtwork(for track: Track, publish: Bool = true) {
         guard #available(iOS 26.0, *) else { return }
         let supportedKeys = MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys
         guard !supportedKeys.isEmpty else {
-            clearAnimatedArtwork(updateInfoCenter: true)
+            clearAnimatedArtwork(updateInfoCenter: publish)
             return
         }
 
@@ -430,9 +444,28 @@ final class NowPlayingManager {
         // while the new source is still loading (or if it turns out to fail).
         info.removeValue(forKey: MPNowPlayingInfoProperty3x4AnimatedArtwork)
         info.removeValue(forKey: MPNowPlayingInfoProperty1x1AnimatedArtwork)
-        if !info.isEmpty { infoCenter.nowPlayingInfo = info }
-
+        defer { if publish && !info.isEmpty { infoCenter.nowPlayingInfo = info } }
         guard let source = preferredAnimatedArtworkSource else { return }
+        // 首次发布曲目信息时即注册 3:4 封面，系统可在视频编码期间请求竖版预览。
+        if source == .lockScreenCover, supportedKeys.contains(MPNowPlayingInfoProperty3x4AnimatedArtwork),
+           let url = track.album.picUrl?.resizedImageURL(1024) {
+            let key = MPNowPlayingInfoProperty3x4AnimatedArtwork
+            info[key] = MPMediaItemAnimatedArtwork(
+                artworkID: "lock-\(track.id)-\(LockScreenArtworkStore.cacheKey(for: url))",
+                previewImageRequestHandler: { _, completion in
+                    Task { @MainActor in
+                        completion(await LockScreenArtworkStore.preview(for: url))
+                    }
+                },
+                videoAssetFileURLRequestHandler: { _, completion in
+                    Task { @MainActor in
+                        completion(await LockScreenArtworkStore.shared.video(for: track))
+                    }
+                })
+            animatedArtworkTrackID = track.id
+            animatedArtworkSource = source
+            return
+        }
         let expectedTrackID = track.id
         animatedArtworkTask = Task { [weak self] in
             let videoURL: URL?

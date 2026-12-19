@@ -110,6 +110,7 @@ final class CustomSourcesPresentation: ObservableObject {
 /// 设置 → 自定义音源（1:1 复刻 Coda：列表 + 状态绿点 + 延迟毫秒 + 5 项操作 + 免责声明）。
 struct CustomSourcesSection: View {
     @ObservedObject private var store = CustomSourceStore.shared
+    @SceneStorage("settings.sourcesExpanded") private var expanded = false
     @ObservedObject var presentation: CustomSourcesPresentation
     @EnvironmentObject private var fileImporter: FilePicker
     @Environment(\.openURL) private var openURL
@@ -127,16 +128,27 @@ struct CustomSourcesSection: View {
 
     var body: some View {
         Section {
-            ForEach(store.sources) { source in
-                row(source)
+            if store.sources.count >= 3 && !isReordering {
+                Button { withAnimation { expanded.toggle() } } label: {
+                    HStack {
+                        Text("已导入 \(store.sources.count) 个音源")
+                        Spacer()
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                    }
+                }
+                .buttonStyle(.plain)
             }
-            #if os(iOS)
-            .onMove { store.move(fromOffsets: $0, toOffset: $1) }
-            #endif
-            .onDelete { offsets in
-                offsets.map { store.sources[$0] }.forEach { store.remove($0.id) }
+            if store.sources.count < 3 || expanded || isReordering {
+                ForEach(store.sources) { source in
+                    row(source)
+                }
+                #if os(iOS)
+                .onMove { store.move(fromOffsets: $0, toOffset: $1) }
+                #endif
+                .onDelete { offsets in
+                    offsets.map { store.sources[$0] }.forEach { store.remove($0.id) }
+                }
             }
-
             if store.hasEnabledSources {
                 Button { store.measureLatencies() } label: {
                     actionLabel(store.isMeasuringLatency ? "正在检测延迟…" : "检测延迟", systemImage: "speedometer")
@@ -224,7 +236,7 @@ struct CustomSourcesSection: View {
                 }
             }
         }
-        .contextMenu(isReordering ? nil : ContextMenu {
+        .appContextMenu("音源操作", enabled: !isReordering) {
             Button {
                 Task { await store.reload(source.id) }
             } label: {
@@ -266,7 +278,7 @@ struct CustomSourcesSection: View {
             } label: {
                 Label("删除", systemImage: "trash")
             }
-        })
+        }
     }
 
     private func availabilityDot(_ source: CustomSource) -> some View {

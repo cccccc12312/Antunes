@@ -140,6 +140,7 @@ struct AppleMusicLyricsColumn: View {
                                 seekFeedback = LyricSeekFeedback(
                                     index: index, revision: cursor.seekRevision &+ 1
                                 )
+                                AppTouchFeedback.perform()
                                 player.seek(to: line.time)
                                 isUserScrolling = false
                                 follow(index, proxy: proxy, height: viewport.size.height, animated: true, isManualSeek: true)

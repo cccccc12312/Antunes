@@ -17,6 +17,7 @@ final class SearchViewModel: ObservableObject {
         let title: String?
         let artist: String?
         var track: Track? = nil
+        var isArtist = false
     }
 
     var query: String
@@ -120,7 +121,17 @@ final class SearchViewModel: ObservableObject {
             case .netease:
                 fetched = try await MusicAPI.hotSearchWords(limit: Self.hotLimit)
             case .qq:
-                fetched = await QQMusicAuth.shared.hotSearchWords(limit: Self.hotLimit)
+                let hot = await QQMusicAuth.shared.hotSearchWords(limit: Self.hotLimit)
+                guard !Task.isCancelled else { return }
+                fetched = hot.words
+                for word in fetched {
+                    let key = hotCoverKey(target, word)
+                    if force { hotCoverChecked.remove(key) }
+                    if let cover = hot.covers[word], hotMetaByKey[key]?.coverURL?.isEmpty != false {
+                        hotMetaByKey[key] = HotSearchMeta(coverURL: cover, title: word, artist: nil,
+                                                         track: hotMetaByKey[key]?.track)
+                    }
+                }
             case .kugou, .qishui, .bodian:
                 fetched = try await ExtraPlatformRouter.shared.hotSearchWords(for: target, limit: Self.hotLimit)
             }
@@ -183,14 +194,15 @@ final class SearchViewModel: ObservableObject {
                     guard !Task.isCancelled else { break }
                     if let self {
                         let key = self.hotCoverKey(target, word)
-                        self.hotCoverChecked.insert(key)
+                        if meta?.coverURL?.isEmpty == false { self.hotCoverChecked.insert(key) }
                         if let meta {
                             let existing = self.hotMetaByKey[key]
                             self.hotMetaByKey[key] = HotSearchMeta(
                                 coverURL: (meta.coverURL?.isEmpty == false) ? meta.coverURL : existing?.coverURL,
                                 title: (meta.title?.isEmpty == false) ? meta.title : existing?.title,
                                 artist: (meta.artist?.isEmpty == false) ? meta.artist : existing?.artist,
-                                track: meta.track ?? existing?.track
+                                track: existing?.track ?? meta.track,
+                                isArtist: meta.isArtist && existing?.track == nil
                             )
                         }
                     }
@@ -201,36 +213,85 @@ final class SearchViewModel: ObservableObject {
     }
 
     nonisolated private static func fetchHotMeta(for target: MusicPlatform, word: String) async -> HotSearchMeta? {
-        func searchOn(_ platform: MusicPlatform) async -> HotSearchMeta? {
-            let tracks: [Track]
-            switch platform {
-            case .netease:
-                tracks = (try? await MusicAPI.search(word, type: .songs, limit: 3, useActivePlatform: false))?.songs ?? []
-            case .qq:
-                tracks = await QQMusicAuth.shared.searchSongs(query: word, limit: 3)
-            case .kugou, .qishui, .bodian:
-                tracks = (try? await ExtraPlatformRouter.shared.search(word, type: .songs, limit: 3, offset: 0, platform: platform))?.songs ?? []
-            }
-            guard !tracks.isEmpty else { return nil }
-            // A hot word can be a singer or a topic. Only bind a recording to a song title.
-            let picked = tracks.first {
-                $0.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                    .compare(word, options: [.caseInsensitive, .widthInsensitive]) == .orderedSame
-            }
-            guard let picked else { return nil }
-            return HotSearchMeta(
-                coverURL: picked.album.picUrl,
-                title: picked.name.trimmingCharacters(in: .whitespacesAndNewlines),
-                artist: picked.artistNames.trimmingCharacters(in: .whitespacesAndNewlines),
-                track: picked
-            )
+        func normalized(_ value: String) -> String {
+            value.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil)
+                .filter { $0.isLetter || $0.isNumber }
         }
+        let key = normalized(word)
+        guard !key.isEmpty else { return nil }
+        var fallback: Track?
         var searched = Set<MusicPlatform>()
         for platform in [target, .netease, .qq] where searched.insert(platform).inserted {
             guard !Task.isCancelled else { return nil }
-            if let hit = await searchOn(platform) { return hit }
+            let tracks: [Track]
+            switch platform {
+            case .netease:
+                tracks = (try? await MusicAPI.search(word, type: .songs, limit: 8, useActivePlatform: false))?.songs ?? []
+            case .qq:
+                tracks = await QQMusicAuth.shared.searchSongs(query: word, limit: 8)
+            default:
+                tracks = (try? await ExtraPlatformRouter.shared.search(word, type: .songs, limit: 8, offset: 0, platform: platform))?.songs ?? []
+            }
+            let matches = tracks.filter {
+                let title = normalized($0.name)
+                let artist = normalized($0.artistNames)
+                return !title.isEmpty && (title == key || title + artist == key || artist + title == key)
+            }
+            if fallback == nil { fallback = matches.first }
+            if let song = fallback {
+                if let cover = matches.first(where: {
+                    let artist = normalized(song.artistNames)
+                    let album = normalized(song.album.name)
+                    return $0.album.picUrl?.isEmpty == false
+                        && (song == $0 || (!artist.isEmpty && normalized($0.artistNames) == artist
+                            && normalized($0.name) == normalized(song.name)
+                            && (album.isEmpty || normalized($0.album.name) == album)))
+                })?.album.picUrl {
+                    return HotSearchMeta(coverURL: cover, title: song.name, artist: song.artistNames, track: song)
+                }
+                if target == .qq, platform == .qq, !Task.isCancelled,
+                   !normalized(song.album.name).isEmpty, !normalized(song.artistNames).isEmpty {
+                    let albums = await QQMusicAuth.shared.searchAlbums(query: song.album.name, limit: 5)
+                    if let album = albums.first(where: {
+                        normalized($0.name) == normalized(song.album.name)
+                            && normalized($0.artistName) == normalized(song.artistNames) && !$0.coverURL.isEmpty
+                    }) {
+                        return HotSearchMeta(coverURL: album.coverURL, title: song.name, artist: song.artistNames, track: song)
+                    }
+                }
+                continue
+            }
+            guard !Task.isCancelled else { return nil }
+            let portrait: String?
+            if platform == .qq {
+                let artists = await QQMusicAuth.shared.searchArtists(query: word, limit: 5)
+                portrait = artists.first { normalized($0.name) == key }?.coverURL
+            } else {
+                let artists: [ArtistSummary]
+                if platform == .netease {
+                    artists = (try? await MusicAPI.search(word, type: .artists, limit: 5, useActivePlatform: false))?.artists ?? []
+                } else {
+                    artists = (try? await ExtraPlatformRouter.shared.search(word, type: .artists, limit: 5, offset: 0, platform: platform))?.artists ?? []
+                }
+                portrait = artists.first { normalized($0.name) == key }?.picUrl
+            }
+            if let portrait, !portrait.isEmpty {
+                return HotSearchMeta(coverURL: portrait, title: word, artist: nil, isArtist: true)
+            }
+            if target == .qq, platform == .qq, !Task.isCancelled {
+                // An album keyword can have a cover without being a playable song.
+                let albums = await QQMusicAuth.shared.searchAlbums(query: word, limit: 5)
+                if let album = albums.first(where: {
+                    let title = normalized($0.name)
+                    let artist = normalized($0.artistName)
+                    return !$0.coverURL.isEmpty && !title.isEmpty
+                        && (title == key || title + artist == key || artist + title == key)
+                }) {
+                    return HotSearchMeta(coverURL: album.coverURL, title: word, artist: album.artistName)
+                }
+            }
         }
-        return nil
+        return fallback.map { HotSearchMeta(coverURL: nil, title: $0.name, artist: $0.artistNames, track: $0) }
     }
 
     private func resetResults() {
@@ -437,6 +498,14 @@ struct SearchView: View {
     @ObservedObject private var qqAuth = QQMusicAuth.shared
     @ObservedObject private var extraAuth = ExtraPlatformAuthStore.shared
     @Environment(\.closeSearch) private var closeSearch
+    #if os(iOS)
+    @State private var recentSearches: [String] = []
+    @State private var confirmClearHistory = false
+    @State private var pendingHistory: Task<Void, Never>?
+    private var historyKey: String? {
+        account.offlineScope.map { "searchHistory.\($0)" }
+    }
+    #endif
 
     init(query: String) {
         _model = StateObject(wrappedValue: SearchViewModel(query: query, platform: AccountStore.shared.activePlatform))
@@ -452,12 +521,17 @@ struct SearchView: View {
         // Keep the field pinned under the title. The default drawer collapses
         // until the page scrolls, and the empty search page has nothing to
         // scroll, so the field stayed hidden on the iPhone Search tab.
-        .searchable(
-            text: $searchText,
-            placement: .navigationBarDrawer(displayMode: .always),
-            prompt: "搜索歌曲、歌手、专辑、歌单"
-        )
-        .onSubmit(of: .search) {
+        .appSearchable(text: $searchText, prompt: "搜索歌曲、歌手、专辑、歌单")
+        .onAppear { reloadHistory() }
+        .onDisappear { pendingHistory?.cancel() }
+        .onChange(of: historyKey) { _ in
+            pendingHistory?.cancel()
+            confirmClearHistory = false
+            reloadHistory()
+        }
+        .onSubmit(of: [.search, .text]) {
+            pendingHistory?.cancel()
+            rememberSearch(searchText)
             model.setQuery(searchText)
             Task { await model.load(tab: model.tab) }
         }
@@ -469,12 +543,21 @@ struct SearchView: View {
                     await model.load(tab: model.tab)
                 }
             }
+            pendingHistory?.cancel()
+            guard let key = historyKey,
+                  !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            // 自动搜索时多等一会儿，避免把连续输入的中间片段记入历史。
+            pendingHistory = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                guard !Task.isCancelled, key == historyKey, searchText == newValue else { return }
+                rememberSearch(newValue)
+            }
         }
         #endif
         .navigationTitle(searchText.isEmpty ? "搜索" : String(localized: "搜索：\(searchText)"))
         #if os(iOS)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            GlassToolbarItem {
                 Button {
                     closeSearch()
                 } label: {
@@ -525,7 +608,7 @@ struct SearchView: View {
     private var mixedResults: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                if !searchText.trimmingCharacters(in: .whitespaces).isEmpty {
+                if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     filterControls
 
                     if !currentEmpty { tabContent }
@@ -587,11 +670,88 @@ struct SearchView: View {
         .padding(.horizontal, Theme.Layout.contentInset)
     }
 
+    #if os(iOS)
+    private func reloadHistory() {
+        recentSearches = historyKey.flatMap { UserDefaults.standard.stringArray(forKey: $0) } ?? []
+    }
+
+    private func rememberSearch(_ raw: String) {
+        let word = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !word.isEmpty, let key = historyKey else { return }
+        let old = UserDefaults.standard.stringArray(forKey: key) ?? []
+        let others = old.filter { $0.caseInsensitiveCompare(word) != .orderedSame }
+        let updated = [word] + Array(others.prefix(11))
+        if updated != old { UserDefaults.standard.set(updated, forKey: key) }
+        recentSearches = updated
+    }
+
+    private func removeHistory(_ word: String? = nil) {
+        guard let key = historyKey else { return }
+        if let word {
+            recentSearches = (UserDefaults.standard.stringArray(forKey: key) ?? []).filter { $0 != word }
+        } else {
+            recentSearches = []
+        }
+        if recentSearches.isEmpty { UserDefaults.standard.removeObject(forKey: key) }
+        else { UserDefaults.standard.set(recentSearches, forKey: key) }
+    }
+
+    private var historySection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("搜索历史", systemImage: "clock.arrow.circlepath")
+                    .font(.headline)
+                Spacer()
+                Button("清空") { confirmClearHistory = true }
+                    .font(.subheadline)
+                    .confirmationDialog("清空当前账号的搜索历史？", isPresented: $confirmClearHistory, titleVisibility: .visible) {
+                        Button("清空搜索历史", role: .destructive) { removeHistory() }
+                        Button("取消", role: .cancel) {}
+                    }
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 144), spacing: 8)], spacing: 8) {
+                ForEach(recentSearches, id: \.self) { word in
+                    HStack(spacing: 0) {
+                        Button {
+                            searchText = word
+                            rememberSearch(word)
+                            model.setQuery(word)
+                            Task { await model.load(tab: model.tab) }
+                        } label: {
+                            Text(verbatim: word)
+                                .font(.subheadline)
+                                .lineLimit(1)
+                                .padding(.leading, 14)
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        Button { removeHistory(word) } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("删除搜索记录 \(word)")
+                    }
+                    .buttonStyle(.plain)
+                    .appMaterial(.ultraThinMaterial, in: Capsule())
+                }
+            }
+        }
+        .padding(.horizontal, Theme.Layout.contentInset)
+        .padding(.top, 8)
+    }
+    #endif
+
     private var emptySearchPrompt: some View {
         let currentHot = model.hotWordsByPlatform[model.hotSearchPlatform] ?? []
         let loadingHot = model.hotLoadingPlatform == model.hotSearchPlatform
         let failedHot = model.hotFailedPlatforms.contains(model.hotSearchPlatform)
         return VStack(alignment: .leading, spacing: 14) {
+            #if os(iOS)
+            if !recentSearches.isEmpty { historySection }
+            #endif
             HStack {
                 Label("热门搜索", systemImage: "flame.fill")
                     .font(.headline)
@@ -660,6 +820,9 @@ struct SearchView: View {
                         let displayArtist = meta?.artist?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                         let search: () -> Void = {
                             searchText = word
+                            #if os(iOS)
+                            rememberSearch(word)
+                            #endif
                             model.setQuery(word)
                             Task { await model.load(tab: model.tab) }
                         }
@@ -684,7 +847,7 @@ struct SearchView: View {
                                     }
                                 }
                                 .frame(width: 40, height: 40)
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .clipShape(RoundedRectangle(cornerRadius: meta?.isArtist == true ? 20 : 8, style: .continuous))
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(displayTitle)
                                         .font(.subheadline.weight(.medium))
@@ -713,7 +876,7 @@ struct SearchView: View {
                             )
                         }
                         .buttonStyle(.plain)
-                        .contextMenu {
+                        .appContextMenu(word) {
                             Button(action: search) { Label("搜索关键词", systemImage: "magnifyingglass") }
                         }
                     }

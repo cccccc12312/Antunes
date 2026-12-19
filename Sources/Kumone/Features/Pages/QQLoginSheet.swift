@@ -165,7 +165,7 @@ struct QQLoginEmbeddedView: View {
                             }
                             .foregroundStyle(.primary)
                             .padding(14)
-                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .appMaterial(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                         .buttonStyle(.plain)
                     }
@@ -465,7 +465,7 @@ struct QQLoginEmbeddedView: View {
                             .foregroundStyle(.secondary)
                     }
                     .padding(16)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .appMaterial(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -569,7 +569,7 @@ final class ExtraPlatformRouter {
 
     // MARK: - Detail Pages
 
-    func playlistDetail(id: Int, sourcePlatform: MusicPlatform? = nil) async throws -> MusicAPI.PlaylistDetailResponse {
+    func playlistDetail(id: Int, sourcePlatform: MusicPlatform? = nil, ownerCredentials: [String: String]? = nil) async throws -> MusicAPI.PlaylistDetailResponse {
         ensureLoaded()
         let registered = catalog.playlists[id]
         let item = registered.flatMap { entry in
@@ -586,7 +586,7 @@ final class ExtraPlatformRouter {
             if let rankID = catalog.kugouCharts[id] {
                 songs = try await KugouMusicAPI.shared.rankSongs(rankID: rankID)
             } else if let item {
-                let api = ProviderPlatformOverride.homeCredentials(for: .kugou)
+                let api = (ownerCredentials ?? ProviderPlatformOverride.homeCredentials(for: .kugou))
                     .map { KugouMusicAPI(playlistCredentials: $0) } ?? .shared
                 songs = try await api.playlistSongs(playlist: item)
             } else {
@@ -596,7 +596,7 @@ final class ExtraPlatformRouter {
             if let chartID = catalog.qishuiCharts[id] {
                 songs = try await QishuiMusicAPI.shared.chartEntries(id: chartID).map(\.song)
             } else if let ref = item?.qishui {
-                songs = try await QishuiMusicAPI.shared.playlistSongs(ref)
+                songs = try await QishuiMusicAPI.shared.playlistSongs(ref, credentials: ownerCredentials)
             } else if let item, item.source == .qishui, item.id > 0 {
                 catalog.qishuiCharts[id] = item.id
                 scheduleSave()
@@ -608,7 +608,7 @@ final class ExtraPlatformRouter {
             if let chartID = catalog.bodianCharts[id] {
                 songs = try await BodianMusicAPI.shared.chartSongs(chartID)
             } else if let ref = item?.bodian {
-                songs = try await BodianMusicAPI.shared.playlistDetail(ref).songs
+                songs = try await BodianMusicAPI.shared.playlistDetail(ref, account: ownerCredentials).songs
             } else {
                 throw MusicProviderError.missingTrack
             }
@@ -1325,14 +1325,14 @@ final class ExtraPlatformRouter {
                                      tracks: [Track],
                                      credentials: [String: String]) async throws {
         ensureLoaded()
-        guard let playlist = catalog.playlists[playlistID] else {
+        guard let playlist = catalog.playlists[playlistID], playlist.source.platform == platform else {
             throw MusicProviderError.unsupported
         }
         let songs: [ProviderSong] = try tracks.map { track in
             if let ps = track.platformSong { return ps }
             return try song(track.id)
         }
-        guard !songs.isEmpty else { throw MusicProviderError.missingTrack }
+        guard !songs.isEmpty, songs.allSatisfy({ $0.source.platform == platform }) else { throw MusicProviderError.missingTrack }
         switch platform {
         case .kugou:
             let api = KugouMusicAPI(playlistCredentials: credentials)
@@ -1340,14 +1340,14 @@ final class ExtraPlatformRouter {
         case .qishui:
             guard let pid = playlist.qishui?.playlistID else { throw MusicProviderError.missingTrack }
             let tids = songs.compactMap { $0.qishui?.trackID }.filter { !$0.isEmpty }
-            guard !tids.isEmpty else { throw MusicProviderError.missingTrack }
+            guard tids.count == songs.count else { throw MusicProviderError.missingTrack }
             try await QishuiMusicAPI.shared.deletePlaylistTracks(
                 playlistID: pid, trackIDs: tids, credentials: credentials
             )
         case .bodian:
             guard let pid = playlist.bodian?.playlistID else { throw MusicProviderError.missingTrack }
             let mids = songs.compactMap { $0.bodian?.musicID }.filter { !$0.isEmpty }
-            guard !mids.isEmpty else { throw MusicProviderError.missingTrack }
+            guard mids.count == songs.count else { throw MusicProviderError.missingTrack }
             try await BodianMusicAPI.shared.updatePlaylist(pid, musicIDs: mids, remove: true, credentials: credentials)
         default:
             throw MusicProviderError.unsupported

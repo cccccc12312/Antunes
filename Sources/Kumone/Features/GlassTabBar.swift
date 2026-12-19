@@ -46,8 +46,14 @@ struct GlassTabBar: View {
     @AppStorage("tabBarShowsLabels") private var showsLabels = false
     @Environment(\.colorScheme) private var colorScheme
 
+    var forceLabels = false
+    @AppStorage("customGlass") private var customGlass = false
+
     var body: some View {
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, *), customGlass {
+            LegacyGlassTabBar(items: items, selection: $selection, onReselect: onReselect, forceLabels: forceLabels)
+                .background { AnyuGlassSurface(shape: Capsule()) }
+        } else if #available(iOS 26.0, *) {
             NativeGlassTabBarRepresentable(
                 items: items,
                 selection: $selection,
@@ -72,6 +78,8 @@ private struct NativeGlassTabBarRepresentable: UIViewControllerRepresentable {
     let accentColor: UIColor
     let colorScheme: ColorScheme
     let onReselect: (IOSTab) -> Void
+    // Only the vertical host needs counter-rotated icons and a press observer.
+    var verticalPress: Binding<Bool>? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -80,6 +88,17 @@ private struct NativeGlassTabBarRepresentable: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> ContainerController {
         let container = ContainerController()
         container.tabController.delegate = context.coordinator
+        if verticalPress != nil {
+            let hold = UILongPressGestureRecognizer(target: context.coordinator,
+                                                     action: #selector(Coordinator.observeHold(_:)))
+            hold.minimumPressDuration = 0.18
+            hold.allowableMovement = .greatestFiniteMagnitude
+            hold.cancelsTouchesInView = false
+            hold.delaysTouchesBegan = false
+            hold.delaysTouchesEnded = false
+            hold.delegate = context.coordinator
+            container.view.addGestureRecognizer(hold)
+        }
         context.coordinator.sync(controller: container.tabController, parent: self)
         return container
     }
@@ -279,8 +298,23 @@ private struct NativeGlassTabBarRepresentable: UIViewControllerRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, UITabBarControllerDelegate {
+    final class Coordinator: NSObject, UITabBarControllerDelegate, UIGestureRecognizerDelegate {
         var parent: NativeGlassTabBarRepresentable
+
+        // Observe the hold only. UIKit owns the refracting selection lens and drag.
+        @objc func observeHold(_ recognizer: UILongPressGestureRecognizer) {
+            switch recognizer.state {
+            case .began: parent.verticalPress?.wrappedValue = true
+            case .ended, .cancelled, .failed: parent.verticalPress?.wrappedValue = false
+            default: break
+            }
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            true
+        }
+
         private var configuredTabs: [IOSTab] = []
         private var configuredShowsLabels: Bool?
         private var configuredAccentHex: String = ""
@@ -341,8 +375,9 @@ private struct NativeGlassTabBarRepresentable: UIViewControllerRepresentable {
             } else {
                 // 保持 Antunes 原有 23pt semibold 图标（未选中空心 / 选中实心），用 \u{00A0} 占位保持胶囊高度。
                 let filledName = Self.filledSymbol(for: item.icon)
-                let normalImg = Self.renderedIconOnlyArtwork(symbol: item.icon, pointSize: 23)
-                let selectedImg = Self.renderedIconOnlyArtwork(symbol: filledName, pointSize: 23) ?? normalImg
+                let vertical = parent.verticalPress != nil
+                let normalImg = Self.renderedIconOnlyArtwork(symbol: item.icon, pointSize: 23, vertical: vertical)
+                let selectedImg = Self.renderedIconOnlyArtwork(symbol: filledName, pointSize: 23, vertical: vertical) ?? normalImg
                 let tabItem = UITabBarItem(title: "\u{00A0}", image: normalImg, selectedImage: selectedImg)
                 tabItem.imageInsets = UIEdgeInsets(top: 6, left: 0, bottom: -6, right: 0)
                 tabItem.accessibilityLabel = labelText
@@ -373,13 +408,19 @@ private struct NativeGlassTabBarRepresentable: UIViewControllerRepresentable {
 
         private static var radioIcon: UIImage { GlassTabBar.radioImage }
 
-        fileprivate static func renderedIconOnlyArtwork(symbol: String, pointSize: CGFloat) -> UIImage? {
-            let key = "\(symbol)_\(Int(pointSize))"
+        fileprivate static func renderedIconOnlyArtwork(symbol: String, pointSize: CGFloat, vertical: Bool = false) -> UIImage? {
+            let key = "\(symbol)_\(Int(pointSize))_\(vertical)"
             if let cached = iconCache[key] { return cached }
             let glyph = (symbol == "dot.radiowaves.right" ? Image(uiImage: Self.radioIcon) : Image(systemName: symbol))
                 .font(.system(size: pointSize, weight: .semibold))
                 .foregroundStyle(.black)
-            let renderer = ImageRenderer(content: glyph)
+            let renderer = ImageRenderer(content: Group {
+                if vertical {
+                    glyph.frame(width: 30, height: 30).rotationEffect(.degrees(-90))
+                } else {
+                    glyph
+                }
+            })
             renderer.scale = 3
             guard let base = renderer.uiImage?.withRenderingMode(.alwaysTemplate) else { return nil }
             let insets = UIEdgeInsets(top: -7, left: 0, bottom: 7, right: 0)
@@ -404,8 +445,61 @@ private struct NativeGlassTabBarRepresentable: UIViewControllerRepresentable {
                   index < parent.items.count else { return }
             let tab = parent.items[index].tab
             if parent.selection != tab {
+                AppTouchFeedback.perform()
                 parent.selection = tab
             }
+        }
+    }
+}
+
+/// The rail has the same unrotated 64pt slot as the horizontal dock.
+/// Rotate the whole control, including its touch coordinates, then compensate
+/// only the artwork. UIKit continues to own selection, reselect and dragging.
+struct VerticalGlassRail: View {
+    let items: [GlassTabBar.Item]
+    @Binding var selection: IOSTab
+    let onReselect: (IOSTab) -> Void
+    let available: CGFloat
+
+    @AppStorage("customGlass") private var customGlass = false
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var nativeHeld = false
+    @GestureState private var fallbackHeld = false
+
+    var body: some View {
+        let thickness = Theme.Layout.FloatingChrome.tabBarHeight
+        let ideal = max(thickness, CGFloat(items.count) * 56 + 8)
+        let length = min(ideal, max(thickness, available))
+        let lifted = !reduceMotion && (nativeHeld || fallbackHeld)
+        // Keep the upper edge inside the viewport on short landscape screens.
+        let liftScale = min(1.055, max(1, (available + 8) / length))
+        bar
+            .frame(width: length, height: thickness)
+            .rotationEffect(.degrees(90))
+            .frame(width: thickness, height: length)
+            .scaleEffect(lifted ? liftScale : 1, anchor: .bottom)
+            .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.82), value: lifted)
+            .onChange(of: customGlass) { _ in nativeHeld = false }
+    }
+
+    @ViewBuilder private var bar: some View {
+        if #available(iOS 26.0, *), !customGlass {
+            NativeGlassTabBarRepresentable(
+                items: items, selection: $selection, showsLabels: false,
+                accentColor: UIColor(Theme.accent), colorScheme: colorScheme,
+                onReselect: onReselect, verticalPress: $nativeHeld
+            )
+        } else {
+            LegacyGlassTabBar(items: items, selection: $selection, onReselect: onReselect, vertical: true)
+                .nativeGlassCapsule()
+                .simultaneousGesture(
+                    LongPressGesture(minimumDuration: 0.18, maximumDistance: .greatestFiniteMagnitude)
+                        .sequenced(before: DragGesture(minimumDistance: 0))
+                        .updating($fallbackHeld) { phase, held, _ in
+                            if case .second(true, _) = phase { held = true }
+                        }
+                )
         }
     }
 }
@@ -420,6 +514,8 @@ private struct LegacyGlassTabBar: View {
     @AppStorage("tabBarShowsLabels") private var showsLabels = false
     @Environment(\.colorScheme) private var colorScheme
 
+    var forceLabels = false
+    var vertical = false
     @State private var dragX: CGFloat?
     @State private var isDragging = false
 
@@ -429,6 +525,7 @@ private struct LegacyGlassTabBar: View {
 
     var body: some View {
         GeometryReader { geo in
+            let labels = !vertical && (showsLabels || forceLabels)
             let count = max(items.count, 1)
             let cellW = geo.size.width / CGFloat(count)
             let selectedIndex = items.firstIndex { $0.tab == selection } ?? 0
@@ -455,15 +552,21 @@ private struct LegacyGlassTabBar: View {
 
                 HStack(spacing: 0) {
                     ForEach(Array(items.enumerated()), id: \.element.id) { offset, item in
-                        VStack(spacing: showsLabels ? 3 : 0) {
-                            (item.icon == "dot.radiowaves.right" ? Image(uiImage: GlassTabBar.radioImage) : Image(systemName: item.icon))
-                                .font(.system(size: 23, weight: .semibold))
-                                .symbolVariant(offset == litIndex ? .fill : .none)
-                            if showsLabels {
+                        VStack(spacing: labels ? 3 : 0) {
+                            if #available(iOS 26.0, *) {
+                                SafariTabIcon(item: item, selected: offset == litIndex)
+                                    .font(.system(size: 23, weight: .semibold))
+                            } else {
+                                (item.icon == "dot.radiowaves.right" ? Image(uiImage: GlassTabBar.radioImage) : Image(systemName: item.icon))
+                                    .font(.system(size: 23, weight: .semibold))
+                                    .symbolVariant(offset == litIndex ? .fill : .none)
+                            }
+                            if labels {
                                 Text(item.title)
                                     .font(.system(size: 10, weight: .semibold))
                             }
                         }
+                        .rotationEffect(.degrees(vertical ? -90 : 0))
                         .foregroundStyle(offset == litIndex ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(Color.primary.opacity(0.8)))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .accessibilityElement(children: .ignore)
@@ -473,7 +576,10 @@ private struct LegacyGlassTabBar: View {
                         .accessibilityAddTraits(item.tab == selection ? .isSelected : [])
                         .accessibilityAction {
                             if item.tab == selection { onReselect(item.tab) }
-                            else { selection = item.tab }
+                            else {
+                                AppTouchFeedback.perform()
+                                selection = item.tab
+                            }
                         }
                     }
                 }
@@ -488,8 +594,10 @@ private struct LegacyGlassTabBar: View {
                         dragX = value.location.x
                     }
                     .onEnded { value in
+                        guard !items.isEmpty, cellW > 0 else { return }
                         let idx = min(max(Int(value.location.x / cellW), 0), count - 1)
                         let tab = items[idx].tab
+                        if tab != selection { AppTouchFeedback.perform() }
                         if isDragging {
                             selection = tab
                             dragX = nil
@@ -512,9 +620,9 @@ private struct LegacyGlassTabBar: View {
 private struct NativeGlassCircle: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
-            content.glassEffect(.regular.interactive(), in: Circle())
+            content.appGlassEffect(.regular.interactive(), in: Circle())
         } else {
-            content.background(Circle().fill(.regularMaterial))
+            content.appMaterial(.regularMaterial, in: Circle())
         }
     }
 }
@@ -536,9 +644,9 @@ extension View {
     @ViewBuilder
     func nativeGlass(in shape: some Shape) -> some View {
         if #available(iOS 26.0, *) {
-            glassEffect(.regular.interactive(), in: shape)
+            appGlassEffect(.regular.interactive(), in: shape)
         } else {
-            background(shape.fill(.regularMaterial))
+            appMaterial(.regularMaterial, in: shape)
         }
     }
 

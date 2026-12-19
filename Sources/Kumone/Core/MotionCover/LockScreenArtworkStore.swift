@@ -52,7 +52,7 @@ final class LockScreenArtworkStore {
         track.album.picUrl?.resizedImageURL(1024)
     }
 
-    private static func cacheKey(for coverURL: URL) -> String {
+    static func cacheKey(for coverURL: URL) -> String {
         SHA256.hash(data: Data("\(cacheFormat)|\(coverURL.absoluteString)".utf8))
             .map { String(format: "%02x", $0) }
             .joined()
@@ -116,6 +116,18 @@ final class LockScreenArtworkStore {
         for task in inflight.values { task.cancel() }
         inflight.removeAll()
         try? FileManager.default.removeItem(at: directory)
+    }
+
+    static func preview(for url: URL) async -> UIImage? {
+        guard let image = await ImageCache.shared.image(for: url),
+              let pixels = normalizedCGImage(from: image) else { return nil }
+        let rendered = await Task.detached(priority: .userInitiated) { () -> CGImage? in
+            let input = CIImage(cgImage: pixels)
+            guard let output = fullScreenComposition(from: input, sourceSize: input.extent.size,
+                                                     outputWidth: 768, outputHeight: 1024) else { return nil }
+            return CIContext().createCGImage(output, from: CGRect(x: 0, y: 0, width: 768, height: 1024))
+        }.value
+        return rendered.map { UIImage(cgImage: $0) }
     }
 
     private static func normalizedCGImage(from image: UIImage) -> CGImage? {

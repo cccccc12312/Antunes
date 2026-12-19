@@ -152,6 +152,7 @@ enum Destination: Hashable {
     #if os(iOS)
     case createdPlaylist(Int)
     case createdQQPlaylist(QQMusicAuth.PlaylistSummary)
+    case otherCreatedPlaylist(OtherAccountPlaylist)
     case createdQQSavedPlaylist(OtherAccountPlaylistsModel.QqRow)
     #endif
     case chartPlaylist(Int)
@@ -179,7 +180,7 @@ extension Array where Element == Destination {
     func prefersCurrentOfficial(onHome: Bool) -> Bool {
         if onHome && !contains(where: { if case .search = $0 { true } else { false } }) { return true }
         switch last {
-        case .createdPlaylist, .createdQQPlaylist, .createdQQSavedPlaylist: return true
+        case .createdPlaylist, .otherCreatedPlaylist, .createdQQPlaylist, .createdQQSavedPlaylist: return true
         default: return false
         }
     }
@@ -211,11 +212,14 @@ struct DestinationsModifier: ViewModifier {
                     PlaylistDetailView(playlistID: id)
                 case .createdQQPlaylist(let playlist):
                     QQPlaylistDetailView(playlist: playlist)
+                case .otherCreatedPlaylist(let entry):
+                    PlaylistDetailView(playlistID: entry.playlist.id, sourcePlatform: entry.platform, otherOwner: entry)
+                        .id(entry.id)
                 case .createdQQSavedPlaylist(let row):
                     QQSavedPlaylistView(dissid: row.playlist.id, title: row.playlist.name,
                                         accountUin: row.accountID,
                                         credentials: QQMusicAuth.shared.savedPlaybackAccounts().first { $0.id == row.accountID }?.credentials ?? [:],
-                                        coverURL: row.playlist.coverURL, accountName: row.accountName)
+                                        coverURL: row.playlist.coverURL, accountName: row.accountName, dirid: row.playlist.dirid)
                 #endif
                 case .chartPlaylist(let id):
                     PlaylistDetailView(playlistID: id, openedFromChart: true)

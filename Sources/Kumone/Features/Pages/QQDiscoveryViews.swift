@@ -635,8 +635,7 @@ struct QQArtistDetailView: View {
                         ProgressView().frame(maxWidth: .infinity, minHeight: 200)
                     } else if tab == 0 {
                         if showSearch {
-                            TextField("搜索歌手热门歌曲", text: $query)
-                                .textFieldStyle(.roundedBorder)
+                            AppInlineSearch(placeholder: "搜索歌手热门歌曲", text: $query)
                                 .padding(.horizontal, 16)
                         }
                         if visibleSongs.isEmpty {

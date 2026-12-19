@@ -233,6 +233,7 @@ struct PlaylistCoverFlow: View {
 
     private func tap(_ index: Int) {
         guard items.indices.contains(index) else { return }
+        AppTouchFeedback.perform()
         if abs(motion.presented - CGFloat(index)) < 0.5 { onOpen(items[index]) } else { move(to: CGFloat(index)) }
     }
 
@@ -326,7 +327,6 @@ final class CoverFlowMotion {
     private var ticker = CoverFlowTicker()
     #if os(iOS)
     /// Made on first use; SwiftUI builds and drops many of these.
-    private lazy var feedback = UISelectionFeedbackGenerator()
     private var lastTick: CFTimeInterval = 0
     #endif
 
@@ -354,16 +354,16 @@ final class CoverFlowMotion {
         let now = CACurrentMediaTime()
         guard now - lastTick > 0.035 else { return }
         lastTick = now
-        DispatchQueue.main.async { [self] in
-            feedback.selectionChanged()
-            feedback.prepare()
+        DispatchQueue.main.async {
+            AppTouchFeedback.perform()
+            AppTouchFeedback.prepare()
         }
         #endif
     }
 
     @MainActor func prepareFeedback() {
         #if os(iOS)
-        feedback.prepare()
+        AppTouchFeedback.prepare()
         #endif
     }
 }

@@ -76,8 +76,7 @@ struct ArtistDetailView: View {
                     } rows: {
                         VStack(alignment: .leading, spacing: 18) {
                             if showSearch {
-                                TextField("搜索热门单曲", text: $searchQuery)
-                                    .textFieldStyle(.roundedBorder)
+                                AppInlineSearch(placeholder: "搜索热门单曲", text: $searchQuery)
                                     .padding(.horizontal, 16)
                             }
                             if !visibleSongs.isEmpty {

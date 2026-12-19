@@ -420,6 +420,7 @@ private struct NowPlayingSeekControl: View {
                         dragProgress = min(max(value.location.x / width, 0), 1) * player.duration
                     }
                     .onEnded { _ in
+                        if isDragging && player.duration > 0 { AppTouchFeedback.perform() }
                         player.seek(to: dragProgress)
                         isDragging = false
                         player.isScrubbing = false
@@ -499,7 +500,10 @@ struct MiniLyricsView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
                 .contentShape(Rectangle())
-                .onTapGesture(perform: onOpen)
+                .onTapGesture {
+                    AppTouchFeedback.perform()
+                    onOpen()
+                }
                 .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.38), value: anchor)
             } else {
                 Color.clear
@@ -569,3 +573,118 @@ struct PlaybackSourceMenu: View {
         }
     }
 }
+
+#if os(iOS)
+/// Each quarter runs between the midpoints of two rounded corners.
+private struct CoverPerimeter: Shape {
+    let radius: CGFloat = 12
+
+    func path(in rect: CGRect) -> Path {
+        let r = min(radius, rect.width / 2)
+        var path = Path()
+        let centers = [
+            CGPoint(x: rect.minX + r, y: rect.minY + r),
+            CGPoint(x: rect.maxX - r, y: rect.minY + r),
+            CGPoint(x: rect.maxX - r, y: rect.maxY - r),
+            CGPoint(x: rect.minX + r, y: rect.maxY - r),
+        ]
+        for index in 0...4 {
+            let angle = Double(index) * 90 - 90
+            path.addArc(center: centers[index % 4], radius: r,
+                        startAngle: .degrees(angle - (index == 0 ? 45 : 90)),
+                        endAngle: .degrees(angle - (index == 4 ? 45 : 0)), clockwise: false)
+        }
+        return path
+    }
+
+    func fraction(at point: CGPoint, side: CGFloat) -> CGFloat {
+        let half = side / 2
+        let x = point.x - half
+        let y = point.y - half
+        // Rotate the nearest edge onto the top edge before measuring arc length.
+        let (edge, u, v): (CGFloat, CGFloat, CGFloat)
+        if abs(y) >= abs(x) {
+            (edge, u, v) = y < 0 ? (0, x, y) : (2, -x, -y)
+        } else {
+            (edge, u, v) = x > 0 ? (1, y, -x) : (3, -y, x)
+        }
+        let r = min(radius, half)
+        let straight = half - r
+        let length = 2 * straight + r * .pi / 2
+        let arc = min(CGFloat.pi / 4, atan2(max(0, abs(u) - straight), max(0, -v - straight)))
+        let distance = min(abs(u), straight) + r * arc
+        return min(1, max(0, (edge + 0.5 + (u < 0 ? -distance : distance) / length) / 4))
+    }
+}
+
+private struct CoverSeekBand: Shape {
+    func path(in rect: CGRect) -> Path {
+        CoverPerimeter().path(in: rect).strokedPath(StrokeStyle(lineWidth: 32, lineCap: .round))
+    }
+}
+
+struct LandscapeCoverProgress: View {
+    let side: CGFloat
+    @EnvironmentObject private var player: PlayerService
+    @ObservedObject private var clock = PlayerService.shared.clock
+    @GestureState private var preview: CGFloat?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var progress: CGFloat {
+        guard player.duration > 0 else { return 0 }
+        return min(1, max(0, CGFloat(clock.progress / player.duration)))
+    }
+
+    var body: some View {
+        let border = CoverPerimeter()
+        let fraction = preview ?? progress
+        ZStack {
+            border.stroke(.white.opacity(0.24), lineWidth: 2)
+            border.trim(from: 0, to: fraction)
+                .stroke(.white, style: StrokeStyle(lineWidth: preview == nil ? 3 : 5, lineCap: .round))
+                .shadow(color: .white.opacity(0.55), radius: 4)
+                .animation(reduceMotion || preview != nil ? nil : .linear(duration: 0.14), value: progress)
+            border.trim(from: max(0, fraction - 0.001), to: fraction)
+                .stroke(.white, style: StrokeStyle(lineWidth: 6, lineCap: .round))
+                .shadow(color: .white, radius: 5)
+                .animation(reduceMotion || preview != nil ? nil : .linear(duration: 0.14), value: progress)
+            if let preview {
+                Text(Formatters.duration(Double(preview) * player.duration))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                    .padding(10)
+                    .background(.black.opacity(0.55), in: Capsule())
+            }
+        }
+        .frame(width: side, height: side)
+        .contentShape(CoverSeekBand())
+        .gesture(DragGesture(minimumDistance: 0)
+            .updating($preview) { value, state, _ in
+                state = border.fraction(at: value.location, side: side)
+            }
+            .onEnded { value in
+                seek(border.fraction(at: value.location, side: side))
+            })
+        .onChange(of: preview != nil) { dragging in
+            player.isScrubbing = dragging
+        }
+        .onDisappear {
+            if preview != nil { player.isScrubbing = false }
+        }
+        .allowsHitTesting(player.duration > 0)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("播放进度")
+        .accessibilityValue("\(Formatters.duration(clock.progress)) / \(Formatters.duration(player.duration))")
+        .accessibilityAdjustableAction { direction in
+            guard player.duration > 0 else { return }
+            seek(progress + CGFloat((direction == .increment ? 10.0 : -10.0) / player.duration))
+        }
+    }
+
+    private func seek(_ fraction: CGFloat) {
+        guard player.duration > 0 else { return }
+        AppTouchFeedback.perform()
+        player.seek(to: Double(min(1, max(0, fraction))) * player.duration)
+    }
+}
+#endif

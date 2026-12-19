@@ -126,7 +126,7 @@ struct AppleMusicNowPlayingView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let isPortrait = geo.size.width < 600 || geo.size.height > geo.size.width
+            let isPortrait = geo.size.height >= geo.size.width
             ZStack {
                 backdrop(isPortrait: isPortrait)
                 if isPortrait {
@@ -380,6 +380,7 @@ struct AppleMusicNowPlayingView: View {
                     .onTapGesture {
                         guard controlsCollapsed, usesLyricsInterface,
                               Date() >= suppressLyricsTapUntil else { return }
+                        AppTouchFeedback.perform()
                         registerActivity()
                     }
             }
@@ -551,6 +552,7 @@ struct AppleMusicNowPlayingView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .contentShape(Rectangle())
                     .onTapGesture {
+                        AppTouchFeedback.perform()
                         withAnimation(AppleMusicMotion.artwork(reduced: reduceMotion)) {
                             showsLyrics = false
                         }
@@ -745,74 +747,26 @@ struct AppleMusicNowPlayingView: View {
     // MARK: - Landscape Apple Music Layout
 
     private func landscapeBody(size: CGSize) -> some View {
-        let horizontalInset: CGFloat = 24
-        let coverSize = max(140, min(320, size.width * 0.34, size.height - 290))
-        return HStack(spacing: 28) {
-            VStack(spacing: 14) {
-                Button {
-                    withAnimation(AppleMusicMotion.artwork(reduced: reduceMotion)) {
-                            activePanel = .lyrics
-                            showsLyrics = true
-                            controlsCollapsed = false
-                        }
-                        restartIdleTimer()
-                } label: {
-                    AppleMusicPortraitArtwork(image: artworkImage, isArtworkPage: true, isPlaying: player.isPlaying)
-                        .frame(width: coverSize, height: coverSize)
+        LandscapePlayerColumns(size: size, image: artworkImage, openAlbum: nil, actionCount: 3) { width in
+            trackMetadataRow(width: width, showsAlbum: true)
+        } actions: { panel, spacing in
+            HStack(spacing: spacing) {
+                panelToggleButton(icon: "text.bubble", label: "歌曲评论", selected: panel.wrappedValue == .comments) {
+                    panel.wrappedValue = panel.wrappedValue == .comments ? .lyrics : .comments
                 }
-                .buttonStyle(.plain)
-
-                trackMetadataRow(width: max(coverSize, 280))
-                NowPlayingScrubber(trackHeight: 7)
-                    .frame(width: max(coverSize, 280))
-                transportControlsRow(height: 52)
-                    .frame(width: max(coverSize, 280))
-                AppleMusicSystemVolumeSlider()
-                    .frame(width: max(coverSize, 280), height: 28)
+                panelToggleButton(icon: "list.bullet", label: "待播清单", selected: panel.wrappedValue == .queue) {
+                    panel.wrappedValue = panel.wrappedValue == .queue ? .lyrics : .queue
+                }
+                RoutePickerButton(diameter: 40, glyphSize: 16, tint: .white.opacity(0.82), background: .clear)
+                    .frame(width: 44, height: 44)
             }
-            .frame(maxWidth: size.width * 0.46)
-
-            VStack(spacing: 10) {
-                HStack(spacing: 8) {
-                    Spacer()
-                    panelToggleButton(icon: "quote.bubble", label: "歌词", selected: activePanel == .lyrics) {
-                        activePanel = .lyrics
-                    }
-                    panelToggleButton(icon: "text.bubble", label: "歌曲评论", selected: activePanel == .comments) {
-                        activePanel = .comments
-                    }
-                    panelToggleButton(icon: "list.bullet", label: "待播清单", selected: activePanel == .queue) {
-                        activePanel = .queue
-                    }
-                    RoutePickerButton(diameter: 40, glyphSize: 16, tint: .white.opacity(0.82), background: .clear)
-                }
-
-                Group {
-                    switch activePanel {
-                    case .lyrics:
-                        if let lyrics = player.lyrics, !lyrics.isEmpty {
-                            AppleMusicLyricsColumn(lyrics: lyrics).id(player.currentTrack?.id)
-                        } else {
-                            Text("暂无歌词")
-                                .foregroundStyle(.white.opacity(0.5))
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        }
-                    case .comments:
-                        if let track = player.currentTrack {
-                            RegularCommentsPanel(track: track)
-                                .id(track.id)
-                                .environment(\.colorScheme, .dark)
-                        }
-                    case .queue:
-                        AppleMusicInlineQueueView()
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } lyrics: { _ in
+            if let lyrics = player.lyrics, !lyrics.isEmpty {
+                AppleMusicLyricsColumn(lyrics: lyrics).id(player.currentTrack?.id)
+            } else {
+                Text("暂无歌词").foregroundStyle(.white.opacity(0.5))
             }
         }
-        .padding(.horizontal, horizontalInset)
-        .padding(.vertical, 20)
-        .frame(width: size.width, height: size.height)
     }
 
     // MARK: - Helpers
@@ -968,11 +922,13 @@ struct AppleMusicNowPlayingView: View {
     }
 
     private func toggleControlsFromTap() {
+        if controlsCollapsed { AppTouchFeedback.perform() }
         guard settings.hideTransportWhilePlaying, !controlsCollapsed, usesLyricsInterface,
               !voiceOverEnabled, !controlsInteractionActive else {
             registerActivity()
             return
         }
+        AppTouchFeedback.perform()
         controlsActivityGeneration &+= 1
         withAnimation(AppleMusicMotion.interface(duration: 0.34, reduced: reduceMotion)) {
             controlsCollapsed = true
@@ -1048,7 +1004,7 @@ struct AppleMusicNowPlayingView: View {
     }
 }
 
-private struct AppleMusicPortraitArtwork: View {
+struct AppleMusicPortraitArtwork: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let image: PlatformImage?
     let isArtworkPage: Bool
@@ -1123,7 +1079,7 @@ private struct AppleMusicInlineCommentsView: View {
     }
 }
 
-private struct AppleMusicInlineQueueView: View {
+struct AppleMusicInlineQueueView: View {
     @EnvironmentObject private var player: PlayerService
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 

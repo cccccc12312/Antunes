@@ -13,6 +13,7 @@ struct QQSavedPlaylistView: View {
     let credentials: [String: String]
     let coverURL: String?
     var accountName: String? = nil
+    var dirid: Int? = nil
 
     var body: some View {
         detailView
@@ -26,12 +27,12 @@ struct QQSavedPlaylistView: View {
                 coverURL: coverURL ?? "",
                 trackCount: 0,
                 isToplist: false,
-                dirid: 0
-            )
+                dirid: dirid ?? 0
+            ),
+            credentialsOverride: credentials, accountUinOverride: accountUin,
+            ownerNameOverride: accountName ?? "QQ 音乐"
         )
-        view.credentialsOverride = credentials
-        view.accountUinOverride = accountUin
-        view.ownerNameOverride = accountName ?? "QQ 音乐"
+        view.canRemoveSavedTracks = dirid != nil
         return view
     }
 }

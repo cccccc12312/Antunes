@@ -100,7 +100,7 @@ struct SongCommentsView: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .frame(width: 28, height: 28)
-                    .background(.quaternary.opacity(0.6), in: Circle())
+                    .appMaterial(.quaternary.opacity(0.6), in: Circle())
                     .contentShape(Circle())
             }
             .buttonStyle(.pressable)
@@ -441,7 +441,7 @@ private struct SongCommentRow: View {
                 .padding(.leading, Self.avatarSize + 10)
         }
         .contentShape(Rectangle())
-        .contextMenu {
+        .appContextMenu("评论操作") {
             Button(action: onShare) {
                 Label("分享评论", systemImage: "square.and.arrow.up")
             }

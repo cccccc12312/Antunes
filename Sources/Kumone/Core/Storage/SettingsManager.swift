@@ -360,6 +360,9 @@ final class SettingsManager: ObservableObject {
         static let landscapeNowPlayingStyle = "settings.landscapeNowPlayingStyle"
         static let motionCoverEnabled = "player.motionCoverEnabled"
         static let lockScreenArtworkEnabled = "player.lockScreenArtworkEnabled"
+        #if os(iOS)
+        static let systemPlayerLyricsEnabled = "player.systemPlayerLyricsEnabled"
+        #endif
         static let appleMusicPlayerEnabled = "player.appleMusicPlayerEnabled"
         static let playerBottomActions = "player.bottomActions"
         static let openAlbumOnArtworkClick = "settings.openAlbumOnArtworkClick"
@@ -679,6 +682,12 @@ final class SettingsManager: ObservableObject {
     @Published var lockScreenArtworkEnabled: Bool {
         didSet { UserDefaults.standard.set(lockScreenArtworkEnabled, forKey: Keys.lockScreenArtworkEnabled) }
     }
+
+    #if os(iOS)
+    @Published var systemPlayerLyricsEnabled: Bool {
+        didSet { UserDefaults.standard.set(systemPlayerLyricsEnabled, forKey: Keys.systemPlayerLyricsEnabled) }
+    }
+    #endif
 
     @Published var appleMusicPlayerEnabled: Bool {
         didSet { UserDefaults.standard.set(appleMusicPlayerEnabled, forKey: Keys.appleMusicPlayerEnabled) }
@@ -1342,6 +1351,10 @@ final class SettingsManager: ObservableObject {
         )
         motionCoverEnabled = defaults.object(forKey: Keys.motionCoverEnabled) as? Bool ?? false
         lockScreenArtworkEnabled = defaults.object(forKey: Keys.lockScreenArtworkEnabled) as? Bool ?? false
+        #if os(iOS)
+        // 没有保存过选择时沿用原来的系统歌词显示行为。
+        systemPlayerLyricsEnabled = defaults.object(forKey: Keys.systemPlayerLyricsEnabled) as? Bool ?? true
+        #endif
         appleMusicPlayerEnabled = defaults.object(forKey: Keys.appleMusicPlayerEnabled) as? Bool ?? false
         playerBottomActions = PlayerBottomAction.normalize(defaults.stringArray(forKey: Keys.playerBottomActions) ?? [])
         lyricsScale = min(

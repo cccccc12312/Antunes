@@ -4,8 +4,9 @@ import Combine
 #endif
 
 #if os(iOS)
-@MainActor
-struct SettingsSheet: View {
+    @MainActor
+    struct SettingsSheet: View {
+    @AppStorage("customGlass") private var customGlass = false
     var titleDisplayMode: NavigationBarItem.TitleDisplayMode = .automatic
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openDestination) private var openDestination
@@ -17,8 +18,18 @@ struct SettingsSheet: View {
                 .navigationTitle("设置")
                 .navigationBarTitleDisplayMode(titleDisplayMode)
                 .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("完成") { dismiss() }
+                    if #available(iOS 26.0, *), customGlass {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("完成") { dismiss() }
+                                .padding(.horizontal, 14)
+                                .frame(height: 40)
+                                .background { AnyuGlassSurface(shape: Capsule()) }
+                        }
+                        .sharedBackgroundVisibility(.hidden)
+                    } else {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("完成") { dismiss() }
+                        }
                     }
                 }
                 .navigationDestination(for: SettingsView.SettingsPage.self) { page in
@@ -43,7 +54,15 @@ struct SettingsSheet: View {
 
 struct SettingsView: View {
     @State private var searchText = ""
-    @State private var expandedGroups: Set<String> = []
+    @SceneStorage("settings.expandedGroups") private var savedGroups = ""
+    private var expandedGroups: Set<String> {
+        get { Set(savedGroups.split(separator: ",").map(String.init)) }
+        nonmutating set { savedGroups = newValue.sorted().joined(separator: ",") }
+    }
+    #if os(iOS)
+    @StateObject private var scrollMemory = SettingsScrollMemory()
+    @SceneStorage("settings.scrollY") private var scrollY = 0.0
+    #endif
     @State private var playbackSourcesInfoPresented = false
     #if os(iOS)
     @State private var wallpaperMenu = false
@@ -98,6 +117,10 @@ struct SettingsView: View {
             safariTabBar = style == .safari
         })
     }
+    #endif
+    #if os(iOS)
+    @AppStorage("customGlass") private var customGlass = false
+    @AppStorage(CustomGlassStrength.key) private var customGlassStrength = CustomGlassStrength.original
     #endif
     @AppStorage("libraryGlass") private var libraryGlassOn = false
     #if os(iOS)
@@ -302,10 +325,24 @@ struct SettingsView: View {
     private var matchesLandscapeCoverRow: Bool { matchesSearch("横屏歌单封面风格", "Cover Flow", "渐变封面流光", "外观") }
     private var matchesMotionCoverRow: Bool { matchesSearch("动态封面", "Apple Music 网页") }
     private var matchesLockScreenArtworkRow: Bool { matchesSearch("锁屏全屏封面", "锁屏", "全屏静态封面", "锁屏封面") }
+    private var matchesSystemPlayerLyricsRow: Bool {
+        #if os(iOS)
+        matchesSearch("系统播放器歌词", "锁屏歌词", "控制中心歌词", "锁屏", "播放器")
+        #else
+        false
+        #endif
+    }
     private var matchesAppleMusicPlayerRow: Bool { matchesSearch("Apple Music播放器", "AppleMusic", "Apple Music") }
     private var matchesBottomActionsRow: Bool { matchesSearch("底部常用功能管理", "底部常用功能", "底部按钮", "底部", "默认播放器", "原生布局") }
     private var matchesPlayerSection: Bool {
-        matchesSearch("播放器") || matchesMotionCoverRow || matchesLockScreenArtworkRow || matchesAppleMusicPlayerRow || matchesBottomActionsRow
+        matchesSearch("播放器") || matchesMotionCoverRow || matchesLockScreenArtworkRow || matchesSystemPlayerLyricsRow || matchesAppleMusicPlayerRow || matchesBottomActionsRow
+    }
+    private var matchesCustomGlassRow: Bool {
+        #if os(iOS)
+        matchesSearch("自建玻璃", "Anyu", "磨砂强度", "透明度", "玻璃", "外观")
+        #else
+        false
+        #endif
     }
     private var matchesLibraryGlassRow: Bool { matchesSearch("我的页玻璃", "“我的”页玻璃", "液态玻璃", "磨砂", "外观") }
     private var matchesWallpaperRow: Bool { matchesSearch("壁纸", "“我的”页壁纸", "竖屏壁纸", "横屏壁纸", "壁纸用于其他板块页", "外观") }
@@ -319,7 +356,7 @@ struct SettingsView: View {
     private var matchesMacAppearanceRows: Bool { matchesSearch("点击封面打开专辑", "显示歌词翻译", "逐字歌词", "卡拉OK", "桌面歌词", "外观") }
     private var matchesAppearanceSection: Bool {
         matchesPortraitCoverRow || matchesLandscapeCoverRow
-            || matchesLibraryGlassRow || matchesWallpaperRow || matchesAmbientRow || matchesBottomBarLyricsRow
+            || matchesLibraryGlassRow || matchesCustomGlassRow || matchesWallpaperRow || matchesAmbientRow || matchesBottomBarLyricsRow
             || matchesTabBarLabelsRow || matchesStartTabRow || matchesAppearanceThemeRow
             || matchesAnnotationRow || matchesFontScaleRow || matchesMacAppearanceRows
     }
@@ -567,9 +604,9 @@ struct SettingsView: View {
     private var dragHandleSurface: some View {
         #if os(iOS)
         if #available(iOS 26.0, *) {
-            Circle().fill(.clear).glassEffect(.regular, in: Circle())
+            Circle().fill(.clear).appGlassEffect(.regular, in: Circle())
         } else {
-            Circle().fill(.regularMaterial)
+            Circle().fill(.clear).appMaterial(.regularMaterial, in: Circle())
         }
         #else
         Circle().fill(.regularMaterial)
@@ -756,6 +793,9 @@ struct SettingsView: View {
                     .labelsHidden()
                     .pickerStyle(.menu)
                 }
+                #if os(iOS)
+                .background(SettingsFormMarker(memory: scrollMemory, offset: $scrollY))
+                #endif
                 }
                 if matchesSearch("播放与音效", "播放") || matchesQualityRows {
                 if qualityOptions.isEmpty {
@@ -993,6 +1033,18 @@ struct SettingsView: View {
                     }
                 }
                 }
+                #if os(iOS)
+                if matchesSystemPlayerLyricsRow {
+                    Toggle(isOn: $settings.systemPlayerLyricsEnabled) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("系统播放器歌词")
+                            Text("关闭后，锁屏和控制中心第一行显示歌名，第二行显示歌手。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                #endif
                 if matchesSearch("播放器") || matchesAppleMusicPlayerRow {
                 Toggle(isOn: $settings.appleMusicPlayerEnabled) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -1040,11 +1092,10 @@ struct SettingsView: View {
                 }
                 }
                 if matchesLibraryGlassRow {
-                // 只有一个开关：材质随设备自动选——iOS 26+ 液态玻璃，其余磨砂玻璃。
                 Toggle(isOn: $libraryGlassOn) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("“我的”页玻璃")
-                        Text("自动按设备选：iOS 26+ 液态玻璃，其余磨砂")
+                        Text(customGlass ? "使用自建磨砂玻璃" : "自动按设备选：iOS 26+ 液态玻璃，其余磨砂")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -1085,6 +1136,38 @@ struct SettingsView: View {
                                 Text("壁纸用于其他板块页")
                                 Text("关闭时只在“我的”页显示").font(.caption).foregroundStyle(.secondary)
                             }
+                        }
+                    }
+                }
+                if matchesCustomGlassRow {
+                    Toggle(isOn: $customGlass) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("自建玻璃")
+                            Text("在整个应用中使用 Anyu 风格的磨砂玻璃")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityIdentifier("customGlassToggle")
+                    if customGlass {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("磨砂强度")
+                                Spacer()
+                                Text(customGlassStrength, format: .percent.precision(.fractionLength(0)))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+                            Slider(value: $customGlassStrength, in: 0...1) {
+                                Text("磨砂强度")
+                            }
+                            .accessibilityIdentifier("customGlassStrengthSlider")
+                            HStack {
+                                Text("全透明")
+                                Spacer()
+                                Text("完全不透明")
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -1201,6 +1284,9 @@ struct SettingsView: View {
             if matchesSearch("触控", "触控反馈", "振动") {
                 Section("触控") {
                     Toggle("触控反馈", isOn: $touchFeedback)
+                        .onChange(of: touchFeedback) { enabled in
+                            if enabled { AppTouchFeedback.perform() }
+                        }
                 }
             }
             #endif
@@ -1526,7 +1612,8 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         #if os(iOS)
-        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索设置")
+        .onChange(of: isSearchingSettings) { scrollMemory.setSearching($0) }
+        .appSearchable(text: $searchText, prompt: "搜索设置")
         #else
         .searchable(text: $searchText, prompt: "搜索设置")
         #endif
@@ -1741,3 +1828,68 @@ private struct PlaybackSourcesInfoSheet: View {
         #endif
     }
 }
+
+#if os(iOS)
+/// Form 在 iOS 16 起由列表承载；首行离屏后仍由设置页持有观察者。
+@MainActor
+private final class SettingsScrollMemory: ObservableObject {
+    private weak var list: UIScrollView?
+    private var observation: NSKeyValueObservation?
+    private var searching = false
+    private var savedY: Binding<Double>?
+
+    func attach(_ scroll: UIScrollView, offset: Binding<Double>) {
+        guard list !== scroll else { return }
+        list = scroll
+        savedY = offset
+        observation = scroll.observe(\.contentOffset, options: [.new]) { [weak self] view, _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.searching, view.isDragging || view.isDecelerating else { return }
+                self.savedY?.wrappedValue = Double(max(0, view.contentOffset.y + view.adjustedContentInset.top))
+            }
+        }
+        restore()
+    }
+
+    func setSearching(_ value: Bool) {
+        searching = value
+        if !value { restore() }
+    }
+
+    private func restore() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.searching, let list = self.list,
+                  let y = self.savedY?.wrappedValue, y > 0, !list.isTracking else { return }
+            list.layoutIfNeeded()
+            let top = list.adjustedContentInset.top
+            let bottom = list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height
+            list.setContentOffset(CGPoint(x: list.contentOffset.x, y: max(-top, min(CGFloat(y) - top, bottom))),
+                                  animated: false)
+        }
+    }
+}
+
+private struct SettingsFormMarker: UIViewRepresentable {
+    let memory: SettingsScrollMemory
+    @Binding var offset: Double
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        DispatchQueue.main.async { [weak view] in
+            var ancestor = view?.superview
+            while let parent = ancestor {
+                if let scroll = parent as? UIScrollView {
+                    memory.attach(scroll, offset: $offset)
+                    break
+                }
+                ancestor = parent.superview
+            }
+        }
+    }
+}
+#endif

@@ -614,7 +614,7 @@ struct DownloadCollectionButton: View {
             confirmRemoval = false
             pendingRemoval = []
         }
-        .contextMenu {
+        .appContextMenu("下载管理") {
             if collectionJobs.contains(where: { [.queued, .resolving, .downloading, .waitingNetwork].contains($0.status) }) {
                 Button("暂停下载") {
                     Task { [scope = downloads.accountScope] in

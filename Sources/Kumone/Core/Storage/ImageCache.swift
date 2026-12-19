@@ -48,6 +48,17 @@ actor ImageCache {
     /// Surface local pixels before waiting for a larger version. The returned
     /// image still prefers the requested resolution, including after reconnect.
     func image(for url: URL, onCachedImage: CachedImageHandler? = nil) async -> PlatformImage? {
+        let start = generation
+        if let image = await loadImage(for: url, onCachedImage: onCachedImage) { return image }
+        // Each alternative gets its own cache key. Never recursively retry sizes.
+        for other in Self.qqAlbumVariants(for: url) {
+            guard !Task.isCancelled, generation == start else { return nil }
+            if let image = await loadImage(for: other, onCachedImage: nil) { return image }
+        }
+        return nil
+    }
+
+    private func loadImage(for url: URL, onCachedImage: CachedImageHandler?) async -> PlatformImage? {
         let memoryKey = url.absoluteString as NSString
         if let cached = memory.object(forKey: memoryKey) {
             return cached
@@ -168,7 +179,25 @@ actor ImageCache {
         #endif
     }
 
+    nonisolated static func qqAlbumVariants(for url: URL) -> [URL] {
+        guard url.host?.lowercased() == "y.gtimg.cn", url.query == nil,
+              url.lastPathComponent.hasPrefix("T002R"), url.lastPathComponent.contains("M000") else { return [] }
+        return [500, 300, 800].compactMap { size -> URL? in
+            guard let candidate = url.absoluteString.resizedImageURL(size), candidate != url else { return nil }
+            return candidate
+        }
+    }
+
     private func cachedVariant(for url: URL) -> PlatformImage? {
+        let qq = Self.qqAlbumVariants(for: url)
+        if !qq.isEmpty {
+            for other in qq {
+                if let image = cachedImage(for: other) ?? diskImage(for: Self.cacheKey(for: other), requestedURL: url) {
+                    return image
+                }
+            }
+            return nil
+        }
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
         let otherItems = components.queryItems?.filter { $0.name != "param" } ?? []
         // Probe largest first without a disk scan.
@@ -244,6 +273,13 @@ actor ImageCache {
     /// Rendering never reads disk, decodes an image, or writes diagnostics.
     nonisolated func cachedPreview(for url: URL) -> PlatformImage? {
         if let exact = cachedImage(for: url) { return exact }
+        let qq = Self.qqAlbumVariants(for: url)
+        if !qq.isEmpty {
+            for other in qq {
+                if let image = cachedImage(for: other) { return image }
+            }
+            return nil
+        }
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
         let otherItems = components.queryItems?.filter { $0.name != "param" } ?? []
         for size in Self.knownSizes {

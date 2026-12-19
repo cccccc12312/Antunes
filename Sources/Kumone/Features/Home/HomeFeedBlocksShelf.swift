@@ -66,7 +66,10 @@ struct HomeFeedBlockHeader: View {
         )
         .padding(.horizontal, Theme.Layout.contentInset)
         .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .onTapGesture(perform: onToggle)
+        .onTapGesture {
+            AppTouchFeedback.perform()
+            onToggle()
+        }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel(platform.displayName)

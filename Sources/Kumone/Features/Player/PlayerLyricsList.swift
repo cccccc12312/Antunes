@@ -335,6 +335,7 @@ struct PlayerLyricsList: View {
     private func lyricLine(_ line: LyricLine, isActive: Bool) -> some View {
         Button {
             guard !isLyricsTapSuppressed() else { return }
+            AppTouchFeedback.perform()
             player.seek(to: line.time)
         } label: {
             VStack(alignment: settings.lyricsAlignment.frameAlignment.horizontal, spacing: 5) {

@@ -1395,10 +1395,13 @@ final class QQMusicAuth: ObservableObject {
             ["id": sg["id"] as? Int ?? 0, "name": sg["name"] as? String ?? "", "qqMid": sg["mid"] as? String ?? sg["singermid"] as? String ?? ""]
         }
         let albumObj = s["album"] as? [String: Any]
-        let albumId = albumObj?["id"] as? Int ?? s["albumid"] as? Int ?? 0
-        let albumName = albumObj?["name"] as? String ?? s["albumname"] as? String ?? ""
-        let albumMid = (albumObj?["mid"] as? String ?? s["albummid"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let cover = albumMid.isEmpty ? "" : "https://y.gtimg.cn/music/photo_new/T002R800x800M000\(albumMid).jpg"
+        let albumId = [albumObj?["id"], s["albumid"], s["albumId"], s["albumID"]]
+            .compactMap { Int(Self.stringValue($0)) }.first { $0 > 0 } ?? 0
+        let albumName = [albumObj?["name"], albumObj?["title"], s["albumname"], s["albumName"]]
+            .map { Self.stringValue($0) }.first { !$0.isEmpty } ?? ""
+        let artwork = QQAlbumArtwork(s)
+        let albumMid = artwork.mid
+        let cover = artwork.cover
         let dt = (s["interval"] as? Int ?? 0) * 1000
         let trackJSON: [String: Any] = [
             "id": id,
@@ -1864,7 +1867,16 @@ final class QQMusicAuth: ObservableObject {
     }
 
     func searchSongs(query: String, limit: Int = 30) async -> [Track] {
-        (try? await matchingSongs(query: query, limit: limit)) ?? []
+        let tracks = (try? await matchingSongs(query: query, limit: limit)) ?? []
+        // A result page may contain a complete album only on one of its songs.
+        var byAlbum: [Int: AlbumRef] = [:]
+        for track in tracks where track.album.id > 0 && track.album.picUrl?.isEmpty == false {
+            byAlbum[track.album.id] = track.album
+        }
+        return tracks.map { track in
+            guard let album = byAlbum[track.album.id] else { return track }
+            return track.fillingQQArtwork(from: album)
+        }
     }
 
     func matchingSongs(query: String, limit: Int) async throws -> [Track] {
@@ -1872,7 +1884,7 @@ final class QQMusicAuth: ObservableObject {
         return rows.enumerated().compactMap { decodeQQTrack($0.element, fallbackIndex: $0.offset) }
     }
 
-    func hotSearchWords(limit: Int = 20) async -> [String] {
+    func hotSearchWords(limit: Int = 20) async -> (words: [String], covers: [String: String]) {
         var seen = Set<String>()
         func dedupe(_ raw: [String]) -> [String] {
             Array(raw.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -1891,8 +1903,15 @@ final class QQMusicAuth: ObservableObject {
            let req = res["req"] as? [String: Any],
            let data = req["data"] as? [String: Any],
            let vec = data["vec_hotkey"] as? [[String: Any]] {
-            let words = dedupe(vec.compactMap { ($0["query"] as? String) ?? ($0["title"] as? String) })
-            if !words.isEmpty { return words }
+            var covers: [String: String] = [:]
+            let words = dedupe(vec.compactMap { item -> String? in
+                let word = ["query", "title"].map { Self.stringValue(item[$0]) }.first { !$0.isEmpty }
+                guard let word else { return nil }
+                let cover = QQAlbumArtwork(item).cover
+                if !cover.isEmpty { covers[word] = cover }
+                return word
+            })
+            if !words.isEmpty { return (words, covers) }
         }
         if let url = URL(string: "https://c.y.qq.com/splcloud/fcgi-bin/gethotkey.fcg?format=json&inCharset=utf8&outCharset=utf-8") {
             var req = URLRequest(url: url, timeoutInterval: 10)
@@ -1904,10 +1923,10 @@ final class QQMusicAuth: ObservableObject {
                let data = json["data"] as? [String: Any],
                let list = data["hotkey"] as? [[String: Any]] {
                 let words = dedupe(list.compactMap { $0["k"] as? String })
-                if !words.isEmpty { return words }
+                if !words.isEmpty { return (words, [:]) }
             }
         }
-        return []
+        return ([], [:])
     }
 
     func savedPlaybackAccounts() -> [SavedPlaybackAccount] {
@@ -2009,7 +2028,8 @@ final class QQMusicAuth: ObservableObject {
             let mid = (item["singerMID"] as? String ?? item["mid"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !mid.isEmpty else { return nil }
             let name = item["singerName"] as? String ?? item["name"] as? String ?? "未知歌手"
-            let pic = Self.httpsURL(item["singerPic"] as? String ?? "https://y.gtimg.cn/music/photo_new/T001R800x800M000\(mid).jpg")
+            let supplied = (item["singerPic"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let pic = Self.httpsURL(supplied.isEmpty ? "https://y.gtimg.cn/music/photo_new/T001R800x800M000\(mid).jpg" : supplied)
             return ArtistSummary(id: mid, mid: mid, name: name, coverURL: pic)
         }
     }
@@ -2030,11 +2050,12 @@ final class QQMusicAuth: ObservableObject {
               let list = alb["list"] as? [[String: Any]]
         else { return [] }
         return list.compactMap { item in
-            let mid = (item["albumMID"] as? String ?? item["mid"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let artwork = QQAlbumArtwork(item, albumResult: true)
+            let mid = artwork.mid
             guard !mid.isEmpty else { return nil }
             let name = item["albumName"] as? String ?? item["name"] as? String ?? "未知专辑"
             let artist = item["singerName"] as? String ?? ""
-            let pic = Self.httpsURL(item["albumPic"] as? String ?? "https://y.gtimg.cn/music/photo_new/T002R800x800M000\(mid).jpg")
+            let pic = artwork.cover
             return AlbumSummary(id: mid, mid: mid, name: name, artistName: artist, coverURL: pic)
         }
     }

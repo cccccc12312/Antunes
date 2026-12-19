@@ -7,6 +7,44 @@ struct OtherAccountPlaylist: Identifiable, Hashable {
     let accountID: String
     let accountName: String
 
+    @MainActor private func credentials() throws -> [String: String] {
+        guard let saved = PlaybackSources.shared.savedAccounts().first(where: {
+            $0.platform.platform == platform && $0.id == accountID
+        }), !saved.credentials.isEmpty else { throw NeteaseAPIError.needLogin }
+        return saved.credentials
+    }
+
+    @MainActor func detail() async throws -> MusicAPI.PlaylistDetailResponse {
+        let cookies = try credentials()
+        if platform.isExtraPlatform {
+            return try await ProviderPlatformOverride.run(as: platform) {
+                try await ExtraPlatformRouter.shared.playlistDetail(id: playlist.id, sourcePlatform: platform,
+                                                                    ownerCredentials: cookies)
+            }
+        }
+        guard platform == .netease else { throw MusicProviderError.unsupported }
+        let client = MusicClient(configuration: .ephemeral, persistsCookies: false)
+        _ = client.setCookies(cookies)
+        guard let binding = client.authenticationFingerprint else { throw NeteaseAPIError.needLogin }
+        let data = try await client.eapi("/v6/playlist/detail", ["id": playlist.id, "n": 100_000, "s": 8],
+                                         requiringAuthentication: binding)
+        let response = try client.decoded(MusicAPI.PlaylistDetailResponse.self, from: data)
+        guard response.playlist.id == playlist.id else { throw MusicProviderError.missingTrack }
+        return response
+    }
+
+    @MainActor func songDetails(ids: [Int]) async throws -> MusicAPI.SongDetailResponse {
+        guard platform == .netease, !ids.isEmpty else {
+            return try await MusicAPI.songDetails(ids: ids, sourcePlatform: platform)
+        }
+        let client = MusicClient(configuration: .ephemeral, persistsCookies: false)
+        _ = client.setCookies(try credentials())
+        guard let binding = client.authenticationFingerprint else { throw NeteaseAPIError.needLogin }
+        let songs = "[" + ids.map { "{\"id\":\($0)}" }.joined(separator: ",") + "]"
+        let data = try await client.eapi("/v3/song/detail", ["c": songs], requiringAuthentication: binding)
+        return try client.decoded(MusicAPI.SongDetailResponse.self, from: data)
+    }
+
     /// 行身份必须带平台，否则不同平台/不同账号可能出现相同数字 id，
     /// 在同一个 List Section 里会与自身歌单撞 id，SwiftUI 直接把行吞掉。
     var id: String { "\(platform.rawValue):\(accountID):\(playlist.id)" }
@@ -309,7 +347,7 @@ final class OtherAccountPlaylistsModel: ObservableObject {
         case .netease:
             guard let pid = Int(playlistID), pid > 0 else { throw MusicProviderError.missingTrack }
             let trackIDs = tracks.compactMap { $0.id > 0 ? $0.id : nil }
-            guard !trackIDs.isEmpty else { throw MusicProviderError.missingTrack }
+            guard trackIDs.count == tracks.count else { throw MusicProviderError.missingTrack }
             let configuration = URLSessionConfiguration.ephemeral
             configuration.timeoutIntervalForRequest = 12
             configuration.timeoutIntervalForResource = 20
@@ -320,20 +358,21 @@ final class OtherAccountPlaylistsModel: ObservableObject {
             }
             let ids = "[" + trackIDs.map(String.init).joined(separator: ",") + "]"
             let data = try await client.eapi("/playlist/manipulate/tracks",
-                                             ["op": "remove", "pid": pid, "trackIds": ids, "imme": "true"],
+                                             ["op": "del", "pid": pid, "trackIds": ids, "imme": "true"],
                                              requiringAuthentication: binding)
-            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let code = obj["code"] as? Int, code != 200 {
+            guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let code = obj["code"] as? Int else { throw URLError(.badServerResponse) }
+            if code != 200 {
                 throw MusicAPIError.business(code: code, message: obj["message"] as? String)
             }
         case .qq:
             let songIDs = tracks.compactMap { $0.id > 0 ? $0.id : nil }
-            let tid = Int(playlistID) ?? 0
+            guard songIDs.count == tracks.count else { throw MusicProviderError.missingTrack }
             try await QQMusicAuth.shared.updateOtherAccountPlaylistTracks(
                 uin: accountID,
                 credentials: account.credentials,
                 dirid: dirid,
-                tid: tid,
+                tid: Int(playlistID) ?? 0,
                 songIDs: songIDs,
                 adding: false
             )

@@ -45,8 +45,11 @@ struct PlaylistDetailView: View {
     @State private var showPlaylistActionSettings = false
     #endif
 
+    private let otherOwner: OtherAccountPlaylist?
+
     init(playlistID: Int, isLikedList: Bool = false, recommendationContext: RecommendationContext? = nil,
-         openedFromChart: Bool = false, sourcePlatform: MusicPlatform? = nil) {
+         openedFromChart: Bool = false, sourcePlatform: MusicPlatform? = nil, otherOwner: OtherAccountPlaylist? = nil) {
+        self.otherOwner = otherOwner
         self.playlistID = playlistID
         self.openedFromChart = openedFromChart
         self.isLikedList = isLikedList
@@ -58,14 +61,22 @@ struct PlaylistDetailView: View {
         let preparesArtwork = false
         #endif
         _model = StateObject(wrappedValue: PlaylistContent(
-            playlistID: playlistID, sourcePlatform: sourcePlatform, preparesArtwork: preparesArtwork,
-            detailLoader: { try await MusicAPI.playlistDetail(id: $0, sourcePlatform: sourcePlatform) },
-            tracksLoader: { try await MusicAPI.songDetails(ids: $0, sourcePlatform: sourcePlatform) }
+            playlistID: playlistID, sourcePlatform: sourcePlatform,
+            savedOwnerScope: otherOwner.map { "saved:\($0.platform.rawValue):\($0.accountID)" },
+            preparesArtwork: preparesArtwork,
+            detailLoader: { id in
+                if let otherOwner { return try await otherOwner.detail() }
+                return try await MusicAPI.playlistDetail(id: id, sourcePlatform: sourcePlatform)
+            },
+            tracksLoader: { ids in
+                if let otherOwner { return try await otherOwner.songDetails(ids: ids) }
+                return try await MusicAPI.songDetails(ids: ids, sourcePlatform: sourcePlatform)
+            }
         ))
     }
 
     private var canUseCurrentAccount: Bool {
-        sourcePlatform == nil || sourcePlatform == account.activePlatform
+        otherOwner == nil && (sourcePlatform == nil || sourcePlatform == account.activePlatform)
     }
 
     private var isOwnPlaylist: Bool {
@@ -200,10 +211,11 @@ struct PlaylistDetailView: View {
                     guard let change = note.object as? PlaylistAddition,
                           change.platform != .qq, change.playlistID == String(playlistID),
                           change.platform == (sourcePlatform ?? account.activePlatform) else { return }
-                    let currentID = change.platform == .netease
+                    let currentID = otherOwner?.accountID ?? (change.platform == .netease
                         ? account.authenticatedAccountID.map(String.init)
-                        : ExtraPlatformAuthStore.shared.activeAccountID
-                    if change.accountID == currentID { model.applyAddition(change.tracks) }
+                        : ExtraPlatformAuthStore.shared.activeAccountID)
+                    guard change.accountID == currentID else { return }
+                    model.applyAddition(change.tracks)
                     Task { await loadPlaylist(skipSnapshot: true) }
                 }
                 .task(id: "\(playlistID):\(account.offlineScope ?? ""):\(downloads.network.isKnown):\(downloads.network.connected)") {
@@ -339,7 +351,7 @@ struct PlaylistDetailView: View {
     @ToolbarContentBuilder
     private func searchToolbar(_ proxy: ScrollViewProxy, usesGradient: Bool) -> some ToolbarContent {
         if !usesGradient, !HomeView.splitsLandscape(containerSize), supportsPlaylistSearch, !isSearchActive {
-            ToolbarItem(placement: .navigationBarTrailing) {
+            GlassToolbarItem(placement: .navigationBarTrailing) {
                 Button {
                     showPlaylistActionSettings = true
                 } label: {
@@ -350,7 +362,7 @@ struct PlaylistDetailView: View {
             }
         }
         if !usesGradient, isOwnLikedSongs && supportsPlaylistSearch && !isSearchActive {
-            ToolbarItem(placement: .navigationBarTrailing) {
+            GlassToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
                     Button {
                         revealSearch(proxy)
@@ -372,7 +384,7 @@ struct PlaylistDetailView: View {
                 .accessibilityIdentifier("likedSongsMenu")
             }
         } else if supportsPlaylistSearch && !isSearchActive {
-            ToolbarItem(placement: .navigationBarTrailing) {
+            GlassToolbarItem(placement: .navigationBarTrailing) {
                 Button {
                     revealSearch(proxy)
                 } label: {
@@ -593,6 +605,13 @@ struct PlaylistDetailView: View {
             // A search result plays the whole playlist from that song.
             queue: model.orderedTracks
         )
+        .environment(\.savedRemovals) { track in
+            guard let owner = otherOwner else { return [] }
+            return [SavedRemoval(platform: owner.platform, accountID: owner.accountID,
+                                 accountName: owner.accountName, playlistName: owner.playlist.name,
+                                 playlistID: String(owner.playlist.id), track: track,
+                                 didRemove: { await model.remove(track) })]
+        }
     }
 
     /// Cover, title, counts and description. Scrolls away — it is deliberately

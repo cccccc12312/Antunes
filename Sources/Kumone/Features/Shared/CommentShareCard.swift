@@ -236,7 +236,7 @@ struct CommentShareSheet: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .frame(width: 28, height: 28)
-                    .background(.quaternary.opacity(0.6), in: Circle())
+                    .appMaterial(.quaternary.opacity(0.6), in: Circle())
                     .contentShape(Circle())
             }
             .buttonStyle(.pressable)

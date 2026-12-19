@@ -45,7 +45,7 @@ struct LyricsPanel: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .frame(width: 22, height: 22)
-                    .background(.primary.opacity(0.06), in: Circle())
+                    .appMaterial(.primary.opacity(0.06), in: Circle())
             }
             .buttonStyle(.pressable)
         }
@@ -191,7 +191,7 @@ struct QueuePanel: View {
         }
         .frame(width: 340)
         .frame(maxHeight: .infinity)
-        .background(.regularMaterial)
+        .appMaterial(.regularMaterial, in: Rectangle())
         .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous)
@@ -214,7 +214,7 @@ struct QueuePanel: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .frame(width: 22, height: 22)
-                    .background(.primary.opacity(0.06), in: Circle())
+                    .appMaterial(.primary.opacity(0.06), in: Circle())
             }
             .buttonStyle(.pressable)
         }
