@@ -14,7 +14,7 @@ private struct MobileRelease: Decodable {
     let tag_name: String
     let body: String?
     let assets: [Asset]
-    static let releases = "https://github.com/cccccc12312/Antunes/releases/"
+    static let releases = "https://github.com/shiren23333/Antunes/releases/"
     static let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
     static let ignoredKey = "mobileUpdates.ignored"
     var version: String { tag_name.hasPrefix("v") ? String(tag_name.dropFirst()) : tag_name }
@@ -37,7 +37,7 @@ private struct MobileRelease: Decodable {
     }
 
     static func latest() async throws -> MobileRelease {
-        for endpoint in ["https://api.github.com/repos/cccccc12312/Antunes/releases/latest",
+        for endpoint in ["https://api.github.com/repos/shiren23333/Antunes/releases/latest",
                          releases + "latest/download/update.json"] {
             do {
                 let request = URLRequest(url: URL(string: endpoint)!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
