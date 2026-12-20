@@ -18,7 +18,7 @@ final class ArtworkSpectrum implements TeeAudioProcessor.AudioBufferSink {
     // Some cover CDNs do not send CORS headers. Only the current track's own
     // artwork can be returned here, not an arbitrary URL supplied by the page.
     static String cover() throws Exception {
-        PlaybackService service=PlaybackService.current;
+        PlaybackService.Engine service=PlaybackService.current;
         if(service==null)return "";
         org.json.JSONObject track=service.queue.optJSONObject(service.index);
         if(track==null)return "";
@@ -44,7 +44,7 @@ final class ArtworkSpectrum implements TeeAudioProcessor.AudioBufferSink {
             java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream();
             bmp.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out);
             bmp.recycle();
-            if(track!=service.queue.optJSONObject(service.index))return "";
+            if(service!=PlaybackService.current||track!=service.queue.optJSONObject(service.index))return "";
             return "data:image/png;base64,"+android.util.Base64.encodeToString(out.toByteArray(),android.util.Base64.NO_WRAP);
         } finally { c.disconnect(); }
     }
@@ -64,12 +64,13 @@ final class ArtworkSpectrum implements TeeAudioProcessor.AudioBufferSink {
         }
     }
 
-    static DefaultRenderersFactory renderers(Context context) {
+    private final PlaybackService.Engine owner;
+    static DefaultRenderersFactory renderers(PlaybackService.Engine context) {
         return new DefaultRenderersFactory(context) {
             @Override protected AudioSink buildAudioSink(Context ctx, boolean floats, boolean params) {
                 return new DefaultAudioSink.Builder(ctx)
                     .setEnableFloatOutput(floats).setEnableAudioTrackPlaybackParams(params)
-                    .setAudioProcessors(new AudioProcessor[]{new TeeAudioProcessor(new ArtworkSpectrum())})
+                    .setAudioProcessors(new AudioProcessor[]{new TeeAudioProcessor(new ArtworkSpectrum(context))})
                     .build();
             }
         };
@@ -89,7 +90,8 @@ final class ArtworkSpectrum implements TeeAudioProcessor.AudioBufferSink {
     private boolean primed;
     private long last;
 
-    ArtworkSpectrum(){
+    private ArtworkSpectrum(PlaybackService.Engine owner){
+        this.owner=owner;
         for(int i=0;i<N;i++){
             double a=2*Math.PI*i/N;
             win[i]=(float)(Math.sqrt(2.0/3)*(1-Math.cos(a)));
@@ -104,7 +106,7 @@ final class ArtworkSpectrum implements TeeAudioProcessor.AudioBufferSink {
     }
     @Override public void handleBuffer(ByteBuffer buffer){
         long now=SystemClock.elapsedRealtime();
-        if(now>requestedUntil||rate<=0||channels<=0)return;
+        if(owner!=PlaybackService.current||now>requestedUntil||rate<=0||channels<=0)return;
         int bytes=encoding==C.ENCODING_PCM_16BIT?2:encoding==C.ENCODING_PCM_FLOAT?4:0;
         if(bytes==0)return;
         if(now-last>300)flush(rate,channels,encoding);

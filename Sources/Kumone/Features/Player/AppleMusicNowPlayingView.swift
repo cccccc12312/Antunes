@@ -724,17 +724,22 @@ struct AppleMusicNowPlayingView: View {
         icon: String,
         label: String,
         selected: Bool,
+        landscape: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 20, weight: .medium))
-                .foregroundStyle(.white.opacity(selected ? 1 : 0.65))
+                .foregroundStyle((landscape ? backdropInk : Color.white).opacity(selected ? 1 : 0.65))
                 .frame(width: 44, height: 44)
                 .background {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(.white.opacity(selected ? 0.16 : 0))
-                        .padding(3)
+                    if landscape {
+                        Circle().fill(backdropInk.opacity(selected ? 0.18 : 0)).padding(3)
+                    } else {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(.white.opacity(selected ? 0.16 : 0))
+                            .padding(3)
+                    }
                 }
                 .contentShape(Rectangle())
         }
@@ -751,13 +756,13 @@ struct AppleMusicNowPlayingView: View {
             trackMetadataRow(width: width, showsAlbum: true)
         } actions: { panel, spacing in
             HStack(spacing: spacing) {
-                panelToggleButton(icon: "text.bubble", label: "歌曲评论", selected: panel.wrappedValue == .comments) {
+                panelToggleButton(icon: "text.bubble", label: "歌曲评论", selected: panel.wrappedValue == .comments, landscape: true) {
                     panel.wrappedValue = panel.wrappedValue == .comments ? .lyrics : .comments
                 }
-                panelToggleButton(icon: "list.bullet", label: "待播清单", selected: panel.wrappedValue == .queue) {
+                panelToggleButton(icon: "list.bullet", label: "待播清单", selected: panel.wrappedValue == .queue, landscape: true) {
                     panel.wrappedValue = panel.wrappedValue == .queue ? .lyrics : .queue
                 }
-                RoutePickerButton(diameter: 40, glyphSize: 16, tint: .white.opacity(0.82), background: .clear)
+                RoutePickerButton(diameter: 40, glyphSize: 16, tint: backdropInk.opacity(0.82), background: .clear)
                     .frame(width: 44, height: 44)
             }
         } lyrics: { _ in

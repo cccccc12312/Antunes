@@ -3,7 +3,15 @@ import SwiftUI
 
 #if os(iOS)
 public struct IOSMainWindow: View {
-    @ObservedObject private var player = PlayerService.shared
+    @ObservedObject private var decks = DualPlayback.shared
+    public init() {}
+    public var body: some View { IOSPlaybackWindow(player: decks.focused) }
+}
+
+private struct IOSPlaybackWindow: View {
+    @ObservedObject var player: PlayerService
+    init(player: PlayerService) { self.player = player }
+    @AppStorage("dualPlayerBar") private var dualBar = false
     @ObservedObject private var account = AccountStore.shared
     @ObservedObject private var qqAuth = QQMusicAuth.shared
     @ObservedObject private var settings = SettingsManager.shared
@@ -66,10 +74,13 @@ public struct IOSMainWindow: View {
     @State private var libraryPath: [Destination] = []
     @State private var iPadPath: [Destination] = []
 
-    public init() {}
-
-    public var body: some View {
+    var body: some View {
         gatedBody
+            .onChange(of: dualBar) { DualPlayback.shared.configure($0) }
+            .onChange(of: ObjectIdentifier(player)) { _ in
+                artworkStore.follow(player)
+                player.startsWithCurrentOfficial = followsCurrentOfficial
+            }
             .background(TouchFeedbackHost())
             .modifier(FavoriteDestinationPresenter(enabled: !player.showNowPlaying))
             .tint(Theme.accent)
@@ -185,6 +196,7 @@ public struct IOSMainWindow: View {
             .animation(player.activeQishuiScene == nil ? .spring(duration: 0.35) : nil, value: player.miniPlayerTrack != nil)
     }
 
+    @StateObject private var wallpaperPlayer = WallpaperMoviePlayer()
     // 壁纸要铺到各个板块页，所以 @AppStorage 提到这一层（page() 在这里铺底色）
     @AppStorage("libraryGlass") private var libraryGlassOn = false
     @AppStorage("libraryWallpaper") private var libraryWallpaper = Data()
@@ -286,7 +298,7 @@ public struct IOSMainWindow: View {
     }
 
     private var usesIPadSidebar: Bool {
-        UIDevice.current.userInterfaceIdiom == .pad && showsBottomNavigation && !verticalTabBar
+        UIDevice.current.userInterfaceIdiom == .pad && showsBottomNavigation && !verticalTabBar && !dualBar
     }
 
     @ViewBuilder
@@ -348,7 +360,7 @@ public struct IOSMainWindow: View {
         // Kumone 原版的原生底栏 + 底部 accessory 播放控制器；旧的自定义
         // 底栏、头像折叠、歌词胶囊和自绘迷你播放条都不再构建。
         Group {
-            if !verticalTabBar, safariTabBar, #available(iOS 26.0, *) {
+            if !dualBar, !verticalTabBar, safariTabBar, #available(iOS 26.0, *) {
                 if customGlass {
                     customSafariInterface
                 } else {
@@ -563,7 +575,7 @@ public struct IOSMainWindow: View {
                 : barHeight + (!horizontal && hasTrack && showsBottomBar
                     ? Theme.Layout.FloatingChrome.miniPlayerHeight + Theme.Layout.FloatingChrome.barSpacing : 0)
             let clearance = isReadingConversation
-                ? 0
+                ? 0 : dualBar ? CGFloat(isLandscape ? 148 : 132)
                 : (verticalTabBar || hasTrack || showsBottomBar
                     ? chromeHeight + (isLandscape || verticalTabBar ? 0 : bottomOffset) + Theme.Layout.FloatingChrome.extraPadding
                     : Theme.Layout.scrollBreathingMargin)
@@ -595,10 +607,10 @@ public struct IOSMainWindow: View {
             .environment(\.miniPlayerFrame, miniPlayerFrame)
             .overlay(alignment: .bottom) {
                 Group {
-                if !isReadingConversation && verticalTabBar {
+                if !isReadingConversation && (dualBar || verticalTabBar) {
                     VerticalBottomDock(items: visibleTabItems, selection: tabSelection,
                                        onReselect: { popToRoot($0) }, transitionNamespace: nowPlayingTransition,
-                                       bottomPadding: landscapeBottomInset, size: size)
+                                       bottomPadding: landscapeBottomInset, size: size, dual: dualBar)
                         .ignoresSafeArea(.container, edges: .bottom)
                 } else if !isReadingConversation {
                 layout {
@@ -1054,7 +1066,8 @@ public struct IOSMainWindow: View {
                             GeometryReader { geo in
                                 LibraryWallpaperBackground(
                                     portrait: libraryWallpaper, landscape: libraryWallpaperLandscape,
-                                    enabled: true
+                                    enabled: true, engine: wallpaperPlayer, active: activeTab == tab,
+                                    play: !showSettings && !player.showNowPlaying && binding(for: tab).wrappedValue.isEmpty
                                 )
                                 .offset(x: -geo.frame(in: .named("tabViewport")).minX)
                                 .transaction { $0.animation = nil }
@@ -1145,7 +1158,7 @@ enum IOSTab: String, Hashable {
     case home, explore, fm, search, library
 }
 
-extension IOSMainWindow {
+extension IOSPlaybackWindow {
     private var tabItems: [GlassTabBar.Item] {
         let bold = bottomBarIconWeight == "bold"
         return [
@@ -1263,6 +1276,7 @@ private struct VerticalBottomDock: View {
     /// reader makes the system scale the reader's whole-screen host (the home
     /// page) while the player is presented.
     let size: CGSize
+    let dual: Bool
     @EnvironmentObject private var player: PlayerService
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded = false
@@ -1272,7 +1286,9 @@ private struct VerticalBottomDock: View {
     var body: some View {
             let inset: CGFloat = size.width < 360 ? 10 : 18
             let playerWidth = max(0, size.width - inset * 2 - diameter - 8)
-            let railBottom = bottomPadding + diameter + 8
+            // 圆钮与板块、账号菜单共用一个锚点。双排只把锚点移至主播放器行。
+            let triggerBottom = bottomPadding + (dual ? DualPlayerDock.firstRowCenter - diameter / 2 : 0)
+            let railBottom = triggerBottom + diameter + 8
             ZStack(alignment: .bottomTrailing) {
                 if expanded || accounts {
                     Color.clear.contentShape(Rectangle())
@@ -1284,24 +1300,29 @@ private struct VerticalBottomDock: View {
                         .accessibilityHidden(true)
                 }
 
-                HStack(spacing: 8) {
-                    if player.miniPlayerTrack != nil {
-                        IOSMiniPlayerBar(presentation: .legacyOverlay, overlayHeight: diameter,
-                                         verticalWidth: playerWidth)
-                            .nowPlayingTransitionSource(in: transitionNamespace)
-                            .background {
-                                GeometryReader { proxy in
-                                    Color.clear.preference(key: MiniPlayerFramePreference.self,
-                                                           value: proxy.frame(in: .global))
-                                }
+                if dual {
+                    DualPlayerDock()
+                        .nowPlayingTransitionSource(in: transitionNamespace)
+                        .padding(.horizontal, inset)
+                        .padding(.bottom, bottomPadding)
+                } else if player.miniPlayerTrack != nil {
+                    IOSMiniPlayerBar(presentation: .legacyOverlay, overlayHeight: diameter,
+                                     verticalWidth: playerWidth)
+                        .nowPlayingTransitionSource(in: transitionNamespace)
+                        .background {
+                            GeometryReader { proxy in
+                                Color.clear.preference(key: MiniPlayerFramePreference.self,
+                                                       value: proxy.frame(in: .global))
                             }
-                    } else {
-                        Spacer(minLength: 0)
-                    }
-                    trigger
+                        }
+                        .padding(.leading, inset)
+                        .padding(.trailing, inset + diameter + 8)
+                        .padding(.bottom, bottomPadding)
                 }
-                .padding(.horizontal, inset)
-                .padding(.bottom, bottomPadding)
+
+                trigger
+                    .padding(.trailing, inset)
+                    .padding(.bottom, triggerBottom)
 
                 if expanded {
                     VerticalGlassRail(items: items, selection: $selection, onReselect: onReselect,
@@ -2280,6 +2301,7 @@ struct IOSLibraryView: View {
             NavigationLink(value: Destination.localPlaylist(playlist.id)) {
                 libraryCreatedLabel(item)
             }
+            .modifier(LocalPlaylistDeletionMenu(playlist: playlist))
         case .own(let playlist):
             NavigationLink(value: Destination.createdPlaylist(playlist.id)) {
                 libraryCreatedLabel(item)
@@ -3035,25 +3057,38 @@ private struct LibraryRowSpacing: ViewModifier {
     }
 }
 
-/// 一整页的壁纸层：横屏只认横屏那张、竖屏只认竖屏那张（与安卓 var(--lib-wall-p)/var(--lib-wall-l) 一一对应），
+/// 横竖屏分别使用自己的图片或视频。
 /// 上面压一层纱保证卡片上的字在花哨壁纸上也读得清。
 struct LibraryWallpaperBackground: View {
     let portrait: Data
     let landscape: Data
     let enabled: Bool
+    let engine: WallpaperMoviePlayer
+    let active: Bool
+    let play: Bool
+    var landscapeOverride: Bool? = nil
+    @AppStorage("libraryVideoPortrait") private var portraitMovie = ""
+    @AppStorage("libraryVideoLandscape") private var landscapeMovie = ""
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         GeometryReader { geo in
-            let landscapeMode = geo.size.width > geo.size.height
+            let landscapeMode = landscapeOverride ?? (geo.size.width > geo.size.height)
             let data = landscapeMode ? landscape : portrait
-            if enabled, let image = LibraryWallpaperCache.image(data) {
+            let movie = landscapeMode ? landscapeMovie : portraitMovie
+            let shade = colorScheme == .dark ? Color.black.opacity(0.34) : Color.white.opacity(0.26)
+            if enabled, active, let url = WallpaperMovies.url(movie) {
+                WallpaperMovieSurface(engine: engine, url: url, play: play)
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipped()
+                    .overlay(shade)
+            } else if enabled, let image = LibraryWallpaperCache.image(data) {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
                     .frame(width: geo.size.width, height: geo.size.height)
                     .clipped()
-                    .overlay(colorScheme == .dark ? Color.black.opacity(0.34) : Color.white.opacity(0.26))
+                    .overlay(shade)
             }
         }
         .ignoresSafeArea()

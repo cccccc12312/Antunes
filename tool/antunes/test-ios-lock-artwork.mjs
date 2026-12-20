@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const source = path => readFileSync(new URL('../../Sources/Kumone/Core/'+path+'.swift',import.meta.url),'utf8');
+const manager=source('Player/NowPlayingManager'),store=source('MotionCover/LockScreenArtworkStore');
+const service=source('Player/PlayerServiceIOS');
+const change=manager.slice(manager.indexOf('            cancelArtworkRequest()',manager.indexOf('func updateMetadata')),manager.indexOf('    func sampleElapsed'));
+assert.match(change,/cachedPreview\(for: url\)[\s\S]*installCover\(cached\)[\s\S]*refreshAnimatedArtwork\(for: track, publish: false\)[\s\S]*publishInfo\(\)/);
+assert.equal((manager.match(/infoCenter\.nowPlayingInfo = (?:self\.)?info\b/g)||[]).length,1);
+assert.match(manager,/guard firstArtworkWait == nil else \{ return \}\s*infoCenter.nowPlayingInfo = info/);
+assert.match(change,/Task.sleep\(for: \.milliseconds\(180\)\)[\s\S]*self.artworkRevision == revision/);
+assert.match(change,/let apply:[\s\S]*!Task.isCancelled, self.artworkRevision == revision[\s\S]*self.installCover\(image\)/);
+assert.match(change,/movieFallback = Task[\s\S]*self.installedImage == nil/);
+assert.match(manager,/func clear\(\) \{\s*cancelArtworkRequest\(\)/);
+assert.match(store,/if let task = previewTasks\[url\]/);
+assert.match(store,/reader.image\(at: \.zero\)/);
+assert.match(service,/func prepareNextLockScreenCover[\s\S]*systemSession != nil[\s\S]*PlaybackQueuePlan.next[\s\S]*limit: 1/);
+console.log('PASS iOS lock-screen publication order, bounded wait, stale-result guards and next-cover selection (static)');

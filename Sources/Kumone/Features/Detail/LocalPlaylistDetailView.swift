@@ -1,5 +1,25 @@
 import SwiftUI
 
+struct LocalPlaylistDeletionMenu: ViewModifier {
+    let playlist: LocalPlaylist
+    @State private var confirming = false
+
+    func body(content: Content) -> some View {
+        content
+            .appContextMenu(playlist.name) {
+                Button("删除歌单", role: .destructive) { confirming = true }
+            }
+            .confirmationDialog("删除本地聚合歌单「\(playlist.name)」？", isPresented: $confirming, titleVisibility: .visible) {
+                Button("删除歌单", role: .destructive) {
+                    _ = LocalPlaylistStore.shared.deletePlaylist(id: playlist.id)
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("删除后也会通过 iCloud 从其他设备同步移除。")
+            }
+    }
+}
+
 struct LocalPlaylistsListView: View {
     @ObservedObject private var store = LocalPlaylistStore.shared
     @ObservedObject private var allLikedModel = AllPlatformLikedModel.shared
@@ -129,6 +149,7 @@ struct LocalPlaylistsListView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .modifier(LocalPlaylistDeletionMenu(playlist: lp))
                         Button {
                             toggleCreated(lp)
                         } label: {
@@ -209,7 +230,7 @@ struct LocalPlaylistDetailView: View {
     let playlistID: String
 
     @ObservedObject private var store = LocalPlaylistStore.shared
-    @ObservedObject private var player = PlayerService.shared
+    @EnvironmentObject private var player: PlayerService
     @ObservedObject private var settings = SettingsManager.shared
     @Environment(\.dismiss) private var dismiss
     #if os(iOS)
@@ -500,6 +521,10 @@ struct LocalPlaylistDetailView: View {
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
                             .disabled(tracks.isEmpty)
+                            .dualPlaylistMenu {
+                                for e in playlist.entries { e.hydratePlaybackMetadata() }
+                                PlayerService.shared.play(tracks: tracks, source: .playlist(0), context: .playlist(id: 0, name: playlist.name))
+                            }
                             Button {
                                 for e in playlist.entries { e.hydratePlaybackMetadata() }
                                 player.playShuffled(tracks: tracks, source: .playlist(0), context: .playlist(id: 0, name: playlist.name))

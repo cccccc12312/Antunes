@@ -14,7 +14,7 @@ struct ArtistDetailView: View {
     @State private var showSearch = false
     @State private var searchQuery = ""
 
-    private let player = PlayerService.shared
+    private var player: PlayerService { PlayerService.shared }
     @EnvironmentObject private var account: AccountStore
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass

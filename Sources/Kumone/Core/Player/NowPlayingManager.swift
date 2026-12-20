@@ -20,6 +20,40 @@ final class NowPlayingManager {
     private weak var player: PlayerService?
     private var currentTrackID: Int?
     private var artworkTask: Task<Void, Never>?
+    private var artworkURL: URL?
+    private weak var installedImage: PlatformImage?
+    private var artworkRevision = 0
+    private var firstArtworkWait: Task<Void, Never>?
+    #if os(iOS)
+    private var movieFallback: Task<Void, Never>?
+    #endif
+
+    // 切歌时进度、歌词、播放状态也可能抢先发布，统一等首张本地封面。
+    private func publishInfo() {
+        guard firstArtworkWait == nil else { return }
+        infoCenter.nowPlayingInfo = info
+    }
+
+    private func cancelArtworkRequest() {
+        artworkRevision &+= 1
+        installedImage = nil
+        #if os(iOS)
+        movieFallback?.cancel()
+        movieFallback = nil
+        #endif
+        artworkTask?.cancel()
+        artworkTask = nil
+        firstArtworkWait?.cancel()
+        firstArtworkWait = nil
+    }
+
+    private func installCover(_ image: PlatformImage) {
+        firstArtworkWait?.cancel()
+        firstArtworkWait = nil
+        installedImage = image
+        info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+    }
+
     #if os(iOS)
     /// Full-screen artwork shown by the system (iOS 26+). The generated
     /// lock-screen movie takes priority over the Apple Music motion cover.
@@ -39,12 +73,21 @@ final class NowPlayingManager {
     private var infoCenter: MPNowPlayingInfoCenter { .default() }
     private var commandCenter: MPRemoteCommandCenter { .shared() }
 
+    private var receivingCommands = false
     private init() {}
 
+    func controls(_ candidate: PlayerService) -> Bool { player === candidate }
+
     func attach(to player: PlayerService) {
+        if self.player === player { return }
+        if self.player != nil {
+            // 双播放器切到另一首时，接下来会同步调用 updateMetadata，避免先发空卡片。
+            if player.currentTrack == nil { clear() } else { currentTrackID = nil }
+        }
         self.player = player
         #if os(iOS)
-        UIApplication.shared.beginReceivingRemoteControlEvents()
+        player.prepareNextLockScreenCover()
+        if !receivingCommands { UIApplication.shared.beginReceivingRemoteControlEvents(); receivingCommands = true }
         #endif
         registerRemoteCommands(for: player)
 
@@ -66,7 +109,7 @@ final class NowPlayingManager {
                 let elapsed = player.progress
                 self.info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
                 self.info[MPNowPlayingInfoPropertyPlaybackRate] = playing ? 1.0 : 0.0
-                self.infoCenter.nowPlayingInfo = self.info
+                self.publishInfo()
                 self.infoCenter.playbackState = playing ? .playing : .paused
             }
             .store(in: &lyricCancellables)
@@ -140,7 +183,7 @@ final class NowPlayingManager {
                 || info[MPMediaItemPropertyArtist] as? String != artist else { return }
         info[MPMediaItemPropertyTitle] = title
         info[MPMediaItemPropertyArtist] = artist
-        infoCenter.nowPlayingInfo = info
+        publishInfo()
     }
 
     private func registerRemoteCommands(for player: PlayerService) {
@@ -280,7 +323,8 @@ final class NowPlayingManager {
     func updateMetadata(for track: Track, duration: TimeInterval) {
         let playing = player?.isPlaying ?? false
         let elapsed = max(0, player?.progress ?? 0)
-        let sameTrack = (currentTrackID == track.id) && !info.isEmpty
+        let url: URL? = track.album.picUrl.flatMap { $0.isEmpty ? nil : $0.resizedImageURL(1024) }
+        let sameTrack = currentTrackID == track.id && !info.isEmpty && (url == nil || artworkURL == url)
 
         artistLine = track.artistNames
         songTitle = track.name
@@ -303,7 +347,7 @@ final class NowPlayingManager {
             }
             info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
             info[MPNowPlayingInfoPropertyPlaybackRate] = playing ? 1.0 : 0.0
-            infoCenter.nowPlayingInfo = info
+            publishInfo()
             infoCenter.playbackState = playing ? .playing : .paused
             refreshLikeState()
             #if os(iOS)
@@ -311,8 +355,10 @@ final class NowPlayingManager {
                 refreshAnimatedArtwork(for: track)
             }
             #endif
-            if info[MPMediaItemPropertyArtwork] != nil { return }
+            if info[MPMediaItemPropertyArtwork] != nil || artworkTask != nil { return }
         } else {
+            cancelArtworkRequest()
+            artworkURL = url
             #if os(iOS)
             animatedArtworkTask?.cancel()
             animatedArtworkTask = nil
@@ -331,28 +377,61 @@ final class NowPlayingManager {
                 MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
             ]
             #if os(iOS)
+            if let url {
+                if let cached = ImageCache.shared.cachedPreview(for: url) ?? LockScreenArtworkStore.shared.cachedSquare(for: url) {
+                    installCover(cached)
+                } else {
+                    // 不阻塞音频，也不让网络取图拖住锁屏。磁盘命中时提前结束等待。
+                    let revision = artworkRevision
+                    firstArtworkWait = Task { [weak self] in
+                        do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+                        guard let self, self.artworkRevision == revision else { return }
+                        self.firstArtworkWait = nil
+                        self.publishInfo()
+                    }
+                }
+            }
             refreshAnimatedArtwork(for: track, publish: false)
             #endif
-            infoCenter.nowPlayingInfo = info
+            publishInfo()
             infoCenter.playbackState = playing ? .playing : .paused
             refreshLikeState()
         }
 
-        artworkTask?.cancel()
-        let expectedTrackID = track.id
-        // 1024px: the lock screen's tap-to-fullscreen artwork presentation
-        // needs high-resolution art to engage.
-        guard let url = track.album.picUrl?.resizedImageURL(1024) else { return }
+        guard let url = artworkURL else { return }
+        #if os(iOS)
+        if let exact = ImageCache.shared.memoryImage(for: url) {
+            if installedImage !== exact { installCover(exact); publishInfo() }
+            return
+        }
+        #endif
+        let revision = artworkRevision
         artworkTask = Task { [weak self] in
+            guard !Task.isCancelled, self?.artworkRevision == revision else { return }
             let apply: ImageCache.CachedImageHandler = { [weak self] image in
-                guard let self, !Task.isCancelled, self.currentTrackID == expectedTrackID else { return }
-                let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
-                self.info[MPMediaItemPropertyArtwork] = artwork
-                self.infoCenter.nowPlayingInfo = self.info
+                guard let self, !Task.isCancelled, self.artworkRevision == revision else { return }
+                guard self.installedImage !== image else { return }
+                self.installCover(image)
+                self.publishInfo()
             }
-            if let image = await ImageCache.shared.image(for: url, onCachedImage: apply) {
-                apply(image)
+            #if os(iOS)
+            // 与原图磁盘读取并行。首帧晚到时不可替换已经发布的原图。
+            if self?.firstArtworkWait != nil, SettingsManager.shared.lockScreenArtworkEnabled {
+                self?.movieFallback = Task { [weak self] in
+                    guard !Task.isCancelled, LockScreenArtworkStore.shared.cached(for: track) != nil,
+                          let preview = await LockScreenArtworkStore.shared.preview(for: url),
+                          let self, !Task.isCancelled, self.artworkRevision == revision,
+                          self.installedImage == nil,
+                          let square = LockScreenArtworkStore.square(from: preview) else { return }
+                    apply(square)
+                }
             }
+            #endif
+            guard !Task.isCancelled else { return }
+            let image = await ImageCache.shared.image(for: url, onCachedImage: apply)
+            guard let self, !Task.isCancelled, self.artworkRevision == revision else { return }
+            self.artworkTask = nil
+            if let image { apply(image) }
         }
     }
 
@@ -373,14 +452,15 @@ final class NowPlayingManager {
         guard !info.isEmpty else { return }
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = max(0, elapsed)
         info[MPNowPlayingInfoPropertyPlaybackRate] = rate
-        infoCenter.nowPlayingInfo = info
+        publishInfo()
         infoCenter.playbackState = rate > 0 ? .playing : .paused
     }
 
     func clear() {
-        artworkTask?.cancel()
-        artworkTask = nil
+        cancelArtworkRequest()
+        artworkURL = nil
         #if os(iOS)
+        LockScreenArtworkStore.shared.prepareNext(nil)
         animatedArtworkTask?.cancel()
         animatedArtworkTask = nil
         animatedArtworkTrackID = nil
@@ -407,6 +487,7 @@ final class NowPlayingManager {
     }
 
     private func animatedArtworkSettingChanged() {
+        player?.prepareNextLockScreenCover()
         guard let track = player?.currentTrack, !info.isEmpty else {
             clearAnimatedArtwork(updateInfoCenter: true)
             return
@@ -423,7 +504,7 @@ final class NowPlayingManager {
             info.removeValue(forKey: MPNowPlayingInfoProperty3x4AnimatedArtwork)
             info.removeValue(forKey: MPNowPlayingInfoProperty1x1AnimatedArtwork)
             if updateInfoCenter && !info.isEmpty {
-                infoCenter.nowPlayingInfo = info
+                publishInfo()
             }
         }
     }
@@ -444,17 +525,19 @@ final class NowPlayingManager {
         // while the new source is still loading (or if it turns out to fail).
         info.removeValue(forKey: MPNowPlayingInfoProperty3x4AnimatedArtwork)
         info.removeValue(forKey: MPNowPlayingInfoProperty1x1AnimatedArtwork)
-        defer { if publish && !info.isEmpty { infoCenter.nowPlayingInfo = info } }
+        defer { if publish && !info.isEmpty { publishInfo() } }
         guard let source = preferredAnimatedArtworkSource else { return }
         // 首次发布曲目信息时即注册 3:4 封面，系统可在视频编码期间请求竖版预览。
         if source == .lockScreenCover, supportedKeys.contains(MPNowPlayingInfoProperty3x4AnimatedArtwork),
            let url = track.album.picUrl?.resizedImageURL(1024) {
             let key = MPNowPlayingInfoProperty3x4AnimatedArtwork
+            let preview = LockScreenArtworkStore.shared.cachedPreview(for: url)
             info[key] = MPMediaItemAnimatedArtwork(
                 artworkID: "lock-\(track.id)-\(LockScreenArtworkStore.cacheKey(for: url))",
                 previewImageRequestHandler: { _, completion in
+                    if let preview { completion(preview); return }
                     Task { @MainActor in
-                        completion(await LockScreenArtworkStore.preview(for: url))
+                        completion(await LockScreenArtworkStore.shared.preview(for: url))
                     }
                 },
                 videoAssetFileURLRequestHandler: { _, completion in
@@ -525,7 +608,7 @@ final class NowPlayingManager {
             self.info[key] = animatedArtwork
             self.animatedArtworkTrackID = expectedTrackID
             self.animatedArtworkSource = source
-            self.infoCenter.nowPlayingInfo = self.info
+            self.publishInfo()
         }
     }
 

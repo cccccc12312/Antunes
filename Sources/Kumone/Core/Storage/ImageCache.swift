@@ -9,6 +9,12 @@ actor ImageCache {
     typealias CachedImageHandler = @MainActor @Sendable (PlatformImage) -> Void
 
     private nonisolated(unsafe) let memory = NSCache<NSString, PlatformImage>()
+    // Cache only candidate names. Image eviction and priority still follow memory.
+    private final class PreviewKeys {
+        let keys: [NSString]
+        init(_ keys: [NSString]) { self.keys = keys }
+    }
+    private nonisolated(unsafe) let previewKeys = NSCache<NSString, PreviewKeys>()
     nonisolated let directory: URL
     private let session: URLSession
     private let offlineArtwork: @Sendable (URL) async -> Data?
@@ -31,6 +37,7 @@ actor ImageCache {
         #else
         memory.countLimit = 300
         #endif
+        previewKeys.countLimit = 384
         memory.totalCostLimit = 64 * 1024 * 1024
     }
 
@@ -227,6 +234,7 @@ actor ImageCache {
     func clear() throws {
         generation += 1
         memory.removeAllObjects()
+        previewKeys.removeAllObjects()
         if FileManager.default.fileExists(atPath: directory.path) {
             let info = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
             guard info.isDirectory == true, info.isSymbolicLink != true else { throw OfflineAudioError.invalidResource }
@@ -273,21 +281,30 @@ actor ImageCache {
     /// Rendering never reads disk, decodes an image, or writes diagnostics.
     nonisolated func cachedPreview(for url: URL) -> PlatformImage? {
         if let exact = cachedImage(for: url) { return exact }
-        let qq = Self.qqAlbumVariants(for: url)
-        if !qq.isEmpty {
-            for other in qq {
-                if let image = cachedImage(for: other) { return image }
-            }
-            return nil
+        let key = url.absoluteString as NSString
+        let candidates: PreviewKeys
+        if let cached = previewKeys.object(forKey: key) {
+            candidates = cached
+        } else {
+            candidates = PreviewKeys(Self.previewCandidates(for: url))
+            previewKeys.setObject(candidates, forKey: key)
         }
-        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
-        let otherItems = components.queryItems?.filter { $0.name != "param" } ?? []
-        for size in Self.knownSizes {
-            components.queryItems = otherItems + [URLQueryItem(name: "param", value: "\(size)y\(size)")]
-            if let candidate = components.url, candidate != url,
-               let cached = cachedImage(for: candidate) { return cached }
+        for candidate in candidates.keys {
+            if let image = memory.object(forKey: candidate) { return image }
         }
         return nil
+    }
+
+    private nonisolated static func previewCandidates(for url: URL) -> [NSString] {
+        let qq = qqAlbumVariants(for: url)
+        if !qq.isEmpty { return qq.map { $0.absoluteString as NSString } }
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return [] }
+        let otherItems = components.queryItems?.filter { $0.name != "param" } ?? []
+        return knownSizes.compactMap { size in
+            components.queryItems = otherItems + [URLQueryItem(name: "param", value: "\(size)y\(size)")]
+            guard let candidate = components.url, candidate != url else { return nil }
+            return candidate.absoluteString as NSString
+        }
     }
 
     /// Sizes used by app surfaces, including existing on-disk caches from
@@ -413,7 +430,7 @@ struct CachedAsyncImage<Placeholder: View>: View {
                 if imageState.image(for: request) == nil { imageState.finish(preview, for: request) }
             }
             guard !Task.isCancelled, let cached else { return }
-            imageState.finish(cached, for: request)
+            if imageState.image(for: request) !== cached { imageState.finish(cached, for: request) }
         }
     }
 }

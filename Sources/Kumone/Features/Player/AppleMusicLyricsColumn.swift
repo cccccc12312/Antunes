@@ -824,6 +824,8 @@ private struct AppleMusicLyricRow: View, Equatable {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @ObservedObject private var style = AppleLyricStyle.shared
+    @Environment(\.playerLyricsAlignmentOverride) private var alignmentOverride
+    private var rowAlignment: LyricsAlignment { alignmentOverride ?? style.lyricsAlignment }
     @State private var rowPosition = 0.5
     private var rowInk: Color {
         let base = ink ?? .white
@@ -887,13 +889,13 @@ private struct AppleMusicLyricRow: View, Equatable {
     var body: some View {
         let tracksColor = style.playerCustomInk && style.lyricsFlowEnabled
         Button(action: seek) {
-            VStack(alignment: style.lyricsAlignment == .left ? .leading : (style.lyricsAlignment == .right ? .trailing : .center), spacing: 0) {
+            VStack(alignment: rowAlignment.frameAlignment.horizontal, spacing: 0) {
                 romanization
                 // Keep the typesetting constant and animate a transform instead
                 // of changing the font size: wrapping stays stable on line changes.
                 LyricMainText(
                     line: line, isActive: isActive, size: fontSize, weight: .bold,
-                    verbatim: settings.verbatimLyrics, inactiveOpacity: 1, alignment: style.lyricsAlignment.nsTextAlignment, highlightColor: rowInk, followsLyricsScale: false, followsCustomColor: false, isPlayerPage: false
+                    verbatim: settings.verbatimLyrics, inactiveOpacity: 1, alignment: rowAlignment.nsTextAlignment, highlightColor: rowInk, followsLyricsScale: false, followsCustomColor: false, isPlayerPage: false
                 )
                 if settings.showLyricsTranslation, let translation = line.translation {
                     Text(translation)
@@ -904,11 +906,11 @@ private struct AppleMusicLyricRow: View, Equatable {
                 }
             }
             .foregroundStyle(.white)
-            .multilineTextAlignment(style.lyricsAlignment.textAlignment)
+            .multilineTextAlignment(rowAlignment.textAlignment)
             .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: style.lyricsAlignment.frameAlignment)
+            .frame(maxWidth: .infinity, alignment: rowAlignment.frameAlignment)
             .opacity(opacity)
-            .scaleEffect(isActive || isBrowsing || isSeekTarget ? 1 : 0.98, anchor: style.lyricsAlignment.scaleAnchor)
+            .scaleEffect(isActive || isBrowsing || isSeekTarget ? 1 : 0.98, anchor: rowAlignment.scaleAnchor)
             // A transparent shadow still costs an offscreen pass per visible row.
             // Karaoke glyphs carry their own glow; blurring the whole row again
             // on every wipe frame drops frames.

@@ -10,44 +10,279 @@
 
 </div>
 
-## 本分支：4.4
-
-Antunes 4.4 发布分支，也是仓库默认分支。分支里放两样东西：
-
-- **源码**：`Sources/`（iOS 与共享逻辑，Swift）、`android/`（Android 壳与同一份 `app.js` / `app.css` 界面）、`ios/`（Xcode 工程与配置）、`Scripts/package.sh`（一条命令出双端安装包）。按本文件「构建」一节即可重新出包。
-- **安装包**：`dist/Antunes-4.4.ipa`（iOS，构建号 61）、`dist/Antunes-4.4.apk`（Android，versionCode 44），与 Release 附件一致。
-
-4.4 更新内容：
-
-### 一、新增功能
-
-1. **自建玻璃外观（iOS）**：支持全局启用 Anyu 风格磨砂玻璃并调节磨砂强度；搜索栏、长按操作菜单、弹层和关闭按钮统一适配自建玻璃。
-2. **横屏播放页焕新（iOS / Android）**：采用全新双栏布局，封面边框进度条可直接拖动或点按跳转；支持歌词、评论、待播清单切换、星标收藏及自定义底部按钮，旋转屏幕时保持竖屏面板状态，并支持横屏下滑关闭。
-3. **多账号歌单管理（iOS）**：可直接打开并管理其他已保存账号创建的歌单，支持移除歌单及「我喜欢的音乐」中的歌曲。
-4. **搜索历史（iOS）**：按账号独立保存最近搜索，自动记录并支持单条删除、清空。
-5. **系统播放器歌词开关（iOS）**：可在「设置 → 播放器」关闭锁屏和控制中心歌词，改为显示歌名与歌手。
-6. **自定义音源收纳**：导入 3 个及以上音源时默认折叠，按需展开列表。
-
-### 二、优化与修复
-
-7. **搜索与封面更准确**：优化热搜、歌手、专辑封面的匹配；热搜中的歌手条目改为头像展示且不会误触发播放；QQ 音乐封面缺失时自动补全。
-8. **锁屏动态封面（iOS）**：提前准备 iOS 26 锁屏动态封面预览，减少切歌时封面闪烁。
-9. **竖式底栏（iOS）**：触发按钮显示当前板块图标，支持点按展开、长按切换账号，并修复部分机型横屏误判。
-10. **触控反馈（iOS）**：扩大反馈覆盖范围，横屏控制、歌词点按、封面流、迷你播放条及下载/歌单操作均有触感反馈。
-11. **设置体验（iOS）**：记住设置分组的展开状态与浏览位置。
-12. **多账号歌单稳定性**：修复其他账号歌单缓存、喜欢状态及移除歌曲异常，移除前校验来源与曲目，避免误删或删错。
-
-完整更新内容见 [Release 4.4](https://github.com/Anyu1014/Antunes/releases/tag/4.4)；上一个发布分支是 `4.3`。
+<p align="center">
+  <a href="#界面预览">界面预览</a> ·
+  <a href="#亮点">亮点</a> ·
+  <a href="#功能">功能</a> ·
+  <a href="#下载">下载</a> ·
+  <a href="#构建">构建</a> ·
+  <a href="#支持-antunes">支持 Antunes</a>
+</p>
 
 ## 简介
 
-Antunes 是一个**聚合音乐客户端**：五个平台的曲库收进同一个界面，一套界面同时产出 Android 与 iOS 两端。4.4 把外观、横屏播放与系统集成再往前推了一步：iOS 新增可全局启用的 Anyu 自建玻璃与磨砂强度调节，搜索栏、长按菜单、弹层和关闭按钮都统一成同一套玻璃质感；双端横屏播放页改为双栏布局，封面边框直接显示并控制播放进度。iOS 还能管理其他已保存账号的歌单、按账号保存搜索历史、切换系统播放器歌词显示，自定义音源较多时可折叠收纳。同时优化了搜索封面匹配、QQ 音乐封面补全、锁屏动态封面准备、竖式底栏识别、触控反馈覆盖、设置记忆与多账号歌单稳定性。默认样子依然很轻——搜索、推荐、播放，三样就够听歌；也可以很重，重到什么程度由你在设置里一层一层决定。
+Antunes 是一个**聚合音乐客户端**：五个平台的曲库收进同一个界面，一套界面同时产出 Android 与 iOS 两端。4.5 带来双播放器底栏：两套播放器各有独立歌单，可同时播放、统一播放或暂停，还能分别调节音量、平衡音量并互换主副。新增支持原画质导入、静音循环播放和横竖屏分别设置的视频壁纸；Android Auto 与 iOS CarPlay 车载体验同步上线，Android 端再加入 Safari 底栏和竖式底栏，五种底栏风格自由切换。本次还优化了全局滚动、设置页与长歌单的加载性能，完善横屏播放器的歌词布局、下拉退出与控件配色，并修复 iOS 自建玻璃和 Android 锁屏播放器的多项细节。默认样子依然很轻——搜索、推荐、播放，三样就够听歌；也可以很重，重到什么程度由你在设置里一层一层决定。
 
 一句话版本：**开箱是一只干净可靠的播放器，往里加什么、加到多深，全凭你。**
+
+## 界面预览
+
+整套界面围绕「轻量但不将就」来设计：底栏、迷你播放器与底栏歌词都能自由搭配，点击任意图片可查看原图。
+
+### 多样底栏
+
+<table>
+  <tr>
+    <td align="center" valign="top" width="33%">
+      <a href="docs/screenshots/01-bottom-pill-with-labels.jpg"><img src="docs/screenshots/01-bottom-pill-with-labels.jpg" width="240" alt="仅板块底栏"></a><br>
+      <sub>仅板块底栏</sub>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <a href="docs/screenshots/02-bottom-miniplayer-lyrics.jpg"><img src="docs/screenshots/02-bottom-miniplayer-lyrics.jpg" width="240" alt="歌词底栏"></a><br>
+      <sub>歌词底栏</sub>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <a href="docs/screenshots/03-bottom-minimal-three.jpg"><img src="docs/screenshots/03-bottom-minimal-three.jpg" width="240" alt="Safari 底栏 · 极简"></a><br>
+      <sub>Safari 底栏 · 极简</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top" width="33%">
+      <a href="docs/screenshots/04-bottom-labeled-tabs.jpg"><img src="docs/screenshots/04-bottom-labeled-tabs.jpg" width="240" alt="Safari 底栏 · 图标文字"></a><br>
+      <sub>Safari 底栏 · 图标文字</sub>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <a href="docs/screenshots/05-account-switcher.jpg"><img src="docs/screenshots/05-account-switcher.jpg" width="240" alt="竖式底栏 · 长按切账号"></a><br>
+      <sub>竖式底栏 · 长按切账号</sub>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <a href="docs/screenshots/06-bottom-vertical-dock.jpg"><img src="docs/screenshots/06-bottom-vertical-dock.jpg" width="240" alt="竖式底栏 · 单点切板块"></a><br>
+      <sub>竖式底栏 · 单点切板块</sub>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="3" align="center" valign="top">
+      <a href="docs/screenshots/35-dual-player-dock.jpg"><img src="docs/screenshots/35-dual-player-dock.jpg" width="620" alt="双播放器底栏 · 主副播放器独立控制"></a><br>
+      <sub>双播放器底栏 · 主副播放器独立控制</sub>
+    </td>
+  </tr>
+</table>
+
+### 全平台收藏歌单
+
+<p>把所有已登录账号的收藏汇进一个歌单，按账号筛选，也能移进自己的歌单继续整理。</p>
+
+<table>
+  <tr>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screenshots/07-favorites-account-picker.jpg"><img src="docs/screenshots/07-favorites-account-picker.jpg" width="250" alt="全平台收藏歌单的账号筛选面板"></a><br>
+      <sub>按账号查看收藏</sub>
+    </td>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screenshots/08-favorites-all-accounts.jpg"><img src="docs/screenshots/08-favorites-all-accounts.jpg" width="250" alt="全平台收藏歌单列表页"></a><br>
+      <sub>全部账号 · 统一管理</sub>
+    </td>
+  </tr>
+</table>
+
+### 两种播放器风格
+
+<p>常规播放器与 Apple Music 风格播放器，封面、歌词、进度与底部功能按钮各有性格。</p>
+
+<table>
+  <tr>
+    <td align="center" valign="top" width="25%">
+      <a href="docs/screenshots/09-player-classic-cover.jpg"><img src="docs/screenshots/09-player-classic-cover.jpg" width="180" alt="Apple Music 风格播放器封面页"></a><br>
+      <sub>Apple Music 风格 · 封面</sub>
+    </td>
+    <td align="center" valign="top" width="25%">
+      <a href="docs/screenshots/10-player-apple-music-lyrics.jpg"><img src="docs/screenshots/10-player-apple-music-lyrics.jpg" width="180" alt="Apple Music 风格播放器歌词页"></a><br>
+      <sub>Apple Music 风格 · 歌词</sub>
+    </td>
+    <td align="center" valign="top" width="25%">
+      <a href="docs/screenshots/11-player-lyrics-font.jpg"><img src="docs/screenshots/11-player-lyrics-font.jpg" width="180" alt="常规播放器歌词页与自定义字体"></a><br>
+      <sub>歌词页 · 自定义字体</sub>
+    </td>
+    <td align="center" valign="top" width="25%">
+      <a href="docs/screenshots/12-player-cover-lyrics.jpg"><img src="docs/screenshots/12-player-cover-lyrics.jpg" width="180" alt="默认播放器封面与歌词同屏"></a><br>
+      <sub>默认播放器 · 封面与歌词同屏</sub>
+    </td>
+  </tr>
+</table>
+
+### 播放器功能与横屏布局
+
+<p align="center">
+  <a href="docs/screenshots/14-player-landscape-controls.jpg"><img src="docs/screenshots/14-player-landscape-controls.jpg" width="660" alt="横屏双栏播放器，封面进度条和胶囊玻璃控制"></a><br>
+  <sub>横屏双栏布局 · 封面进度条与胶囊玻璃控制</sub>
+</p>
+
+<table>
+  <tr>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screenshots/13-lyrics-display-settings.jpg"><img src="docs/screenshots/13-lyrics-display-settings.jpg" width="230" alt="歌词显示设置面板"></a><br>
+      <sub>歌词样式 · 随手可调</sub>
+    </td>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screenshots/15-lyrics-source-menu.jpg"><img src="docs/screenshots/15-lyrics-source-menu.jpg" width="230" alt="更多菜单与歌词来源切换"></a><br>
+      <sub>歌词来源 · 单曲指定</sub>
+    </td>
+  </tr>
+</table>
+
+### 推荐、精选与评论区
+
+<table>
+  <tr>
+    <td align="center" valign="top" width="33%">
+      <a href="docs/screenshots/18-recommend.jpg"><img src="docs/screenshots/18-recommend.jpg" width="210" alt="推荐页"></a><br>
+      <sub>推荐</sub>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <a href="docs/screenshots/17-featured.jpg"><img src="docs/screenshots/17-featured.jpg" width="210" alt="精选页"></a><br>
+      <sub>精选</sub>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <a href="docs/screenshots/16-comments-panel.jpg"><img src="docs/screenshots/16-comments-panel.jpg" width="210" alt="跨平台评论区"></a><br>
+      <sub>评论区 · 跨平台串门</sub>
+    </td>
+  </tr>
+</table>
+
+### 高度自由化：界面自定义
+
+<p>主页、推荐页、底栏和「我的」音乐板块都能按自己的习惯开关与排序。</p>
+
+<table>
+  <tr>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screenshots/19-home-playlist-display-settings.jpg"><img src="docs/screenshots/19-home-playlist-display-settings.jpg" width="300" alt="主页歌单展示设置"></a><br>
+      <sub>主页歌单展示</sub>
+    </td>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screenshots/20-my-music-sections-settings.jpg"><img src="docs/screenshots/20-my-music-sections-settings.jpg" width="300" alt="我的音乐板块自定义"></a><br>
+      <sub>我的音乐板块</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screenshots/21-recommend-page-sections-settings.jpg"><img src="docs/screenshots/21-recommend-page-sections-settings.jpg" width="300" alt="推荐页板块设置"></a><br>
+      <sub>推荐页板块与分组方式</sub>
+    </td>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screenshots/22-bottom-bar-management-settings.jpg"><img src="docs/screenshots/22-bottom-bar-management-settings.jpg" width="300" alt="底栏管理与图标粗细设置"></a><br>
+      <sub>底栏管理与图标粗细</sub>
+    </td>
+  </tr>
+</table>
+
+### 播放器字体、动态封面与锁屏封面
+
+<p>歌词字体和字号随手可调；动态封面与锁屏全屏封面让播放器从点亮屏幕起就进入状态。</p>
+
+<table>
+  <tr>
+    <td align="center" valign="top" width="25%">
+      <a href="docs/screenshots/23-lyrics-style-customization.jpg"><img src="docs/screenshots/23-lyrics-style-customization.jpg" width="185" alt="歌词字体与字号自定义"></a><br>
+      <sub>歌词字体 · 字号自定义</sub>
+    </td>
+    <td align="center" valign="top" width="25%">
+      <a href="docs/screenshots/24-lock-screen-lyrics-cover.jpg"><img src="docs/screenshots/24-lock-screen-lyrics-cover.jpg" width="185" alt="锁屏动态歌词与迷你控制栏"></a><br>
+      <sub>锁屏 · 动态歌词与控制</sub>
+    </td>
+    <td align="center" valign="top" width="25%">
+      <a href="docs/screenshots/25-lock-screen-full-cover.jpg"><img src="docs/screenshots/25-lock-screen-full-cover.jpg" width="185" alt="锁屏全屏封面"></a><br>
+      <sub>锁屏 · 全屏封面</sub>
+    </td>
+    <td align="center" valign="top" width="25%">
+      <a href="docs/screenshots/26-player-dynamic-cover.jpg"><img src="docs/screenshots/26-player-dynamic-cover.jpg" width="185" alt="播放器动态封面"></a><br>
+      <sub>播放器 · 动态封面</sub>
+    </td>
+  </tr>
+</table>
+
+### 歌单界面：竖屏与横屏多风格
+
+<p>竖屏支持经典与渐变风格，横屏支持经典、流光与 Cover Flow 三种展示。</p>
+
+<table>
+  <tr>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screenshots/30-playlist-portrait-classic.jpg"><img src="docs/screenshots/30-playlist-portrait-classic.jpg" width="230" alt="竖屏歌单经典风格"></a><br>
+      <sub>竖屏 · 经典</sub>
+    </td>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screenshots/31-playlist-portrait-gradient.jpg"><img src="docs/screenshots/31-playlist-portrait-gradient.jpg" width="230" alt="竖屏歌单渐变风格"></a><br>
+      <sub>竖屏 · 渐变</sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <a href="docs/screenshots/28-playlist-landscape-classic.jpg"><img src="docs/screenshots/28-playlist-landscape-classic.jpg" width="660" alt="横屏歌单经典风格"></a><br>
+  <sub>横屏 · 经典</sub>
+</p>
+
+<p align="center">
+  <a href="docs/screenshots/27-playlist-landscape-flow.jpg"><img src="docs/screenshots/27-playlist-landscape-flow.jpg" width="660" alt="横屏歌单流光风格"></a><br>
+  <sub>横屏 · 流光</sub>
+</p>
+
+<p align="center">
+  <a href="docs/screenshots/29-playlist-landscape-cover-flow.jpg"><img src="docs/screenshots/29-playlist-landscape-cover-flow.jpg" width="660" alt="横屏歌单 Cover Flow 风格"></a><br>
+  <sub>横屏 · Cover Flow</sub>
+</p>
+
+### 跨平台管理歌单
+
+<p>歌单跨平台统一管理：任意平台的歌曲都能添加到其他平台的歌单，也能跨平台删除。</p>
+
+<table>
+  <tr>
+    <td align="center" valign="top" width="33%">
+      <a href="docs/screenshots/32-playlist-multi-select-collection.jpg"><img src="docs/screenshots/32-playlist-multi-select-collection.jpg" width="240" alt="批量选择歌曲收藏到歌单"></a><br>
+      <sub>跨平台添加 · 批量收藏</sub>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <a href="docs/screenshots/33-playlist-cross-platform-collection.jpg"><img src="docs/screenshots/33-playlist-cross-platform-collection.jpg" width="240" alt="收藏到其他平台创建的歌单"></a><br>
+      <sub>跨平台添加 · 其他平台歌单</sub>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <a href="docs/screenshots/34-playlist-cross-platform-management.jpg"><img src="docs/screenshots/34-playlist-cross-platform-management.jpg" width="240" alt="从其他平台歌单中移除歌曲"></a><br>
+      <sub>跨平台删除</sub>
+    </td>
+  </tr>
+</table>
+
+### 界面风格自定义
+
+<p>三种界面风格自由切换：自建磨砂玻璃可调透明度与背景；全界面原生满血液态玻璃可改背景，横竖屏分别设置；也可以用默认纯色。</p>
+
+<table>
+  <tr>
+    <td align="center" valign="top" width="33%">
+      <a href="docs/screenshots/35-style-custom-frosted-glass.jpg"><img src="docs/screenshots/35-style-custom-frosted-glass.jpg" width="240" alt="自建磨砂玻璃界面风格"></a><br>
+      <sub>自建磨砂玻璃 · 可调透明度与背景</sub>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <a href="docs/screenshots/36-style-native-liquid-glass.jpg"><img src="docs/screenshots/36-style-native-liquid-glass.jpg" width="240" alt="全界面原生满血液态玻璃界面风格"></a><br>
+      <sub>原生满血液态玻璃 · 背景可改，横竖屏分别设置</sub>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <a href="docs/screenshots/37-style-default-solid-color.jpg"><img src="docs/screenshots/37-style-default-solid-color.jpg" width="240" alt="默认纯色界面风格"></a><br>
+      <sub>默认纯色</sub>
+    </td>
+  </tr>
+</table>
+
+
+## 亮点
 
 - **隐患先修干净**：跨平台收藏不再误配歌曲，多个候选手动选，红心状态跨平台同步；付费、无版权与搜索失败分开提示；本地聚合歌单如实反馈保存结果，iCloud 歌单合并保留多设备独立增删记录；Android 补齐汽水音乐安全验证解析，iOS 聚合搜索按时超时；双端更新安装包强制执行 SHA-256 校验。
 - **代码更轻，回退仍在**：清理 6 个无效函数及相关代码，合并重复的歌单操作；拆分 Android 图标、环境色、歌曲匹配、播放器样式模块，拆分 QQ 音乐数据处理、酷狗数据解析及平台音质映射，拆分播放器模型、播放引擎事件与进度条组件；保留历史播放器回退实现。
 - **默认极简，需要什么开什么**：首页板块、底栏标签与它们的文字和顺序、我的页入口、底栏歌词、首页分组方式，都能打开、关掉、排序。关到底只剩搜索和播放，开到满是一整套音乐工作台。
+- **双播放器底栏**：主副播放器各自加载独立歌单，可同时播放、统一播放或暂停，支持分别调节音量、平衡音量比例及一键互换主副播放器。
+- **视频壁纸与车载**：视频壁纸支持原画质导入、静音循环播放，横竖屏可分别设置；Android Auto 支持车载浏览歌单及播放控制，iOS 新增 CarPlay 独立开关，授权版本可开启车载功能。
 - **五家一起搜，也能一起收**：搜索默认走五平台聚合，结果合并去重，也可随时切回单个平台；跨平台收藏与加入歌单时遇到多个匹配项由你手动选；本地聚合歌单能把五家歌曲混在一起排，支持自定义封面、简介与排序，iOS 通过 iCloud 同步；所有已登录账号的收藏歌曲可汇总到「全平台收藏」，分账号查看、搜索播放，也能移进创建的歌单排序。
 - **播放链路自己拼**：官方 → 其他已登录平台 → 自定义音源 → 其他，四种来源可全局设定，也能在播放页对单曲临时切；设置里的「播放来源说明」会写清每种来源的路径与适合谁；自定义音源走 LX Music 2.0 脚本，可从文件或链接导入、自己写、排序启停，音质档位以脚本声明为准。
 - **一首接一首，中间不留白**：自动混音把相邻两首的首尾接上，淡化时长、曲线、是否按节拍对齐都能调；不想让某首歌被打断时，单曲循环与定时结束会自动让路。
@@ -71,7 +306,11 @@ Antunes 是一个**聚合音乐客户端**：五个平台的曲库收进同一�
 - **播放来源说明**：设置里查看各来源的播放路径与适用说明，当前来源单独标注。
 - **全平台收藏**：汇总所有已登录账号的「我喜欢的音乐」，按全部账号或单独账号查看，支持搜索、播放全部、随机播放与刷新；可移入创建的歌单排序，或移回本地聚合。
 - **聚合搜索**：搜索默认跨五平台并发查询，合并并去重歌曲、歌手、专辑与歌单结果，可按平台切换。
-- **本地聚合歌单**：把任何平台的歌曲收进同一个本地歌单，支持跨平台混合、自定义封面与简介、移入已创建歌单并排序；iOS 通过 iCloud 同步。
+- **本地聚合歌单**：把任何平台的歌曲收进同一个本地歌单，支持跨平台混合、自定义封面与简介、移入已创建歌单并排序及长按删除自建歌单；iOS 通过 iCloud 同步。
+- **双播放器底栏**：支持主副播放器独立歌单、同时播放、统一播放与暂停、独立音量调节、音量平衡及主副播放器互换。
+- **视频壁纸**：支持原画质导入与静音循环播放，横屏和竖屏可分别设置。
+- **车载体验**：Android Auto 支持车载浏览歌单及播放控制；iOS 提供 CarPlay 独立开关，授权版本可开启车载功能。
+- **五种底栏风格（Android）**：新增 Safari 底栏与竖式底栏，支持五种底栏风格自由切换；竖式底栏切换板块后保持展开。
 - **跨平台收藏与加歌单**：对任意来源的歌曲可收藏到其他平台或加入其他平台的歌单，匹配到多首候选时手动选择。
 - **设置搜索**：设置页顶部直接搜索选项，输入即筛选并直达对应分组。
 - **Apple Music 风格播放器**：设置中开启（默认关闭），歌词页控制区自动收起、顶部按钮与 Coda 对齐；iOS 底部按钮采用原生液态玻璃并适配背景明暗；底部可切换随机 / 列表循环 / 单曲循环，点击封面切到歌词；iOS 歌词使用系统字体，支持逐行跟随、滑动浏览和拖动定位。另提供「允许与其他应用同时播放」开关。
@@ -108,10 +347,43 @@ Antunes 是一个**聚合音乐客户端**：五个平台的曲库收进同一�
 
 Android 和 iOS 启动时查询本仓库最新正式 Release。仅发现更高版本且有对应安装包时弹窗。选择「忽略此版本」只影响自动提醒，仍可从「关于 → 检查更新」手动查看。自动检查失败时不弹窗。
 
-- 发布标签使用数字版本（如 `4.4` 或 `v4.4`），与两端显示版本保持一致。Android 同时递增 versionCode 并复用原签名。只提高构建号不会触发提醒。
-- 将 `Antunes-4.4.apk` 和 `Antunes-4.4.ipa` 作为 Release 附件上传，在正文填写更新说明。仅提交分支、标签或 dist 文件不会触发客户端提示。
+- 发布标签使用数字版本（如 `4.5` 或 `v4.5`），与两端显示版本保持一致。Android 同时递增 versionCode 并复用原签名。只提高构建号不会触发提醒。
+- 将 `Antunes-4.5.apk` 和 `Antunes-4.5.ipa` 作为 Release 附件上传，在正文填写更新说明。仅提交分支、标签或 dist 文件不会触发客户端提示。
 - 将 `.github/workflows/mobile-update.yml` 放到默认分支并启用 Actions。正式发布或编辑 Release 时，工作流读取最新正式版并附加 `update.json`，供 API 不可用时读取。若附件在发布后补传，或用其他工作流的 GITHUB_TOKEN 发布，请手动运行 Mobile update manifest 刷新清单。清单未生成时仍可通过 GitHub API 检查。
 - Android 由系统安装器确认覆盖安装。iOS 可下载 IPA 后分享给签名工具，也可直接将远程链接交给 TrollStore。应用内下载会核对文件长度及可用的 SHA-256 摘要，交给 TrollStore 的链接由它自行下载。
+
+## 本分支：4.5
+
+Antunes 4.5 发布分支，也是仓库默认分支。分支里放两样东西：
+
+- **源码**：`Sources/`（iOS 与共享逻辑，Swift）、`android/`（Android 壳与同一份 `app.js` / `app.css` 界面）、`ios/`（Xcode 工程与配置）、`Scripts/package.sh`（一条命令出双端安装包）。按本文件「构建」一节即可重新出包。
+- **安装包**：`dist/Antunes-4.5.ipa`（iOS，构建号 62）、`dist/Antunes-4.5.apk`（Android，versionCode 45），与 Release 附件一致。
+
+4.5 更新内容：
+
+### 一、新增功能
+
+1. **双播放器底栏**：支持独立歌单与同时播放，可统一播放或暂停，并支持独立音量调节、音量平衡及主副播放器互换。
+2. **视频壁纸**：支持原画质导入、静音循环播放，横屏与竖屏可分别设置。
+3. **Android Auto**：支持在车载端浏览歌单及播放控制。
+4. **五种底栏风格（Android）**：新增 Safari 底栏与竖式底栏，支持五种底栏风格自由切换。
+5. **本地聚合长按删除**：支持长按删除自建歌单。
+6. **CarPlay 独立开关（iOS）**：新增 CarPlay 独立开关，授权版本可开启车载功能。
+
+### 二、优化与修复
+
+7. **滚动流畅度**：优化全局滚动体验，减少页面切换卡顿、掉帧及动画丢失。
+8. **页面加载与滚动性能**：优化设置页、搜索页及长歌单的加载与滚动性能。
+9. **横屏歌词布局**：横屏播放器歌词固定居左并上下铺满，竖屏歌词设置保持独立、不受影响。
+10. **横屏下拉退出**：恢复横屏播放器顶部下拉退出功能。
+11. **横屏按钮配色**：横屏播放器右上角按钮的选中背景及图标颜色随封面自适应。
+12. **竖式底栏交互**：切换板块后保持展开状态。
+13. **锁屏全屏封面（iOS）**：优化缓存与切歌过渡，减少空白占位。
+14. **锁屏播放器兼容性（Android）**：改善部分设备进度条及播放控制按钮缺失的问题。
+15. **自建玻璃播放器配色（iOS）**：修正播放器底部控件的深浅配色。
+16. **评论区闪烁修复（iOS）**：修复自建玻璃模式下长按评论出现闪烁的问题。
+
+完整更新内容见 [Release 4.5](https://github.com/Anyu1014/Antunes/releases/tag/4.5)；上一个发布分支是 `4.4`。
 
 ## 构建
 
@@ -169,8 +441,8 @@ Antunes 开源免费。如果它对你有帮助，欢迎自愿捐赠，支持后
 
 <table>
 <tr>
-<td align="center"><img src="docs/wechat-pay.svg" width="220" alt="微信收款码" /><br /><b>微信</b></td>
-<td align="center"><img src="docs/alipay.svg" width="220" alt="支付宝收款码" /><br /><b>支付宝</b></td>
+<td align="center" valign="top"><img src="docs/wechat-pay.svg" width="220" alt="微信收款码" /><br /><b>微信</b></td>
+<td align="center" valign="top"><img src="docs/alipay.svg" width="220" alt="支付宝收款码" /><br /><b>支付宝</b></td>
 </tr>
 </table>
 

@@ -40,16 +40,13 @@ extension CarPlaySceneDelegate {
         _ scene: CPTemplateApplicationScene,
         didConnect interfaceController: CPInterfaceController
     ) {
-        CarPlayConnector.shared.didConnect(
-            interfaceController: interfaceController,
-            window: scene.carWindow
-        )
+        CarPlayConnector.shared.didConnect(interfaceController: interfaceController)
     }
 
     func templateApplicationScene(
         _ scene: CPTemplateApplicationScene,
         didDisconnect interfaceController: CPInterfaceController
     ) {
-        CarPlayConnector.shared.didDisconnect()
+        CarPlayConnector.shared.didDisconnect(interfaceController: interfaceController)
     }
 }

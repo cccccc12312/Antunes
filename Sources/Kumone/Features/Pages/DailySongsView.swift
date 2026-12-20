@@ -5,7 +5,7 @@ struct DailySongsView: View {
     @State private var isLoading: Bool
     @State private var errorMessage: String?
 
-    private let player = PlayerService.shared
+    private var player: PlayerService { PlayerService.shared }
     private let requestedPlatform: MusicPlatform?
     private let roaming: Bool
     @EnvironmentObject private var account: AccountStore

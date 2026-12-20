@@ -15,6 +15,7 @@ enum NowPlayingPresentationMetrics {
     static let indicatorHeight: CGFloat = 5
     static let indicatorHitWidth: CGFloat = 180
     static let indicatorHitHeight: CGFloat = 82
+    static let landscapeIndicatorHitHeight: CGFloat = 44
     static let controlsRevealHitHeight: CGFloat = 132
     static let controlsTransitionOffset: CGFloat = 30
     static let controlsTransitionScale: CGFloat = 0.97
@@ -154,7 +155,7 @@ struct IOSNowPlayingPresentation<Content: View>: View {
     var body: some View {
         GeometryReader { proxy in
             let landscape = proxy.size.width > proxy.size.height
-            let isInteractive = (landscape || proxy.size.width < 720) && mode != .classic
+            let isInteractive = landscape || (proxy.size.width < 720 && mode != .classic)
             let usesCustomDrag = isInteractive && !usesSystemInteractiveDismissal
 
             ZStack(alignment: .top) {
@@ -168,17 +169,33 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                 if isInteractive {
                     // 压在内容之上：歌词页的横向分页手势在下面，右滑才能稳定退出。
                     edgeSwipeBack.allowsHitTesting(true)
-                    dragIndicator(landscape: landscape)
+                    if !landscape { dragIndicator(landscape: false) }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // 横屏歌词保持整屏高度。把手单独覆盖在最上层，不参与双栏布局。
+            .overlay(alignment: .top) {
+                if landscape { dragIndicator(landscape: true) }
+            }
             .offset(y: usesCustomDrag ? dragOffset : 0)
         }
     }
 
     @ViewBuilder
     private func dragIndicator(landscape: Bool) -> some View {
-        if usesSystemInteractiveDismissal {
+        if landscape && usesSystemInteractiveDismissal {
+            // 保留系统缩放过渡。系统没有接管这次下拉时，松手后也能退出。
+            dragIndicatorSurface(landscape: true)
+                .contentShape(Rectangle())
+                .simultaneousGesture(DragGesture(minimumDistance: 3, coordinateSpace: .global)
+                    .onEnded { value in
+                        let dy = value.translation.height
+                        guard isPresented, dy > max(8, abs(value.translation.width)) else { return }
+                        finishDismissDrag(dy, value.predictedEndTranslation.height)
+                    })
+                .accessibilityLabel("下拉关闭播放页")
+                .accessibilityAction(named: Text("关闭播放页"), dismiss)
+        } else if usesSystemInteractiveDismissal {
             dragIndicatorSurface(landscape: landscape)
                 .accessibilityLabel("下拉关闭播放页")
                 .accessibilityAction(named: Text("关闭播放页"), dismiss)
@@ -205,7 +222,7 @@ struct IOSNowPlayingPresentation<Content: View>: View {
         }
         .frame(
             width: NowPlayingPresentationMetrics.indicatorHitWidth,
-            height: landscape ? 18 : NowPlayingPresentationMetrics.indicatorHitHeight
+            height: landscape ? NowPlayingPresentationMetrics.landscapeIndicatorHitHeight : NowPlayingPresentationMetrics.indicatorHitHeight
         )
         .accessibilityIdentifier("nowPlayingDismissIndicator")
     }

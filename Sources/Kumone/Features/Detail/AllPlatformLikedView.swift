@@ -88,6 +88,12 @@ final class AllPlatformLikedModel: ObservableObject {
         return accounts.first(where: { $0.id == key })
     }
 
+    func tracksForCarPlay() async -> [Track] {
+        if !isLoading { load(force: true) }
+        await loadTask?.value
+        return allTracks
+    }
+
     func load(force: Bool = false) {
         guard force || (!isLoading && !hasLoaded) else { return }
         let saved = PlaybackSources.shared.savedAccounts()
@@ -298,7 +304,7 @@ final class AllPlatformLikedModel: ObservableObject {
 
 struct AllPlatformLikedView: View {
     @ObservedObject private var model = AllPlatformLikedModel.shared
-    @ObservedObject private var player = PlayerService.shared
+    @EnvironmentObject private var player: PlayerService
     @Environment(\.dismiss) private var dismiss
     @State private var showAccountPicker = false
     @State private var showSearch = false

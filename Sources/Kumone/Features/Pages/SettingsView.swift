@@ -1,7 +1,5 @@
 import SwiftUI
-#if os(macOS)
 import Combine
-#endif
 
 #if os(iOS)
     @MainActor
@@ -60,17 +58,32 @@ struct SettingsView: View {
         nonmutating set { savedGroups = newValue.sorted().joined(separator: ",") }
     }
     #if os(iOS)
+    @AppStorage("carPlayEnabled") private var carPlayEnabled = false
     @StateObject private var scrollMemory = SettingsScrollMemory()
-    @SceneStorage("settings.scrollY") private var scrollY = 0.0
     #endif
     @State private var playbackSourcesInfoPresented = false
     #if os(iOS)
     @State private var wallpaperMenu = false
     @State private var wallpaperTarget: WallpaperTarget?
+    @State private var movieTarget: WallpaperTarget?
+    @AppStorage("libraryVideoPortrait") private var portraitMovie = ""
+    @AppStorage("libraryVideoLandscape") private var landscapeMovie = ""
+
+    private func setWallpaper(_ target: WallpaperTarget, image: Data = Data(), movie: String = "") {
+        let previous = target == .portrait ? portraitMovie : landscapeMovie
+        if target == .portrait {
+            portraitMovie = movie
+            libraryWallpaper = image
+        } else {
+            landscapeMovie = movie
+            libraryWallpaperLandscape = image
+        }
+        if previous != portraitMovie && previous != landscapeMovie { WallpaperMovies.discard(previous) }
+    }
 
     private var wallpaperSummary: String {
-        let v = libraryWallpaper.isEmpty ? "竖屏未设置" : "竖屏已设置"
-        let h = libraryWallpaperLandscape.isEmpty ? "横屏未设置" : "横屏已设置"
+        let v = !portraitMovie.isEmpty ? "竖屏视频" : libraryWallpaper.isEmpty ? "竖屏未设置" : "竖屏已设置"
+        let h = !landscapeMovie.isEmpty ? "横屏视频" : libraryWallpaperLandscape.isEmpty ? "横屏未设置" : "横屏已设置"
         return "\(v) · \(h)"
     }
     #endif
@@ -103,15 +116,20 @@ struct SettingsView: View {
     @AppStorage("verticalTabBar") private var verticalTabBar = false
 
     #if os(iOS)
-    private enum BottomBarStyle: Hashable { case sections, lyrics, safari, vertical }
+    @AppStorage("dualPlayerBar") private var dualPlayerBar = false
+    private enum BottomBarStyle: Hashable { case sections, lyrics, safari, vertical, dual }
 
     // Keep existing per-account choices and use the original keys for older clients.
     private var bottomBarStyle: Binding<BottomBarStyle> {
         Binding(get: {
+            if dualPlayerBar { return .dual }
             if verticalTabBar { return .vertical }
             if #available(iOS 26.0, *), safariTabBar { return .safari }
             return bottomBarLyrics ? .lyrics : .sections
         }, set: { style in
+            dualPlayerBar = style == .dual
+            DualPlayback.shared.configure(dualPlayerBar)
+            if style == .dual { return }
             if style == .sections || style == .lyrics { bottomBarLyrics = style == .lyrics }
             verticalTabBar = style == .vertical
             safariTabBar = style == .safari
@@ -124,7 +142,7 @@ struct SettingsView: View {
     #endif
     @AppStorage("libraryGlass") private var libraryGlassOn = false
     #if os(iOS)
-    // 「我的」页壁纸：横竖屏各存一张 JPEG，键名与安卓端 prefs 对应
+    // 图片与视频按方向分别选择，只有图片沿用原来的 JPEG 存储。
     @AppStorage("libraryWallpaper") private var libraryWallpaper = Data()
     @AppStorage("libraryWallpaperLandscape") private var libraryWallpaperLandscape = Data()
     @AppStorage("libraryWallpaperAllTabs") private var libraryWallpaperAllTabs = false
@@ -230,7 +248,7 @@ struct SettingsView: View {
     #endif
     @State private var showAddAccount = false
     @State private var switchingAccount: String?
-    @ObservedObject private var toasts = ToastCenter.shared
+    private let toasts = ToastCenter.shared
 
     fileprivate enum SettingsPage: Hashable {
         case storage
@@ -311,7 +329,7 @@ struct SettingsView: View {
     }
 
     private var matchesCustomSourcesSection: Bool { matchesSearch("自定义音源", "音源", "脚本", "导入") }
-    private var matchesHomeTabsGroup: Bool { matchesSearch("底栏管理", "底栏风格", "仅板块底栏", "歌词底栏", "竖式底栏", "长按切换账号", "底栏歌词", "Safari底栏", "Safari", "原生底栏", "底栏图标粗细", "主页板块", "推荐", "精选", "探索", "漫游", "搜索", "我的", "底栏", "板块管理") }
+    private var matchesHomeTabsGroup: Bool { matchesSearch("底栏管理", "底栏风格", "双播放器底栏", "仅板块底栏", "歌词底栏", "竖式底栏", "长按切换账号", "底栏歌词", "Safari底栏", "Safari", "原生底栏", "底栏图标粗细", "主页板块", "推荐", "精选", "探索", "漫游", "搜索", "我的", "底栏", "板块管理") }
     private var matchesLibraryRowsGroup: Bool { matchesSearch("我的音乐板块", "我喜欢的音乐", "每日推荐", "最近播放", "我的收藏", "我的下载", "音乐云盘", "听歌排行", "板块管理") }
     private var matchesLibraryPlaylistsGroup: Bool { matchesSearch("主页歌单展示", "展示创建的歌单", "展示收藏的歌单", "我喜欢的音乐显示在创建的歌单", "展示其他已登录账号的歌单", "板块管理") }
     private var matchesRecommendedSectionsGroup: Bool { matchesSearch("推荐页板块", "推荐板块", "分组方式", "全屏分组", "不分组", "横屏分组", "网易云", "QQ音乐", "酷狗", "汽水", "波点", "板块管理") }
@@ -334,8 +352,15 @@ struct SettingsView: View {
     }
     private var matchesAppleMusicPlayerRow: Bool { matchesSearch("Apple Music播放器", "AppleMusic", "Apple Music") }
     private var matchesBottomActionsRow: Bool { matchesSearch("底部常用功能管理", "底部常用功能", "底部按钮", "底部", "默认播放器", "原生布局") }
+    private var matchesCarPlay: Bool {
+        #if os(iOS)
+        matchesSearch("CarPlay", "车载", "车机")
+        #else
+        false
+        #endif
+    }
     private var matchesPlayerSection: Bool {
-        matchesSearch("播放器") || matchesMotionCoverRow || matchesLockScreenArtworkRow || matchesSystemPlayerLyricsRow || matchesAppleMusicPlayerRow || matchesBottomActionsRow
+        matchesSearch("播放器") || matchesMotionCoverRow || matchesLockScreenArtworkRow || matchesSystemPlayerLyricsRow || matchesAppleMusicPlayerRow || matchesBottomActionsRow || matchesCarPlay
     }
     private var matchesCustomGlassRow: Bool {
         #if os(iOS)
@@ -345,7 +370,7 @@ struct SettingsView: View {
         #endif
     }
     private var matchesLibraryGlassRow: Bool { matchesSearch("我的页玻璃", "“我的”页玻璃", "液态玻璃", "磨砂", "外观") }
-    private var matchesWallpaperRow: Bool { matchesSearch("壁纸", "“我的”页壁纸", "竖屏壁纸", "横屏壁纸", "壁纸用于其他板块页", "外观") }
+    private var matchesWallpaperRow: Bool { matchesSearch("壁纸", "视频壁纸", "横屏视频", "竖屏视频", "“我的”页壁纸", "竖屏壁纸", "横屏壁纸", "壁纸用于其他板块页", "外观") }
     private var matchesAmbientRow: Bool { matchesSearch("平台主题色", "主界面环境色", "背景色强度", "环境色", "外观") }
     private var matchesBottomBarLyricsRow: Bool { matchesSearch("底栏歌词", "底栏歌词对齐", "外观") }
     private var matchesTabBarLabelsRow: Bool { matchesSearch("底栏文字", "外观") }
@@ -658,18 +683,17 @@ struct SettingsView: View {
     }
 
     #if os(iOS)
-    @ObservedObject private var qualityPlayer = PlayerService.shared
+    @State private var borrowedQualityTag: String?
     @State private var confirmedMemberPlatforms: [MusicPlatform] = []
     #endif
 
-    private var qualityPlatform: MusicPlatform? {
+    private func qualityPlatform(accounts: [SavedPlaybackAccount]) -> MusicPlatform? {
         let active = account.activePlatform
         guard playbackSources.mode == .accounts else { return active }
-        let saved = playbackSources.savedAccounts(excluding: active.source).filter { $0.isMember == true }.map { $0.platform.platform }
+        let saved = accounts.filter { $0.isMember == true }.map { $0.platform.platform }
         #if os(iOS)
         let members = (confirmedMemberPlatforms + saved).filter { $0 != active }
-        if let tag = qualityPlayer.borrowedPlatform,
-           qualityPlayer.customSourcePlatform == nil,
+        if let tag = borrowedQualityTag,
            let actual = members.first(where: { $0.source.displayTag == tag }) { return actual }
         return members.first
         #else
@@ -695,31 +719,22 @@ struct SettingsView: View {
             let platforms = customSourcePlatforms
             return platforms.isEmpty ? [nil] : platforms.map { Optional($0) }
         }
-        var list: [MusicPlatform?] = [qualityPlatform]
-        guard playbackSources.mode != .official else { return list }
-        let members = playbackSources.savedAccounts(excluding: account.activePlatform.source).map(\.platform.platform)
-        for platform in members where !list.contains(platform) { list.append(platform) }
+        guard playbackSources.mode != .official else { return [account.activePlatform] }
+        // Read saved accounts once for all three pickers, including their binding getters.
+        let accounts = playbackSources.savedAccounts(excluding: account.activePlatform.source)
+        var list: [MusicPlatform?] = [qualityPlatform(accounts: accounts)]
+        for platform in accounts.map(\.platform.platform) where !list.contains(platform) { list.append(platform) }
         for platform in customSourcePlatforms where !list.contains(platform) { list.append(platform) }
         return list
     }
 
-    private var qualityOptions: [AudioQuality] {
-        if playbackSources.mode == .custom { return customSources.selectableQualities }
-        return AudioQuality.choices(for: qualityPlatforms)
+    private func clamped(_ quality: AudioQuality, in options: [AudioQuality]) -> AudioQuality? {
+        options.last { $0.qualityRank <= quality.qualityRank }
     }
 
-    /// 档位名跟随来源平台的官方叫法；多平台候选时并列显示，例如「超清母带 / 臻品母带 2.0」。
-    private func qualityLabel(_ quality: AudioQuality) -> String {
-        AudioQuality.label(for: quality, platforms: qualityPlatforms)
-    }
-
-    private func clamped(_ quality: AudioQuality) -> AudioQuality? {
-        qualityOptions.last { $0.qualityRank <= quality.qualityRank }
-    }
-
-    private var wifiAudioQualityBinding: Binding<AudioQuality?> {
+    private func wifiAudioQualityBinding(_ options: [AudioQuality]) -> Binding<AudioQuality?> {
         Binding(
-            get: { clamped(settings.audioQualityWifi) },
+            get: { clamped(settings.audioQualityWifi, in: options) },
             set: { newValue in
                 guard let newValue, settings.audioQualityWifi != newValue else { return }
                 settings.audioQualityWifi = newValue
@@ -730,9 +745,9 @@ struct SettingsView: View {
         )
     }
 
-    private var cellularAudioQualityBinding: Binding<AudioQuality?> {
+    private func cellularAudioQualityBinding(_ options: [AudioQuality]) -> Binding<AudioQuality?> {
         Binding(
-            get: { clamped(settings.audioQualityCellular) },
+            get: { clamped(settings.audioQualityCellular, in: options) },
             set: { newValue in
                 guard let newValue, settings.audioQualityCellular != newValue else { return }
                 settings.audioQualityCellular = newValue
@@ -743,9 +758,9 @@ struct SettingsView: View {
         )
     }
 
-    private var downloadQualityBinding: Binding<AudioQuality?> {
+    private func downloadQualityBinding(_ options: [AudioQuality]) -> Binding<AudioQuality?> {
         Binding(
-            get: { clamped(settings.downloadQuality) },
+            get: { clamped(settings.downloadQuality, in: options) },
             set: { if let value = $0 { settings.downloadQuality = value } }
         )
     }
@@ -794,11 +809,13 @@ struct SettingsView: View {
                     .pickerStyle(.menu)
                 }
                 #if os(iOS)
-                .background(SettingsFormMarker(memory: scrollMemory, offset: $scrollY))
+                .background(SettingsScrollPosition(memory: scrollMemory))
                 #endif
                 }
                 if matchesSearch("播放与音效", "播放") || matchesQualityRows {
-                if qualityOptions.isEmpty {
+                let platforms = qualityPlatforms
+                let options = playbackSources.mode == .custom ? customSources.selectableQualities : AudioQuality.choices(for: platforms)
+                if options.isEmpty {
                     let message = playbackSources.mode == .custom
                         ? (customSources.hasEnabledSources ? "未检测到可用音质" : "未启用自定义音源")
                         : "无可用会员平台"
@@ -806,17 +823,17 @@ struct SettingsView: View {
                     LabeledContent("移动数据音质", value: message)
                     LabeledContent("下载音质", value: message)
                 } else {
-                    Picker("Wi-Fi 音质", selection: wifiAudioQualityBinding) {
-                        ForEach(qualityOptions) { quality in Text(qualityLabel(quality)).tag(Optional(quality)) }
-                        if clamped(settings.audioQualityWifi) == nil { Text("请选择").tag(nil as AudioQuality?) }
+                    Picker("Wi-Fi 音质", selection: wifiAudioQualityBinding(options)) {
+                        ForEach(options) { quality in Text(AudioQuality.label(for: quality, platforms: platforms)).tag(Optional(quality)) }
+                        if clamped(settings.audioQualityWifi, in: options) == nil { Text("请选择").tag(nil as AudioQuality?) }
                     }.accessibilityIdentifier("settingsAudioQualityWifi")
-                    Picker("移动数据音质", selection: cellularAudioQualityBinding) {
-                        ForEach(qualityOptions) { quality in Text(qualityLabel(quality)).tag(Optional(quality)) }
-                        if clamped(settings.audioQualityCellular) == nil { Text("请选择").tag(nil as AudioQuality?) }
+                    Picker("移动数据音质", selection: cellularAudioQualityBinding(options)) {
+                        ForEach(options) { quality in Text(AudioQuality.label(for: quality, platforms: platforms)).tag(Optional(quality)) }
+                        if clamped(settings.audioQualityCellular, in: options) == nil { Text("请选择").tag(nil as AudioQuality?) }
                     }.accessibilityIdentifier("settingsAudioQualityCellular")
-                    Picker("下载音质", selection: downloadQualityBinding) {
-                        ForEach(qualityOptions) { quality in Text(qualityLabel(quality)).tag(Optional(quality)) }
-                        if clamped(settings.downloadQuality) == nil { Text("请选择").tag(nil as AudioQuality?) }
+                    Picker("下载音质", selection: downloadQualityBinding(options)) {
+                        ForEach(options) { quality in Text(AudioQuality.label(for: quality, platforms: platforms)).tag(Optional(quality)) }
+                        if clamped(settings.downloadQuality, in: options) == nil { Text("请选择").tag(nil as AudioQuality?) }
                     }.accessibilityIdentifier("settingsDownloadQuality")
                 }
                 }
@@ -892,9 +909,14 @@ struct SettingsView: View {
                             Text("Safari底栏").tag(BottomBarStyle.safari)
                         }
                         Text("竖式底栏").tag(BottomBarStyle.vertical)
+                        Text("双播放器底栏").tag(BottomBarStyle.dual)
                     }
                     .pickerStyle(.menu)
                     .moveDisabled(true)
+                    if dualPlayerBar {
+                        Text("轻点一行选中播放器，长按右下角统一播放键可调节音量、平衡或互换主副。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                     Picker("底栏图标粗细", selection: $bottomBarIconWeight) {
                         Text("细").tag("thin")
                         Text("粗").tag("bold")
@@ -1073,6 +1095,26 @@ struct SettingsView: View {
                 }
                 .accessibilityIdentifier("playerBottomActionsSettingsLink")
                 }
+                #if os(iOS)
+                if matchesSearch("播放器") || matchesCarPlay {
+                    Toggle(isOn: $carPlayEnabled) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("CarPlay")
+                            if Bundle.main.object(forInfoDictionaryKey: "UISupportsCarPlay") as? Bool == true {
+                                Text("在车载屏幕上浏览歌单并控制播放。")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            } else {
+                                Text("当前安装包未集成 CarPlay，开启后将保留偏好，需安装获授权的版本。")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("carPlayEnabled")
+                    .onChange(of: carPlayEnabled) { enabled in
+                        CarPlayConnector.shared.applyPreference(enabled)
+                    }
+                }
+                #endif
             }
             }
 
@@ -1113,24 +1155,28 @@ struct SettingsView: View {
                         }
                     }
                     .confirmationDialog("“我的”页壁纸", isPresented: $wallpaperMenu, titleVisibility: .visible) {
-                        Button(libraryWallpaper.isEmpty ? "选择竖屏壁纸" : "更换竖屏壁纸") { wallpaperTarget = .portrait }
-                        Button(libraryWallpaperLandscape.isEmpty ? "选择横屏壁纸" : "更换横屏壁纸") { wallpaperTarget = .landscape }
-                        // 两张各管各的方向，清除也分开
-                        if !libraryWallpaper.isEmpty {
-                            Button("清除竖屏壁纸", role: .destructive) { libraryWallpaper = Data() }
+                        Button("选择竖屏图片") { wallpaperTarget = .portrait }
+                        Button("选择竖屏视频") { movieTarget = .portrait }
+                        Button("选择横屏图片") { wallpaperTarget = .landscape }
+                        Button("选择横屏视频") { movieTarget = .landscape }
+                        if !libraryWallpaper.isEmpty || !portraitMovie.isEmpty {
+                            Button("清除竖屏壁纸", role: .destructive) { setWallpaper(.portrait) }
                         }
-                        if !libraryWallpaperLandscape.isEmpty {
-                            Button("清除横屏壁纸", role: .destructive) { libraryWallpaperLandscape = Data() }
+                        if !libraryWallpaperLandscape.isEmpty || !landscapeMovie.isEmpty {
+                            Button("清除横屏壁纸", role: .destructive) { setWallpaper(.landscape) }
                         }
                         Button("取消", role: .cancel) {}
                     }
                     .sheet(item: $wallpaperTarget) { target in
                         WallpaperCropView(target: target) { data in
                             guard let data else { return }
-                            if target == .portrait { libraryWallpaper = data } else { libraryWallpaperLandscape = data }
+                            setWallpaper(target, image: data)
                         }
                     }
-                    if !libraryWallpaper.isEmpty || !libraryWallpaperLandscape.isEmpty {
+                    .sheet(item: $movieTarget) { target in
+                        VideoWallpaperPicker(target: target) { setWallpaper(target, movie: $0) }
+                    }
+                    if !libraryWallpaper.isEmpty || !libraryWallpaperLandscape.isEmpty || !portraitMovie.isEmpty || !landscapeMovie.isEmpty {
                         Toggle(isOn: $libraryWallpaperAllTabs) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("壁纸用于其他板块页")
@@ -1612,6 +1658,12 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         #if os(iOS)
+        .onReceive(PlayerService.shared.$borrowedPlatform
+            .combineLatest(PlayerService.shared.$customSourcePlatform)
+            .map { borrowed, custom in custom == nil ? borrowed : nil }
+            .removeDuplicates()) { tag in
+                if borrowedQualityTag != tag { borrowedQualityTag = tag }
+            }
         .onChange(of: isSearchingSettings) { scrollMemory.setSearching($0) }
         .appSearchable(text: $searchText, prompt: "搜索设置")
         #else
@@ -1866,6 +1918,16 @@ private final class SettingsScrollMemory: ObservableObject {
             list.setContentOffset(CGPoint(x: list.contentOffset.x, y: max(-top, min(CGFloat(y) - top, bottom))),
                                   animated: false)
         }
+    }
+}
+
+// Keep scroll writes local so a drag does not invalidate the entire settings form.
+private struct SettingsScrollPosition: View {
+    let memory: SettingsScrollMemory
+    @SceneStorage("settings.scrollY") private var scrollY = 0.0
+
+    var body: some View {
+        SettingsFormMarker(memory: memory, offset: $scrollY)
     }
 }
 

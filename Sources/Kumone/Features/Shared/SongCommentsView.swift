@@ -159,6 +159,12 @@ struct SongCommentsList: View {
     var onShare: ((SongComment) -> Void)? = nil
     @EnvironmentObject private var account: AccountStore
     @State private var sharedComment: SongComment?
+    @State private var menuComment: SongComment?
+    #if os(iOS)
+    @AppStorage("customGlass") private var usesGlassMenu = false
+    #else
+    private let usesGlassMenu = false
+    #endif
     @State private var selectedTab: CommentTab = .hot
 
     private var canLike: Bool { content.selectedPlatform == .netease && account.authenticatedAccountID != nil }
@@ -170,10 +176,43 @@ struct SongCommentsList: View {
             phaseContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        #if os(iOS)
+        // Present inside the comments panel so UIKit never moves the parent sheet.
+        .accessibilityHidden(menuComment != nil)
+        .overlay(alignment: .bottom) {
+            if let comment = menuComment {
+                Color.black.opacity(0.18).onTapGesture { menuComment = nil }
+                    .accessibilityHidden(true)
+                VStack(spacing: 2) {
+                    HStack {
+                        Text("评论操作").font(.headline)
+                        Spacer()
+                        Button { menuComment = nil } label: {
+                            Image(systemName: "xmark").frame(width: 44, height: 44)
+                        }.accessibilityLabel("关闭")
+                    }
+                    Divider()
+                    CommentActions(comment: comment) { share(comment) }
+                        .buttonStyle(GlassMenuButtonStyle { action in
+                            menuComment = nil
+                            AppTouchFeedback.perform()
+                            action()
+                        })
+                }
+                .buttonStyle(.plain)
+                .padding(12)
+                .background { AnyuGlassSurface(shape: RoundedRectangle(cornerRadius: 28)) }
+                .padding(8)
+                .accessibilityAction(.escape) { menuComment = nil }
+            }
+        }
+        .onChange(of: track.id) { _ in menuComment = nil }
+        #endif
         .sheet(item: $sharedComment) { comment in
             CommentShareSheet(track: track, comment: comment)
         }
         .onChange(of: content.selectedPlatform) { _ in
+            menuComment = nil
             selectedTab = .hot
         }
         .onChange(of: content.phase) { phase in
@@ -300,7 +339,8 @@ struct SongCommentsList: View {
             canLike: canLike,
             isPending: content.pendingLikes.contains(comment.id),
             onLike: { toggleLike(comment) },
-            onShare: { share(comment) }
+            onShare: { share(comment) },
+            openMenu: usesGlassMenu ? { menuComment = comment } : nil
         )
     }
 
@@ -361,12 +401,51 @@ struct SongCommentsList: View {
     }
 }
 
+private struct CommentActions: View {
+    let comment: SongComment
+    let onShare: () -> Void
+
+    var body: some View {
+        Group {
+            Button(action: onShare) {
+                Label("分享评论", systemImage: "square.and.arrow.up")
+            }
+            Button {
+                Platform.copyToPasteboard(string: comment.content)
+                ToastCenter.shared.show(String(localized: "评论已复制"))
+            } label: {
+                Label("复制评论", systemImage: "doc.on.doc")
+            }
+        }
+    }
+}
+
+private struct CommentMenu: ViewModifier {
+    let comment: SongComment
+    let onShare: () -> Void
+    let openMenu: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        if let openMenu {
+            content
+                .onLongPressGesture {
+                    AppTouchFeedback.perform()
+                    openMenu()
+                }
+                .accessibilityAction(named: Text("更多操作"), openMenu)
+        } else {
+            content.contextMenu { CommentActions(comment: comment, onShare: onShare) }
+        }
+    }
+}
+
 private struct SongCommentRow: View {
     let comment: SongComment
     let canLike: Bool
     let isPending: Bool
     let onLike: () -> Void
     let onShare: () -> Void
+    let openMenu: (() -> Void)?
 
     #if os(macOS)
     private static let nameFont = Font.system(size: 12.5, weight: .medium)
@@ -441,17 +520,7 @@ private struct SongCommentRow: View {
                 .padding(.leading, Self.avatarSize + 10)
         }
         .contentShape(Rectangle())
-        .appContextMenu("评论操作") {
-            Button(action: onShare) {
-                Label("分享评论", systemImage: "square.and.arrow.up")
-            }
-            Button {
-                Platform.copyToPasteboard(string: comment.content)
-                ToastCenter.shared.show(String(localized: "评论已复制"))
-            } label: {
-                Label("复制评论", systemImage: "doc.on.doc")
-            }
-        }
+        .modifier(CommentMenu(comment: comment, onShare: onShare, openMenu: openMenu))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("songCommentRow")
         .accessibilityAction(named: Text("分享评论"), onShare)

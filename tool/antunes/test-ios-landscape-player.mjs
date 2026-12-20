@@ -36,7 +36,12 @@ try{
   assert.match(columns,/panel = LandscapePanel.lyrics/);
   assert.match(columns,/cover\(side: side\)[\s\S]*?metadata\([\s\S]*?\.frame\(height: 54\)/);
   assert.match(columns,/lyrics\(viewport.size.height\)[\s\S]*?ignoresSafeArea\(\.container, edges: \.vertical\)[\s\S]*?frame\(width: right, height: size.height\)/);
-  assert.match(columns,/overlay\(alignment: \.topTrailing\) \{\s*landscapeButtons\(actions\(\$panel, spacing\)\)[\s\S]*?overlay\(alignment: \.bottomTrailing\) \{\s*landscapeButtons\(CompactTransportControls\(landscape: true\)\)/);
+  assert.match(columns,/overlay\(alignment: \.topTrailing\) \{\s*landscapeButtons\(\s*actions\(\$panel, spacing\)[\s\S]*?\.compatGlass\(in: Capsule\(\)\)[\s\S]*?overlay\(alignment: \.bottomTrailing\) \{\s*landscapeButtons\(\s*CompactTransportControls\(landscape: true\)[\s\S]*?\.compatGlass\(in: Capsule\(\)\)/);
+  const icons = source.split('private func styledIcon')[1].split('} else {')[0];
+  assert.match(icons,/Circle\(\)\s*\.fill\(\(backdropInk/);
+  assert.doesNotMatch(icons,/RoundedRectangle/);
+  assert.match(apple,/if landscape \{\s*Circle\(\)\.fill\(backdropInk/);
+  assert.equal((music.match(/landscape: true/g)||[]).length,2);
   assert.match(columns,/LandscapeCoverProgress[\s\S]*?scaleEffect\(player.isPlaying \? 1 : 0\.84\)/);
   assert.match(columns,/settings.hideTransportWhilePlaying && player.isPlaying && player.showNowPlaying[\s\S]*?panel == \.lyrics && !voiceOver && !draggingLyrics/);
   assert.match(columns,/\.updating\(\$draggingLyrics\)[\s\S]*?abs\(drag.translation.height\) > abs\(drag.translation.width\)/);

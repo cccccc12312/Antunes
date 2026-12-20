@@ -1019,8 +1019,8 @@ struct SearchView: View {
         }
     }
 
-    private func qqArtistCards(_ items: some Collection<QQMusicAuth.ArtistSummary>) -> some View {
-        ForEach(Array(items)) { artist in
+    private func qqArtistCards(_ items: ArraySlice<QQMusicAuth.ArtistSummary>) -> some View {
+        ForEach(items) { artist in
             NavigationLink {
                 QQArtistDetailView(artist: artist)
             } label: {
@@ -1039,8 +1039,8 @@ struct SearchView: View {
         }
     }
 
-    private func qqAlbumCards(_ items: some Collection<QQMusicAuth.AlbumSummary>) -> some View {
-        ForEach(Array(items)) { album in
+    private func qqAlbumCards(_ items: ArraySlice<QQMusicAuth.AlbumSummary>) -> some View {
+        ForEach(items) { album in
             NavigationLink {
                 QQAlbumDetailView(album: album)
             } label: {
@@ -1054,8 +1054,8 @@ struct SearchView: View {
         }
     }
 
-    private func qqPlaylistCards(_ items: some Collection<QQMusicAuth.PlaylistSummary>) -> some View {
-        ForEach(Array(items)) { item in
+    private func qqPlaylistCards(_ items: ArraySlice<QQMusicAuth.PlaylistSummary>) -> some View {
+        ForEach(items) { item in
             NavigationLink {
                 // 搜索结果来自公开目录，详情按只读方式读取，不作为当前账号的私人歌单缓存。
                 QQPlaylistDetailView(playlist: item, publicRead: true)
@@ -1069,8 +1069,8 @@ struct SearchView: View {
         }
     }
 
-    private func aggArtistCards(_ items: some Collection<AggregatedArtist>) -> some View {
-        ForEach(Array(items)) { artist in
+    private func aggArtistCards(_ items: ArraySlice<AggregatedArtist>) -> some View {
+        ForEach(items) { artist in
             NavigationLink {
                 switch artist {
                 case .qq(let q): QQArtistDetailView(artist: q)
@@ -1095,8 +1095,8 @@ struct SearchView: View {
         }
     }
 
-    private func aggAlbumCards(_ items: some Collection<AggregatedAlbum>) -> some View {
-        ForEach(Array(items)) { album in
+    private func aggAlbumCards(_ items: ArraySlice<AggregatedAlbum>) -> some View {
+        ForEach(items) { album in
             NavigationLink {
                 switch album {
                 case .qq(let q): QQAlbumDetailView(album: q)
@@ -1113,8 +1113,8 @@ struct SearchView: View {
         }
     }
 
-    private func aggPlaylistCards(_ items: some Collection<AggregatedPlaylist>) -> some View {
-        ForEach(Array(items)) { item in
+    private func aggPlaylistCards(_ items: ArraySlice<AggregatedPlaylist>) -> some View {
+        ForEach(items) { item in
             NavigationLink {
                 switch item {
                 case .qq(let q): QQPlaylistDetailView(playlist: q, publicRead: true)
@@ -1132,8 +1132,8 @@ struct SearchView: View {
         }
     }
 
-    private func artistCards(_ items: some Collection<ArtistSummary>) -> some View {
-        ForEach(Array(items)) { artist in
+    private func artistCards(_ items: ArraySlice<ArtistSummary>) -> some View {
+        ForEach(items) { artist in
             NavigationLink {
                 ArtistDetailView(artistID: artist.id)
             } label: {
@@ -1152,8 +1152,8 @@ struct SearchView: View {
         }
     }
 
-    private func albumCards(_ items: some Collection<AlbumSummary>) -> some View {
-        ForEach(Array(items)) { album in
+    private func albumCards(_ items: ArraySlice<AlbumSummary>) -> some View {
+        ForEach(items) { album in
             NavigationLink {
                 AlbumDetailView(albumID: album.id)
             } label: {
@@ -1167,8 +1167,8 @@ struct SearchView: View {
         }
     }
 
-    private func playlistCards(_ items: some Collection<PlaylistSummary>) -> some View {
-        ForEach(Array(items)) { playlist in
+    private func playlistCards(_ items: ArraySlice<PlaylistSummary>) -> some View {
+        ForEach(items) { playlist in
             NavigationLink {
                 PlaylistDetailView(playlistID: playlist.id)
             } label: {

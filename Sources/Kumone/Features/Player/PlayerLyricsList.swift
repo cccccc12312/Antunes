@@ -13,7 +13,18 @@ private struct AppleMusicLyricsInterfaceKey: EnvironmentKey {
     static let defaultValue: AppleMusicLyricsInterface? = nil
 }
 
+// 仅横屏播放页注入，竖屏及漫游继续读取各自原有的对齐偏好。
+private struct PlayerLyricsAlignmentOverrideKey: EnvironmentKey {
+    static let defaultValue: LyricsAlignment? = nil
+}
+
 extension EnvironmentValues {
+    var playerLyricsAlignmentOverride: LyricsAlignment? {
+        get { self[PlayerLyricsAlignmentOverrideKey.self] }
+        set { self[PlayerLyricsAlignmentOverrideKey.self] = newValue }
+    }
+
+
     var appleMusicLyricsInterface: AppleMusicLyricsInterface? {
         get { self[AppleMusicLyricsInterfaceKey.self] }
         set { self[AppleMusicLyricsInterfaceKey.self] = newValue }
@@ -164,6 +175,8 @@ private struct PlayerLyricRowTopKey: PreferenceKey {
 }
 
 struct PlayerLyricsList: View {
+    @Environment(\.playerLyricsAlignmentOverride) private var alignmentOverride
+    private var rowAlignment: LyricsAlignment { alignmentOverride ?? settings.lyricsAlignment }
     @EnvironmentObject private var player: PlayerService
     @EnvironmentObject private var settings: SettingsManager
     @ObservedObject private var lyricsCursor = PlayerService.shared.lyricsCursor
@@ -338,7 +351,7 @@ struct PlayerLyricsList: View {
             AppTouchFeedback.perform()
             player.seek(to: line.time)
         } label: {
-            VStack(alignment: settings.lyricsAlignment.frameAlignment.horizontal, spacing: 5) {
+            VStack(alignment: rowAlignment.frameAlignment.horizontal, spacing: 5) {
                 if settings.lyricsAnnotation == .romaji, let romaji = line.romaji {
                     Text(romaji)
                         .font(.system(size: isActive ? annotationSize : annotationSize - 2, weight: .medium))
@@ -349,7 +362,7 @@ struct PlayerLyricsList: View {
                     size: idleSize, weight: isActive ? .bold : .semibold,
                     verbatim: settings.verbatimLyrics,
                     inactiveOpacity: inactiveOpacity,
-                    alignment: settings.lyricsAlignment.nsTextAlignment,
+                    alignment: rowAlignment.nsTextAlignment,
                     highlightColor: highlightColor,
                     flow: !whiteInk && settings.lyricsFlowEnabled ? flowSlice(for: line.id) : nil,
                     isPlayerPage: isPlayerPage
@@ -360,12 +373,12 @@ struct PlayerLyricsList: View {
                         .foregroundStyle(annotationInk.opacity(isActive ? 0.7 : 0.35))
                 }
             }
-            .multilineTextAlignment(settings.lyricsAlignment.textAlignment)
-            .frame(maxWidth: .infinity, alignment: settings.lyricsAlignment.frameAlignment)
+            .multilineTextAlignment(rowAlignment.textAlignment)
+            .frame(maxWidth: .infinity, alignment: rowAlignment.frameAlignment)
             .contentShape(Rectangle())
             .opacity(isPlayerPage && backdropInk != nil && !settings.playerFlowInk ? 1
                               : (isActive || isUserScrolling ? 1 : idleRowOpacity))
-            .scaleEffect(isActive ? max(1.04, activeSize / max(1, idleSize)) : 1, anchor: settings.lyricsAlignment.scaleAnchor)
+            .scaleEffect(isActive ? max(1.04, activeSize / max(1, idleSize)) : 1, anchor: rowAlignment.scaleAnchor)
         }
         .buttonStyle(.plain)
         .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.36), value: isActive)

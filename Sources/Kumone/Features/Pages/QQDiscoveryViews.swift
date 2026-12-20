@@ -3,7 +3,7 @@ import SwiftUI
 struct QQHomeView: View {
     @EnvironmentObject private var account: AccountStore
     @ObservedObject private var qqAuth = QQMusicAuth.shared
-    private let player = PlayerService.shared
+    private var player: PlayerService { PlayerService.shared }
 
     @State private var playlists: [QQMusicAuth.PlaylistSummary]
     @State private var charts: [QQMusicAuth.PlaylistSummary]
@@ -415,7 +415,7 @@ struct QQExploreView: View {
 struct QQAlbumDetailView: View {
     let album: QQMusicAuth.AlbumSummary
     @ObservedObject private var qqAuth = QQMusicAuth.shared
-    private let player = PlayerService.shared
+    private var player: PlayerService { PlayerService.shared }
     @State private var detail: QQMusicAuth.AlbumDetail?
     @State private var isLoading = true
     @State private var containerSize: CGSize = .zero
@@ -579,7 +579,7 @@ struct QQAlbumDetailView: View {
 struct QQArtistDetailView: View {
     let artist: QQMusicAuth.ArtistSummary
     @ObservedObject private var qqAuth = QQMusicAuth.shared
-    private let player = PlayerService.shared
+    private var player: PlayerService { PlayerService.shared }
     @State private var tab = 0
     @State private var detail: QQMusicAuth.ArtistDetail?
     @State private var isLoading = true

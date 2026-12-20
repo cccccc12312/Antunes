@@ -18,7 +18,7 @@ struct AlbumDetailView: View {
     @State private var loadGeneration = 0
     @ObservedObject private var downloads = DownloadManager.shared
 
-    private let player = PlayerService.shared
+    private var player: PlayerService { PlayerService.shared }
     @EnvironmentObject private var account: AccountStore
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass

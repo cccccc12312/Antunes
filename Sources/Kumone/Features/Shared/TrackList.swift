@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 enum TrackRowStyle {
@@ -18,6 +19,33 @@ enum RecommendationContext {
 
 // MARK: - Row
 
+@MainActor
+private final class ListPlaybackState: ObservableObject {
+    static let shared = ListPlaybackState()
+    @Published private(set) var trackID: Int?
+
+    private init() {
+        #if os(iOS)
+        DualPlayback.shared.$focused.map { $0.$currentTrack }.switchToLatest()
+            .map { $0?.id }.removeDuplicates().assign(to: &$trackID)
+        #else
+        PlayerService.shared.$currentTrack
+            .map { $0?.id }
+            .removeDuplicates()
+            .assign(to: &$trackID)
+        #endif
+    }
+}
+
+// Only the current row needs transport and full-player visibility changes.
+private struct CurrentTrackIndicator: View {
+    @EnvironmentObject private var player: PlayerService
+
+    var body: some View {
+        PlayingIndicator(animating: player.isPlaying && !player.showNowPlaying)
+    }
+}
+
 struct TrackRow: View {
     let track: Track
     let index: Int
@@ -33,7 +61,7 @@ struct TrackRow: View {
     let onPlay: () -> Void
     private let keepArtworkWhileRefreshing: Bool
 
-    @EnvironmentObject private var player: PlayerService
+    @ObservedObject private var playback = ListPlaybackState.shared
     @EnvironmentObject private var account: AccountStore
     @Environment(\.openDestination) private var openDestination
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -66,7 +94,7 @@ struct TrackRow: View {
         _downloadState = ObservedObject(wrappedValue: DownloadManager.shared.trackState(for: track.id))
     }
 
-    private var isCurrent: Bool { player.currentTrack?.id == track.id }
+    private var isCurrent: Bool { playback.trackID == track.id }
     private var isHovering: Bool { hoveredTrackID == track.id }
     private var isOffline: Bool { downloadState.isOffline }
     private var isPlayable: Bool { playability == .playable || isOffline }
@@ -227,7 +255,7 @@ struct TrackRow: View {
                 .frame(width: compactArtworkSize, height: compactArtworkSize)
                 .overlay(alignment: .bottomTrailing) {
                     if hidesLeadingIndex, isCurrent {
-                        PlayingIndicator(animating: player.isPlaying && !player.showNowPlaying)
+                        CurrentTrackIndicator()
                             .padding(5)
                             .appMaterial(
                                 .ultraThinMaterial,
@@ -306,7 +334,7 @@ struct TrackRow: View {
     private var leadingIndicator: some View {
         ZStack {
             if isCurrent {
-                PlayingIndicator(animating: player.isPlaying && !player.showNowPlaying)
+                CurrentTrackIndicator()
             } else if isHovering, isPlayable {
                 Button(action: onPlay) {
                     Image(systemName: "play.fill")
@@ -406,7 +434,7 @@ extension EnvironmentValues {
 #if os(iOS)
 /// Keep the original action closures. Presenting a picker or alert must wait
 /// until the action sheet has actually left the presentation stack.
-private struct GlassMenuButtonStyle: PrimitiveButtonStyle {
+struct GlassMenuButtonStyle: PrimitiveButtonStyle {
     let select: (@escaping () -> Void) -> Void
 
     func makeBody(configuration: Configuration) -> some View {
@@ -526,7 +554,7 @@ struct TrackContextMenu: ViewModifier {
     var onRecommendationReplaced: ((Track) -> Void)?
     let onPlay: () -> Void
 
-    @EnvironmentObject private var player: PlayerService
+    private var player: PlayerService { PlayerService.shared }
     @EnvironmentObject private var account: AccountStore
     @Environment(\.openDestination) private var openDestination
     @State private var addToPlaylistTrack: Track?
@@ -568,6 +596,12 @@ struct TrackContextMenu: ViewModifier {
     @ViewBuilder
     private var contextMenuItems: some View {
         Button("播放") { onPlay() }
+        #if os(iOS)
+        if DualPlayback.shared.enabled {
+            Button("使用主播放器播放") { DualPlayback.shared.play(on: DualPlayback.shared.main, action: onPlay) }
+            Button("使用副播放器播放") { DualPlayback.shared.play(on: DualPlayback.shared.auxiliary, action: onPlay) }
+        }
+        #endif
         TrackDownloadActions(track: track)
         Button("下一首播放") {
             player.addToPlayNext(track)
@@ -862,7 +896,7 @@ struct TrackListView: View {
     var sizeLabels: [Int: String] = [:]
 
     // Playback state belongs to TrackRow; the list only starts playback.
-    private let player = PlayerService.shared
+    private var player: PlayerService { PlayerService.shared }
     @EnvironmentObject private var account: AccountStore
 
     @ViewBuilder
@@ -880,9 +914,11 @@ struct TrackListView: View {
     }
 
     private func rows(in range: Range<Int>) -> some View {
-        ForEach(range.map { (index: $0, track: tracks[$0]) }, id: \.track.id) { index, _ in
+        // Keep stable song IDs without materializing a copy of every Track.
+        let rows = range.lazy.map { [tracks] in (index: $0, id: tracks[$0].id) }
+        return ForEach(rows, id: \.id) { index, id in
             row(at: index)
-                .id(tracks[index].id)
+                .id(id)
         }
     }
 

@@ -17,7 +17,7 @@ struct PlaylistDetailView: View {
     @StateObject private var model: PlaylistContent
     @ObservedObject private var downloads = DownloadManager.shared
     // This page only sends playback commands; individual rows observe playback.
-    @ObservedObject private var player = PlayerService.shared
+    @EnvironmentObject private var player: PlayerService
     @EnvironmentObject private var account: AccountStore
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -425,7 +425,7 @@ struct PlaylistDetailView: View {
                             GeometryReader { geo in
                                 Color.clear.preference(
                                     key: HeaderStuckKey.self,
-                                    value: geo.frame(in: .named("playlistScroll")).minY
+                                    value: geo.frame(in: .named("playlistScroll")).minY <= 1
                                 )
                             }
                         }
@@ -456,8 +456,8 @@ struct PlaylistDetailView: View {
             }
         }
         #endif
-        .onPreferenceChange(HeaderStuckKey.self) { minY in
-            headerStuck = minY <= 1
+        .onPreferenceChange(HeaderStuckKey.self) { stuck in
+            headerStuck = stuck
         }
     }
 
@@ -1000,6 +1000,7 @@ struct PlaylistDetailView: View {
                 }
                 .buttonStyle(.pressable)
                 .disabled(playable.isEmpty)
+                .dualPlaylistMenu { PlayerService.shared.play(tracks: playable, source: .playlist(playlistID), context: .playlist(id: playlistID, name: detail.name)) }
 
                 if isPlaylistActionVisible("shuffle") {
                     shuffleButton(detail)
@@ -1139,6 +1140,7 @@ struct PlaylistDetailView: View {
             }
             .buttonStyle(.pressable)
             .disabled(playable.isEmpty)
+            .dualPlaylistMenu { PlayerService.shared.play(tracks: playable, source: .playlist(playlistID), context: .playlist(id: playlistID, name: detail.name)) }
 
             #if os(iOS)
             if isPlaylistActionVisible("shuffle") {
@@ -1423,7 +1425,7 @@ struct PlaylistDetailView: View {
 struct PlaylistLocateButton: View {
     let trackIDs: Set<Int>
     let locate: (Int) -> Void
-    @ObservedObject private var player = PlayerService.shared
+    @EnvironmentObject private var player: PlayerService
 
     private var isVisible: Bool {
         guard let id = player.currentTrack?.id else { return false }
@@ -1529,9 +1531,9 @@ struct PlaylistActionSettingsSheet: View {
 
 /// 滚动内容相对 `playlistScroll` 坐标系的 minY。
 private struct HeaderStuckKey: PreferenceKey {
-    static var defaultValue: CGFloat = .greatestFiniteMagnitude
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = min(value, nextValue())
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
     }
 }
 

@@ -2266,6 +2266,7 @@ struct LandscapePlayerColumns<Metadata: View, Actions: View, Lyrics: View>: View
                 } else {
                     GeometryReader { viewport in
                         lyrics(viewport.size.height)
+                            .environment(\.playerLyricsAlignmentOverride, .left)
                             .frame(width: viewport.size.width, height: viewport.size.height)
                             .clipped()
                             .contentShape(Rectangle())
@@ -2460,10 +2461,10 @@ private struct CompactSecondaryControls: View {
     @EnvironmentObject private var player: PlayerService
     @EnvironmentObject private var settings: SettingsManager
 
-    // 自建玻璃固定使用白色图标和深色材质，选中时保留平台强调色。
+    // 自建玻璃固定使用黑色图标和浅色材质，选中时保留平台强调色。
     @AppStorage("customGlass") private var customGlass = false
-    private var lightBackdrop: Bool { !customGlass && backdropInk == Color.black }
-    private var buttonInk: Color { customGlass ? .white : (backdropInk ?? .white).opacity(0.72) }
+    private var lightBackdrop: Bool { customGlass || backdropInk == Color.black }
+    private var buttonInk: Color { customGlass ? .black : (backdropInk ?? .white).opacity(0.72) }
     private var selectedInk: Color { lightBackdrop ? Theme.accentDeep : Theme.accent }
     @Binding var showsVolumeControl: Bool
     let showsLyrics: Bool
@@ -2486,11 +2487,11 @@ private struct CompactSecondaryControls: View {
         if landscapeSpacing != nil {
             icon()
                 .font(.system(size: 20, weight: .medium))
-                .foregroundStyle(.white.opacity(selected ? 1 : 0.65))
+                .foregroundStyle((backdropInk ?? .white).opacity(selected ? 1 : 0.72))
                 .frame(width: 44, height: 44)
                 .background {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(.white.opacity(selected ? 0.16 : 0))
+                    Circle()
+                        .fill((backdropInk ?? .white).opacity(selected ? 0.18 : 0))
                         .padding(3)
                 }
                 .contentShape(Rectangle())

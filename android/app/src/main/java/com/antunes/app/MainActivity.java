@@ -19,6 +19,7 @@ public class MainActivity extends Activity {
     private final MobileUpdater mobileUpdater = new MobileUpdater(this);
     android.widget.FrameLayout rootContainer;
     WebView web;
+    private VideoWallpaper videoWallpaper;
     WebView qqEmbeddedWeb;
     MusicApi api;
     PlaybackSources playbackSources;
@@ -65,6 +66,7 @@ public class MainActivity extends Activity {
         try{getWindow().setNavigationBarContrastEnforced(false);}catch(Throwable ignored){}
         rootContainer=new android.widget.FrameLayout(this);
         setContentView(rootContainer);
+        videoWallpaper = new VideoWallpaper(this);
         rootContainer.setOnApplyWindowInsetsListener((v,wi)->{applySafeAreaInsets(wi);return wi;});
         initMainWebView();
         if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.TIRAMISU){
@@ -276,7 +278,7 @@ public class MainActivity extends Activity {
         }catch(Throwable e){try{out.put(new JSONObject().put("platform","extra").put("accountId","").put("error",e.getMessage()==null?"其他平台收藏同步失败":e.getMessage()));}catch(JSONException ignored){}}
         return out;
     }
-    private void reply(String id,Object data,String error){
+    void reply(String id,Object data,String error){
         try{JSONObject result=new JSONObject().put("id",id).put("data",data==null?JSONObject.NULL:data).put("error",error==null?JSONObject.NULL:error);evaluate("window.dispatchEvent(new CustomEvent('native-reply',{detail:"+result+"}));");}catch(JSONException ignored){}
     }
     void evaluate(String js){ui.post(()->{if(!destroyed&&web!=null)web.evaluateJavascript(js,null);});}
@@ -289,9 +291,108 @@ public class MainActivity extends Activity {
         CharSequence text=clip.getItemAt(0).coerceToText(this);
         return text==null?"":text.toString().trim();
     }
-    void emitState(){PlaybackService s=PlaybackService.current;if(s!=null)evaluate("window.dispatchEvent(new CustomEvent('playback',{detail:"+s.state()+"}));");}
-    final Runnable tick=new Runnable(){public void run(){if(destroyed)return;emitState();ui.postDelayed(this,500);}};
+    // Ordinary queues are replaced as a unit, except removal (length changes).
+    // Never reuse the radio projection, which can change without replacing queue.
+    private java.lang.ref.WeakReference<JSONArray> sentQueue = new java.lang.ref.WeakReference<>(null);
+    private int sentLength, sentIndex;
+    private long queueRevision;
+    void emitState() { emitState(false); }
+
+    private JSONObject savedDeck(int slot) throws JSONException {
+        SharedPreferences p=getSharedPreferences(PlaybackService.stateName(slot),MODE_PRIVATE);
+        return new JSONObject().put("queue",new JSONArray(p.getString("queue","[]")))
+            .put("index",p.getInt("index",0)).put("mode",p.getString("mode","list"))
+            .put("playing",false).put("savedPlaying",p.getBoolean("playing",false))
+            .put("deckPlaying",false).put("level",p.getFloat("deckVolume",1f))
+            .put("position",p.getInt("position",0)).put("duration",0).put("deck",slot)
+            .put("loading",false).put("error","").put("live",false).put("fm",false);
+    }
+
+    private JSONObject phoneSnapshot() throws JSONException {
+        PlaybackService.Engine active = PlaybackService.current;
+        if (active != null) return active.phoneState();
+        SharedPreferences p=getSharedPreferences("dualPlayback",MODE_PRIVATE);
+        int main=p.getInt("main",0);
+        boolean enabled=p.getBoolean("enabled",false);
+        int focus=enabled?p.getInt("focus",main):main;
+        JSONObject state=savedDeck(focus).put("dual",enabled).put("mainDeck",main);
+        if(enabled){
+            JSONObject peer=savedDeck(1-focus);
+            JSONArray queue=(JSONArray)peer.remove("queue");
+            peer.put("track",queue.optJSONObject(peer.optInt("index")));
+            state.put("peer",peer);
+        } else state.put("peer",JSONObject.NULL);
+        return state;
+    }
+
+    private void configureDecks(String id,JSONObject args){
+        try {
+            SharedPreferences p=getSharedPreferences("dualPlayback",MODE_PRIVATE);
+            boolean enabled=args.optBoolean("enabled",p.getBoolean("enabled",false));
+            int main=p.getInt("main",0);
+            if (enabled && args.optBoolean("swap")) main=1-main;
+            int focus=enabled && args.optInt("focus",p.getInt("focus",main))==1 ? 1 : enabled?0:main;
+            p.edit().putBoolean("enabled",enabled).putInt("main",main).putInt("focus",focus).apply();
+            PlaybackService host=PlaybackService.instance;
+            if(host!=null)host.configure(enabled,main,focus);
+            sentQueue.clear();
+            reply(id,phoneSnapshot(),null);
+        }catch(Exception e){reply(id,null,"切换播放器失败");}
+    }
+
+
+    private void emitState(boolean periodic) {
+        PlaybackService.Engine service = PlaybackService.current;
+        if (service == null) return;
+        JSONObject state = service.phoneState();
+        JSONArray queue = state.optJSONArray("queue");
+        int index = state.optInt("index");
+        boolean reusable = queue != null && !state.optBoolean("fm");
+        boolean unchanged = periodic && reusable && queue == sentQueue.get()
+            && queue.length() == sentLength && index == sentIndex;
+        if (unchanged) {
+            state.remove("queue");
+        } else {
+            sentQueue = new java.lang.ref.WeakReference<>(reusable ? queue : null);
+            sentLength = queue == null ? 0 : queue.length();
+            sentIndex = index;
+            queueRevision++;
+        }
+        // Page loads and service broadcasts always supply a complete snapshot.
+        evaluate("window.dispatchEvent(new CustomEvent('playback',{detail:{..."+state+
+            ",queueRevision:"+queueRevision+"}}));");
+    }
+    final Runnable tick=new Runnable(){public void run(){if(destroyed)return;emitState(true);ui.postDelayed(this,500);}};
     class Bridge{
+        @JavascriptInterface public void wallpaperSlot(String slot, boolean foreground) {
+            ui.post(() -> { if (!destroyed) videoWallpaper.show(slot, foreground); });
+        }
+        private String carTransfer;
+        private StringBuilder carData;
+        private synchronized void carLibraryPart(JSONObject part) throws JSONException {
+            if (!CarBrowserService.enabled(MainActivity.this)) return;
+            int start = part.getInt("start");
+            String transfer = part.getString("transfer");
+            if (start == 0) { carTransfer = transfer; carData = new StringBuilder(); }
+            if (!transfer.equals(carTransfer) || carData == null || start != carData.length()
+                || start > 16000000) throw new JSONException("车载歌单传输中断");
+            carData.append(part.getString("part"));
+            if (part.getBoolean("last")) {
+                StringBuilder complete = carData;
+                carData = null;
+                CarBrowserService.updateLibrary(MainActivity.this,new JSONObject(complete.toString()));
+            }
+        }
+        @JavascriptInterface public void deckVolume(int slot,double volume){
+            if ((slot!=0&&slot!=1)||!Double.isFinite(volume))return;
+            ui.post(()->{
+                float level=(float)Math.max(0,Math.min(1,volume));
+                PlaybackService host=PlaybackService.instance;
+                PlaybackService.Engine target=host==null?null:host.deck(slot);
+                if(target!=null)target.setLevel(level);
+                else getSharedPreferences(PlaybackService.stateName(slot),MODE_PRIVATE).edit().putFloat("deckVolume",level).apply();
+            });
+        }
         // Eight normalized meter values only; PCM never leaves the audio pipeline.
         @JavascriptInterface public String artworkLevels(){return ArtworkSpectrum.read();}
         @JavascriptInterface public void call(String id,String operation,String raw){
@@ -325,7 +426,17 @@ public class MainActivity extends Activity {
             network.execute(()->{try{
                 JSONObject a=new JSONObject(raw);Object result=new JSONObject();
                 switch(operation){
-                    case "status":result=api.status();break;
+                    case "status":result=api.status().put("dualSupported",true).put("androidAuto",CarBrowserService.enabled(MainActivity.this))
+                        .put("wallpaperVideos",videoWallpaper.slots());break;
+                    case "pickVideoWallpaper":ui.post(()->videoWallpaper.pick(id,a.optString("slot")));return;
+                    case "clearVideoWallpaper":ui.post(()->videoWallpaper.clear(id,a.optString("slot")));return;
+                    case "androidAuto":
+                        result=CarBrowserService.setEnabled(MainActivity.this,a.getBoolean("enabled"));
+                        break;
+                    case "carLibraryPart":carLibraryPart(a);break;
+                    case "carLibrary":
+                        CarBrowserService.updateLibrary(MainActivity.this,a);
+                        break;
                     case "playbackSources":result=playbackSourceSettings();break;
                     case "playbackSourceOptions":{
                         playbackSources.setOptions(a);result=playbackSourceSettings();break;
@@ -355,6 +466,7 @@ public class MainActivity extends Activity {
                                 .putExtra("trackId", track.optLong("id"))
                                 .putExtra("trackJson", track.toString())
                                 .putExtra("customQuality", CustomSourceManager.tokenToAntunesQuality(a.optJSONObject("candidate").optString("token")));
+                        if (a.has("deck")) switchIntent.putExtra("deck",a.optInt("deck"));
                         if (stream != null) {
                             switchIntent.putExtra("customUrl", stream.url)
                                     .putExtra("customServed", stream.quality)
@@ -703,10 +815,11 @@ public class MainActivity extends Activity {
                     case "qqSubscribePlaylist":result=qqAuth.subscribePlaylist(a.getString("id"),a.optBoolean("subscribe",true));break;
                     case "qqCollections":result=qqAuth.fetchCollections();break;
                     case "qqLikeComment":result=qqAuth.likeComment(a.getLong("songId"),a.getString("commentId"),a.optBoolean("like",true));break;
+                    case "refreshPlaybackSnapshot":ui.post(MainActivity.this::emitState);break;
+                    case "dualPlayer":ui.post(()->configureDecks(id,a));return;
                     case "state":
-                        if(PlaybackService.current!=null)result=PlaybackService.current.state();
-                        else {android.content.SharedPreferences p=getSharedPreferences("player",MODE_PRIVATE);result=new JSONObject().put("queue",new JSONArray(p.getString("queue","[]"))).put("index",p.getInt("index",0)).put("mode",p.getString("mode","list")).put("playing",p.getBoolean("playing",false)).put("position",p.getInt("position",0)).put("duration",0);}
-                        break;
+                        ui.post(()->{try{reply(id,phoneSnapshot(),null);}catch(Exception e){reply(id,null,"播放状态读取失败");}});
+                        return;
                     case "control":ui.post(()->{if(requestSession==api.sessionEpoch())control(a);});break;
                     // 音质七档（与 MeloX 一致）：写进偏好，播放时按档位请求，
                     // 拿不到会自动往下降。
@@ -741,28 +854,28 @@ public class MainActivity extends Activity {
                             .putFloat("mixConfidence", mixConfidence)
                             .putString("mixFallback", mixFallback)
                             .apply();
-                        ui.post(() -> { if (PlaybackService.current != null) PlaybackService.current.mixConfigChanged(); });
+                        ui.post(() -> { if (PlaybackService.current != null) PlaybackService.current.host.each(PlaybackService.Engine::mixConfigChanged); });
                         break;
                     }
                     case "quality":getSharedPreferences("player",MODE_PRIVATE).edit().putString("quality",MusicApi.normalizeQuality(a.optString("value"))).apply();break;
                     case "qualityWifi":{
                         SharedPreferences p=getSharedPreferences("player",MODE_PRIVATE);
                         p.edit().putString("qualityWifi",MusicApi.normalizeQuality(a.optString("value"))).apply();
-                        p.edit().putString("quality",PlaybackService.effectivePlaybackQuality(MainActivity.this)).apply();
-                        result=new JSONObject().put("cellular",PlaybackService.isCellularNetwork(MainActivity.this));
+                        p.edit().putString("quality",PlaybackService.Engine.effectivePlaybackQuality(MainActivity.this)).apply();
+                        result=new JSONObject().put("cellular",PlaybackService.Engine.isCellularNetwork(MainActivity.this));
                         break;
                     }
                     case "qualityCellular":{
                         SharedPreferences p=getSharedPreferences("player",MODE_PRIVATE);
                         p.edit().putString("qualityCellular",MusicApi.normalizeQuality(a.optString("value"))).apply();
-                        p.edit().putString("quality",PlaybackService.effectivePlaybackQuality(MainActivity.this)).apply();
-                        result=new JSONObject().put("cellular",PlaybackService.isCellularNetwork(MainActivity.this));
+                        p.edit().putString("quality",PlaybackService.Engine.effectivePlaybackQuality(MainActivity.this)).apply();
+                        result=new JSONObject().put("cellular",PlaybackService.Engine.isCellularNetwork(MainActivity.this));
                         break;
                     }
                     case "downloadQuality":getSharedPreferences("player",MODE_PRIVATE).edit().putString("download_quality",MusicApi.normalizeQuality(a.optString("value"))).apply();break;
                     case "eq":
                         JSONArray bands=a.getJSONArray("bands");if(bands.length()!=10)throw new Exception("音效参数无效");for(int n=0;n<10;n++)if(Math.abs(bands.getInt(n))>12)throw new Exception("音效参数无效");
-                        getSharedPreferences("player",MODE_PRIVATE).edit().putString("eq",bands.toString()).putBoolean("eqEnabled",a.optBoolean("enabled")).apply();ui.post(()->{if(PlaybackService.current!=null)PlaybackService.current.applyEQ();});break;
+                        getSharedPreferences("player",MODE_PRIVATE).edit().putString("eq",bands.toString()).putBoolean("eqEnabled",a.optBoolean("enabled")).apply();ui.post(()->{if(PlaybackService.current!=null)PlaybackService.current.host.each(PlaybackService.Engine::applyEQ);});break;
                     case "downloads":result=downloads();break;
                     case "saveLyric":saveLyric(a.getString("id"),a.getString("text"));break;
                     case "lyric":result=readLyric(a.getString("id"));break;
@@ -814,7 +927,7 @@ public class MainActivity extends Activity {
                         ui.post(() -> {
                             getSharedPreferences("player", MODE_PRIVATE).edit()
                                 .putBoolean("allowConcurrentPlayback", enabled).apply();
-                            if (PlaybackService.current != null) PlaybackService.current.setConcurrentPlayback(enabled);
+                            if (PlaybackService.current != null) PlaybackService.current.host.each(deck->deck.setConcurrentPlayback(enabled));
                         });
                         break;
                     }
@@ -841,7 +954,7 @@ public class MainActivity extends Activity {
                         }
                         break;
                     }
-                    case "theme":ui.post(()->{if(destroyed||web==null)return;boolean dark=a.optBoolean("dark");getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION|(dark?0:View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR));web.setBackgroundColor(dark?Color.rgb(18,18,20):Color.WHITE);});break;
+                    case "theme":ui.post(()->{if(destroyed||web==null)return;boolean dark=a.optBoolean("dark");getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION|(dark?0:View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR));videoWallpaper.theme(dark);});break;
                     case "moveToBack":ui.post(()->moveTaskToBack(true));break;
                     // 关于页的版本号：跟着 build.gradle 的 versionName 走，不再写死在 JS 里。
                     case "appVersion":
@@ -890,6 +1003,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int code,int result,Intent data){
         super.onActivityResult(code,result,data);
+        if(code==VideoWallpaper.REQUEST){videoWallpaper.picked(result,data);return;}
         if(code==WEB_FILE_CHOOSER_REQUEST){
             if(webFileChooserCallback!=null){
                 android.net.Uri[] picked=null;
@@ -1014,9 +1128,11 @@ public class MainActivity extends Activity {
     private void resetPlaybackAfterAccountChange() {
         downloadAccountRevision.incrementAndGet();
         playbackSources.setScope(currentPlaybackScope());
-        PlaybackService playback = PlaybackService.current;
+        PlaybackService.Engine playback = PlaybackService.current;
         if (playback != null) playback.clearForAccountChange();
-        else getSharedPreferences("player", MODE_PRIVATE).edit().remove("queue").remove("index").remove("position").apply();
+        else if (PlaybackService.instance != null) PlaybackService.instance.clearAccount();
+        else for(int slot=0;slot<2;slot++) getSharedPreferences(PlaybackService.stateName(slot), MODE_PRIVATE)
+            .edit().remove("queue").remove("index").remove("position").remove("playing").apply();
     }
 
     private static final String QUEUE_DIR = "playback_queue";
@@ -1051,8 +1167,23 @@ public class MainActivity extends Activity {
 
     void control(JSONObject a){
         String action=a.optString("action");
-        if(!Set.of("radio","radioTrash","radioInsert","radioJump","queue","replaceQueue","toggle","pause","next","previous","seek","mode","sleep","remove","reload","resumeCached").contains(action))return;
+        if(!Set.of("both","radio","radioTrash","radioInsert","radioJump","queue","replaceQueue","toggle","pause","next","previous","seek","mode","sleep","remove","reload","resumeCached").contains(action))return;
+        if (PlaybackService.current == null && a.has("deck") && ("mode".equals(action) || "seek".equals(action))) {
+            int slot = a.optInt("deck") == 1 ? 1 : 0;
+            SharedPreferences.Editor edit = getSharedPreferences(PlaybackService.stateName(slot),MODE_PRIVATE).edit();
+            if ("mode".equals(action)) edit.putString("mode",a.optString("mode","list"));
+            else edit.putInt("position",Math.max(0,a.optInt("value")));
+            edit.apply();
+            PlaybackService host = PlaybackService.instance;
+            PlaybackService.Engine target = host == null ? null : host.deck(slot);
+            if (target != null) {
+                if ("mode".equals(action)) target.mode = a.optString("mode","list");
+                else target.seek(a.optLong("value"));
+            }
+            return;
+        }
         Intent intent=new Intent(this,PlaybackService.class).putExtra("action",action).putExtra("value",a.optLong("value",0)).putExtra("mode",a.optString("mode","list"));
+        if(a.has("deck"))intent.putExtra("deck",a.optInt("deck"));
         if(action.equals("queue")||action.equals("replaceQueue")||action.equals("radioInsert")){
             JSONArray q=a.optJSONArray("queue");
             if(q==null||q.length()==0)return;
@@ -1071,7 +1202,8 @@ public class MainActivity extends Activity {
             intent.putExtra("radioPlatform",platform).putExtra("sceneMode",a.optString("sceneMode","default"))
                   .putExtra("sceneId",a.optInt("sceneId",-1));
         }
-        if(PlaybackService.current==null&&!action.equals("queue")&&!action.equals("radio"))return;
+        if(PlaybackService.current==null&&!action.equals("queue")&&!action.equals("radio")
+            && !("both".equals(action)||(("toggle".equals(action)||"previous".equals(action)||"next".equals(action))&&getSharedPreferences("dualPlayback",MODE_PRIVATE).getBoolean("enabled",false))))return;
         if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},11);
         try{startForegroundService(intent);}catch(Exception e){evaluate("window.dispatchEvent(new CustomEvent('native-error',{detail:'播放服务启动失败'}));");}
     }
@@ -1132,8 +1264,8 @@ public class MainActivity extends Activity {
     }
     // Serialize with download() so its local source is never removed mid-copy.
     private synchronized void clearSongCache() throws Exception {
-        PlaybackService.clearSongCache(this);
-        PlaybackService service = PlaybackService.current;
+        PlaybackService.Engine.clearSongCache(this);
+        PlaybackService.Engine service = PlaybackService.current;
         String url = service == null ? null : service.lastPlayedUrl;
         customSources.clearCachedAudio(url == null ? null : android.net.Uri.parse(url).getPath());
     }
@@ -1209,7 +1341,7 @@ public class MainActivity extends Activity {
         java.util.Map<String,String> extraHeaders=null;
         boolean usingCustom = sourceMode == PlaybackSources.Mode.CUSTOM;
         boolean usingMember = sourceMode == PlaybackSources.Mode.ACCOUNTS;
-        PlaybackService.ActivePlaybackStream playing = PlaybackService.current != null ? PlaybackService.current.activeStream : null;
+        PlaybackService.Engine.ActivePlaybackStream playing = PlaybackService.current != null ? PlaybackService.current.activeStream : null;
         boolean reusedPlaying = allowReuse && playing != null && playing.trackId == id && !playing.preview
                 && playing.url != null && !playing.url.isEmpty()
                 && OfflineDownload.sameLevel(playing.quality, quality)
@@ -1560,14 +1692,20 @@ public class MainActivity extends Activity {
     @Override public void onBackPressed(){
         handleSystemBack();
     }
+    @Override protected void onPause(){
+        if(videoWallpaper!=null)videoWallpaper.resumed(false);
+        super.onPause();
+    }
     @Override protected void onResume(){
         super.onResume();
+        if(videoWallpaper!=null)videoWallpaper.resumed(true);
         mobileUpdater.resume();
         if(qishuiPassport!=null)qishuiPassport.onHostResume();
         evaluate("window.dispatchEvent(new Event('app-foreground'))");
     }
     @Override protected void onDestroy(){
         destroyed=true;
+        if(videoWallpaper!=null)videoWallpaper.destroy();
         mobileUpdater.close();
         if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.TIRAMISU&&backInvokedCallback!=null){
             try{getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback((android.window.OnBackInvokedCallback)backInvokedCallback);}catch(Exception ignored){}

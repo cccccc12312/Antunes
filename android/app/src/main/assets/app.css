@@ -493,13 +493,15 @@ html{font-size:calc(16px * var(--ui-font-scale,1))}*{box-sizing:border-box;-webk
 /* Landscape shares iOS's split layout; portrait keeps its original player. */
 .np-land-close,.np-land-track,.np-land-controls{display:none}
 @media (orientation:landscape){
+  /* 仅覆盖横屏播放页，保留根节点上的竖屏设置与底栏歌词对齐。 */
+  #overlay .now-playing{--lyric-page-align:left;--lyric-page-origin:left}
   .now-playing.np-immersive{
     box-sizing:border-box;display:grid;
     background:radial-gradient(circle at top left,#ffffff1f,transparent 55%),linear-gradient(135deg,var(--np-land-primary,#35393a),var(--np-land-secondary,#171a1a));
   }
   .now-playing .np-backdrop{opacity:.55;filter:blur(70px) saturate(.85) brightness(.6)}
   .now-playing.np-land-palette .np-backdrop{display:none}
-  .now-playing .np-head,.now-playing .np-grab,.now-playing .np-dots,.now-playing .np-controls,.now-playing .np-bottom{display:none}
+  .now-playing .np-head,.now-playing .np-dots,.now-playing .np-controls,.now-playing .np-bottom{display:none}
   #overlay .now-playing.np-immersive{
     --np-side:clamp(16px,3vw,32px);
     --land-top:max(16px,var(--safe-top),env(safe-area-inset-top));
@@ -509,7 +511,13 @@ html{font-size:calc(16px * var(--ui-font-scale,1))}*{box-sizing:border-box;-webk
     column-gap:clamp(16px,4vw,44px);
     padding:0 max(var(--np-side),env(safe-area-inset-right)) 0 max(var(--np-side),env(safe-area-inset-left));
   }
-  .now-playing.np-immersive :is(.np-seek,.np-am-controls-dock,.np-head,.np-am-meta-row,.np-grab,.np-dots,.np-controls,.np-bottom){display:none!important}
+  .now-playing.np-immersive :is(.np-seek,.np-am-controls-dock,.np-head,.np-am-meta-row,.np-dots,.np-controls,.np-bottom){display:none!important}
+  /* 独立于歌词网格，横屏拖动把手不占用任何行高。 */
+  #overlay .now-playing > #np-grab{
+    position:absolute;top:0;left:50%;transform:translateX(-50%);z-index:4;
+    display:flex;align-items:flex-start;justify-content:center;width:min(180px,36vw);height:44px;
+    padding:5px 0 0;touch-action:none;pointer-events:auto
+  }
   .now-playing .np-land-track{grid-area:1/1;margin-block:var(--land-top) var(--land-bottom);display:flex;flex-direction:column;align-items:center;justify-content:center;min-width:0;min-height:0;gap:14px;container-type:size}
   .np-land-cover{position:relative;margin-block:auto;width:min(480px,calc(100% - 12px),calc(100vh - 120px));width:min(480px,calc(100cqw - 12px),calc(100cqh - 74px));aspect-ratio:1;flex:none;transition:transform .42s cubic-bezier(.2,.8,.2,1)}
   .np-land-cover.paused{transform:scale(.84)}
@@ -539,8 +547,10 @@ html{font-size:calc(16px * var(--ui-font-scale,1))}*{box-sizing:border-box;-webk
   .now-playing .np-land-controls button{pointer-events:auto;filter:drop-shadow(0 1px 3px #0005)}
   .now-playing :is(.np-land-controls,.np-land-meta) button,.now-playing .np-land-close{display:grid;place-items:center;flex:none;width:44px;height:44px;padding:0;border:0;background:none;color:white;border-radius:10px}
   .now-playing .np-land-controls button{flex:0 1 44px;min-width:0}
-  .now-playing .np-land-tools button{color:#ffffffa6}
-  .now-playing .np-land-tools button[aria-pressed=true]{color:white;background:#ffffff29}
+  .now-playing .np-land-tools{--tool-ink:255,255,255}
+  :root:not([data-glass=off]) .now-playing.artwork-flow.flow-ready:not(.np-motion-active)[data-backdrop-ink=black] .np-land-tools{--tool-ink:0,0,0}
+  .now-playing .np-land-tools button{color:rgba(var(--tool-ink),.72);border-radius:50%}
+  .now-playing .np-land-tools button[aria-pressed=true]{color:rgb(var(--tool-ink));background:radial-gradient(circle closest-side,rgba(var(--tool-ink),.18) 85%,transparent 88%)}
   .now-playing :is(.np-land-controls,.np-land-meta) button svg,.np-land-close svg{width:22px;height:22px}
   .np-land-meta button svg[data-icon=starFill]{color:white}
   .now-playing .np-land-transport .play-main svg{width:28px;height:28px}
@@ -1752,3 +1762,71 @@ html[data-libwall=on]:not([data-libwall-all=on]) body:has(>#page[data-route=libr
   .playlist-nav-actions .playlist-action-display{display:none}
   .playlist-nav-leading,.playlist-nav-actions{width:44px}
 }
+
+/* Reveal the native video only after its first frame. Keep the image wallpaper's contrast veil. */
+html[data-wall-playing]{background:transparent}
+html[data-wall-playing] body{
+  background:linear-gradient(180deg,rgba(248,249,251,.20),rgba(248,249,251,.38))!important
+}
+html[data-theme=dark][data-wall-playing] body{
+  background:linear-gradient(180deg,rgba(12,13,16,.28),rgba(12,13,16,.46))!important
+}
+html[data-wall-playing] #page[data-route]{background:transparent}
+
+/* 双播放器共用右侧控制列，歌曲标题优先收缩。 */
+body.dual-playing:not(.chrome-hidden) #page{padding-bottom:calc(var(--safe-bottom) + 146px)!important}
+#chrome.dual-dock{display:grid;grid-template-columns:minmax(0,1fr) 56px;gap:7px 8px;align-items:center;max-width:680px;margin-inline:auto;pointer-events:auto}
+body.chrome-hidden #chrome.dual-dock{display:none}
+#chrome.dual-dock .select-bar{grid-column:1/-1;min-width:0}
+#chrome.dual-dock .deck-row,#chrome.dual-dock .deck-side{height:56px;border-radius:32px;background-color:color-mix(in srgb,var(--bg) 80%,transparent);color:var(--ink)}
+.deck-row{display:flex;align-items:center;padding:0 5px 0 9px;min-width:0}
+.deck-row.chosen{outline:1.5px solid color-mix(in srgb,var(--accent) 55%,transparent);outline-offset:-1.5px}
+.deck-info{flex:1;display:flex;gap:8px;align-items:center;min-width:0;text-align:left;height:100%;padding:0 5px 0 0;color:inherit}
+.deck-art{width:40px;height:40px;flex:none;border-radius:11px;object-fit:cover;display:grid;place-items:center;background:var(--group);overflow:hidden}
+.deck-copy{flex:1;min-width:0;display:grid;gap:2px}
+.deck-copy strong,.deck-copy small{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;line-height:1.24}
+.deck-copy strong{font-size:.9rem;font-weight:600}
+.deck-copy small{font-size:.74rem;color:var(--secondary)}
+.chosen .deck-copy b{color:var(--accent)}
+.deck-copy i,.deck-copy em{display:block;height:2px;border-radius:2px;background:var(--line)}
+.deck-copy em{transform-origin:left;background:var(--accent)}
+#chrome .deck-row .round{width:42px;flex:0 0 42px;height:48px}
+#chrome.dual-dock .deck-side{display:grid;place-items:center;width:56px}
+#chrome.dual-dock .deck-both{background:var(--accent);color:white}
+.deck-level{display:grid;grid-template-columns:auto 1fr 44px;align-items:center;gap:10px;margin:18px 0;font-size:.88rem}
+.deck-level input{width:100%;min-width:0;accent-color:var(--accent)}
+.deck-level output{text-align:right;font-variant-numeric:tabular-nums}
+
+/* Safari 与竖式底栏共用迷你播放器和板块顺序。 */
+#chrome:is(.vertical-dock,.safari-dock){max-width:640px;margin-inline:auto;flex-direction:column;pointer-events:none}
+#chrome .dock-line{display:flex;align-items:center;justify-content:flex-end;gap:8px;min-width:0;width:100%}
+#chrome .dock-line .mini{flex:1;min-width:0;overflow:hidden;gap:3px}
+#chrome .dock-circle{width:54px;height:54px;flex:none;display:grid;place-items:center;border-radius:50%;background-color:color-mix(in srgb,var(--bg) 80%,transparent);color:var(--accent);pointer-events:auto}
+#chrome .dock-circle svg{width:24px;height:24px}
+#chrome.safari-dock .dock-circle{width:48px;height:48px;display:none}
+#chrome.safari-dock .mini{min-height:48px;padding:4px 7px 4px 10px;gap:6px}
+#chrome.safari-dock .mini-cover{width:36px;height:36px;border-radius:9px}
+#chrome.safari-dock .mini-queue,#chrome.safari-dock.compact-dock .mini .round:not(.mini-toggle),#chrome.safari-dock.compact-dock .tabs{display:none}
+#chrome.safari-dock .tabs{flex:auto;width:100%;min-width:0}
+#chrome.safari-dock .tab{min-width:0;flex:1;gap:2px}
+#chrome.safari-dock .tab span{display:block;white-space:nowrap}
+#chrome.safari-dock.compact-dock .dock-circle{display:grid}
+#chrome.safari-dock .safari-last{color:var(--ink)}
+#chrome .safari-last .avatar-button-img{width:34px;height:34px;object-fit:cover;border-radius:50%}
+#chrome.vertical-dock{--rail-bottom:62px;--rail-right:-4px}
+#chrome.dual-dock{--rail-bottom:127px;--rail-right:-3px}
+#chrome.dual-dock .rail-trigger{justify-self:center}
+#chrome:has(.select-bar){--rail-extra:64px}
+#chrome:is(.vertical-dock,.dual-dock) .rail-dismiss,#chrome:is(.vertical-dock,.dual-dock) .tabs{display:none}
+#chrome:is(.vertical-dock,.dual-dock).rail-open .rail-dismiss{display:block;position:fixed;inset:0;background:transparent;pointer-events:auto;z-index:1}
+#chrome:is(.vertical-dock,.dual-dock).rail-open .tabs{position:absolute;bottom:calc(var(--rail-bottom) + var(--rail-extra,0px));right:var(--rail-right);display:flex;flex-direction:column;width:62px;height:auto;max-height:calc(100vh - var(--safe-bottom) - var(--safe-top) - var(--rail-bottom) - var(--rail-extra,0px) - 22px);overflow-y:auto;overscroll-behavior:contain;pointer-events:auto;transform-origin:bottom;z-index:2}
+#chrome:is(.vertical-dock,.dual-dock) .tab{width:54px;height:54px;flex:0 0 54px;min-width:0;gap:2px}
+#chrome .rail-trigger{position:relative;z-index:2}
+#chrome.vertical-dock.rail-open .mini{pointer-events:none}
+@media(max-width:375px){#chrome.vertical-dock .mini-queue{display:none}}
+@media(prefers-reduced-motion:no-preference){
+  #chrome.rail-enter .tabs{animation:dock-rail-in .24s cubic-bezier(.22,.82,.26,1)}
+  #chrome.safari-dock .tabs,#chrome.safari-dock.compact-dock .dock-line{animation:dock-line-in .22s ease-out}
+}
+@keyframes dock-rail-in{from{opacity:0;transform:scale(.62)}}
+@keyframes dock-line-in{from{opacity:0;transform:translateY(9px)}}
