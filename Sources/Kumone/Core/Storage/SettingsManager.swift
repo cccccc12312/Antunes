@@ -377,6 +377,7 @@ final class SettingsManager: ObservableObject {
         static let lyricsFontName = "settings.lyricsFontName"
         static let lyricProgressFillEnabled = "settings.lyricProgressFillEnabled"
         static let lyricProgressFillOpacity = "settings.lyricProgressFillOpacity"
+        static let resolveWatchdogSeconds = "settings.resolveWatchdogSeconds"
         static let lyricsFontDisplayName = "settings.lyricsFontDisplayName"
         static let playerCustomInk = "settings.playerCustomInk.v1"
         static let lyricsColor = "settings.lyricsColor"
@@ -722,7 +723,7 @@ final class SettingsManager: ObservableObject {
 
     /// 「播放时收起操控栏」：开着的时候，歌词页自然播放中把上一首/播放/下一首那排收起来，
     /// 一有操作（点歌词、切歌、暂停）就重新出现；关着就永远常驻。默认关。
-        /// 底栏歌词框的单曲进度填充：开关与填充强度（主题色不透明度）。
+    /// 底栏歌词框的单曲进度填充：开关与填充强度（主题色不透明度）。
     /// 默认开、16%，淡色铺背景不掩盖歌词；强度可在设置里调。
     static let lyricProgressFillOpacityRange: ClosedRange<Double> = 0.05...0.40
     @Published var lyricProgressFillEnabled: Bool {
@@ -734,6 +735,18 @@ final class SettingsManager: ObservableObject {
                               Self.lyricProgressFillOpacityRange.upperBound)
             if clamped != lyricProgressFillOpacity { lyricProgressFillOpacity = clamped; return }
             UserDefaults.standard.set(lyricProgressFillOpacity, forKey: Keys.lyricProgressFillOpacity)
+        }
+    }
+
+    /// 无源曲看门狗：切歌后等待出声的秒数，超时弹提示并自动跳下一首。
+    /// 默认 10 秒，可在设置里调（5–30 秒）。
+    static let resolveWatchdogSecondsRange: ClosedRange<Double> = 5...30
+    @Published var resolveWatchdogSeconds: Double {
+        didSet {
+            let clamped = min(max(resolveWatchdogSeconds, Self.resolveWatchdogSecondsRange.lowerBound),
+                              Self.resolveWatchdogSecondsRange.upperBound)
+            if clamped != resolveWatchdogSeconds { resolveWatchdogSeconds = clamped; return }
+            UserDefaults.standard.set(resolveWatchdogSeconds, forKey: Keys.resolveWatchdogSeconds)
         }
     }
 
@@ -1386,6 +1399,11 @@ final class SettingsManager: ObservableObject {
             max(defaults.object(forKey: Keys.lyricProgressFillOpacity) as? Double ?? 0.16,
                 Self.lyricProgressFillOpacityRange.lowerBound),
             Self.lyricProgressFillOpacityRange.upperBound
+        )
+        resolveWatchdogSeconds = min(
+            max(defaults.object(forKey: Keys.resolveWatchdogSeconds) as? Double ?? 10,
+                Self.resolveWatchdogSecondsRange.lowerBound),
+            Self.resolveWatchdogSecondsRange.upperBound
         )
         lyricsFontName = defaults.string(forKey: Keys.lyricsFontName) ?? ""
         // 单一颜色；旧版本按外观存了两份，启动时把任意一份非空的迁过来。
