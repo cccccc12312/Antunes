@@ -191,9 +191,9 @@ private struct IOSPlaybackWindow: View {
                     }
                 }
                 .padding(.top, 8)
+                .animation(.spring(duration: 0.3), value: toasts.current)
+                .animation(player.activeQishuiScene == nil ? .spring(duration: 0.35) : nil, value: player.miniPlayerTrack != nil)
             }
-            .animation(.spring(duration: 0.3), value: toasts.current)
-            .animation(player.activeQishuiScene == nil ? .spring(duration: 0.35) : nil, value: player.miniPlayerTrack != nil)
     }
 
     @StateObject private var wallpaperPlayer = WallpaperMoviePlayer()
@@ -217,16 +217,31 @@ private struct IOSPlaybackWindow: View {
     @ViewBuilder
     private var presentationContent: some View {
         if UIDevice.current.userInterfaceIdiom == .phone {
-            if #available(iOS 18.0, *) {
+            if #available(iOS 26.0, *) {
                 zoomNowPlayingRoot
             } else {
-                // iOS 16/17 used to slide the page up in place, inside a
-                // ZStack over the tabs. On iOS 17 that transition could stop
-                // part way, leaving the page stuck short of the top (#213), so
-                // these systems use the system cover too. Without the zoom
-                // there is no system swipe to close it, so the page keeps its
-                // own pull-down; what it uncovers is the cover's backdrop.
-                systemNowPlayingRoot(usesSystemInteractiveDismissal: false)
+                // 旧系统全屏 cover 拖动时可能移除下层主页。让主页一直留在原位，
+                // 只移动独立覆盖层，按完整窗口高度退出，避免改变底层布局。
+                appContent
+                    .allowsHitTesting(!player.showNowPlaying)
+                    .accessibilityHidden(player.showNowPlaying)
+                    .overlay {
+                        GeometryReader { geometry in
+                            ZStack {
+                                if player.showNowPlaying {
+                                    nowPlayingPresentation(usesSystemInteractiveDismissal: false)
+                                        .environment(\.colorScheme, .dark)
+                                        .transition(reduceTabMotion ? .opacity : .offset(
+                                            y: geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom
+                                        ))
+                                }
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .animation(reduceTabMotion ? nil : NowPlayingPresentationMetrics.presentationAnimation,
+                                       value: player.showNowPlaying)
+                        }
+                        .allowsHitTesting(player.showNowPlaying)
+                    }
             }
         } else {
             systemNowPlayingRoot(usesSystemInteractiveDismissal: true)
@@ -340,10 +355,10 @@ private struct IOSPlaybackWindow: View {
             .environmentObject(settings)
         }
         .modifier(NowPlayingLoginPresenter())
-        // A fullScreenCover sits above the root toast overlay, so re-host the
+        // The fullScreenCover sits above the root toast overlay, so re-host the
         // same ToastCenter on the page (#182).
         .overlay(alignment: .top) {
-            if let toast = toasts.current {
+            if usesSystemInteractiveDismissal, let toast = toasts.current {
                 ToastView(toast: toast)
                     .padding(.top, 8)
                     .transition(.move(edge: .top).combined(with: .opacity))
@@ -585,19 +600,31 @@ private struct IOSPlaybackWindow: View {
                 // （见 `renderedTabs` 的注释），露出的也是页面同色而不是窗口白。
                 Color.clear
                     .background(pageBackground(activeTab))
+                if libraryGlassOn {
+                    LibraryWallpaperBackground(
+                        portrait: libraryWallpaper,
+                        landscape: libraryWallpaperLandscape,
+                        enabled: libraryWallpaperAllTabs || activeTab == .library || departingTab == .library,
+                        engine: wallpaperPlayer,
+                        active: true,
+                        play: !showSettings && !player.showNowPlaying
+                            && (libraryWallpaperAllTabs || activeTab == .library)
+                            && binding(for: activeTab).wrappedValue.isEmpty
+                    )
+                }
                 if settings.showHome {
-                    page(.home, width: size.width) { tabStack(.home) { HomeView() } }
+                    page(.home, width: size.width) { tabStack(.home, sharedBackdrop: true) { HomeView() } }
                 }
                 if settings.showExplore {
-                    page(.explore, width: size.width) { tabStack(.explore) { ExploreView() } }
+                    page(.explore, width: size.width) { tabStack(.explore, sharedBackdrop: true) { ExploreView() } }
                 }
                 if settings.showFM {
-                    page(.fm, width: size.width) { tabStack(.fm) { FMView() } }
+                    page(.fm, width: size.width) { tabStack(.fm, sharedBackdrop: true) { FMView() } }
                 }
                 if settings.showSearch {
-                    page(.search, width: size.width) { tabStack(.search) { SearchView(query: "") } }
+                    page(.search, width: size.width) { tabStack(.search, sharedBackdrop: true) { SearchView(query: "") } }
                 }
-                page(.library, width: size.width) { tabStack(.library) { IOSLibraryView(showLogin: $showLogin) } }
+                page(.library, width: size.width) { tabStack(.library, sharedBackdrop: true) { IOSLibraryView(showLogin: $showLogin) } }
             }
             // 顶栏靠这个判断要不要换成渐进模糊；这里只取几何方向，和底栏
             // 的 `horizontal`（还要求有正在播放的歌）解耦。
@@ -657,6 +684,7 @@ private struct IOSPlaybackWindow: View {
                 }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                .animation(size.width > 0 && player.activeQishuiScene == nil ? AppAnimation.standard : nil, value: player.miniPlayerTrack != nil)
                 // 键盘可覆盖两条底栏，但不改变它们的位置或横竖布局。
                 .ignoresSafeArea(.keyboard, edges: .bottom)
                 .ignoresSafeArea(.container, edges: isLandscape ? .bottom : [])
@@ -665,7 +693,6 @@ private struct IOSPlaybackWindow: View {
             // 铺一层当前 tab 的底色并 ignore 安全区，才能和页面里一致。
             .background(pageBackground(activeTab).ignoresSafeArea())
         }
-        .animation(player.activeQishuiScene == nil ? AppAnimation.standard : nil, value: player.miniPlayerTrack != nil)
     }
 
     /// The bottom row, laid out the way Android's `.bar-row` does it. The two
@@ -727,6 +754,7 @@ private struct IOSPlaybackWindow: View {
                     // 不从上一首的进度回滑。
                     LyricProgressFill(clock: player.clock, duration: player.duration)
                         .id(player.miniPlayerTrack?.id)
+
                     LyricStripPill(morphing: morphing)
                         .opacity(folded ? 0 : 1)
                         .animation(nil, value: folded)
@@ -1057,32 +1085,47 @@ private struct IOSPlaybackWindow: View {
     @ViewBuilder
     private func tabStack<Content: View>(
         _ tab: IOSTab,
+        sharedBackdrop: Bool = false,
         @ViewBuilder _ content: () -> Content
     ) -> some View {
         NavigationStack(path: binding(for: tab)) {
             content()
                 .appDestinations()
                 .background {
-                    // 在导航栈内把壁纸放在不透明底色上，否则底色会盖住壁纸。
-                    ZStack {
-                        pageBackground(tab)
-                        if libraryGlassOn && (libraryWallpaperAllTabs || tab == .library) {
-                            // NavigationStack has an opaque backing. Counter the page translation
-                            // inside its clipped viewport, keeping the wallpaper in window coordinates.
-                            GeometryReader { geo in
-                                LibraryWallpaperBackground(
-                                    portrait: libraryWallpaper, landscape: libraryWallpaperLandscape,
-                                    enabled: true, engine: wallpaperPlayer, active: activeTab == tab,
-                                    play: !showSettings && !player.showNowPlaying && binding(for: tab).wrappedValue.isEmpty
-                                )
-                                .offset(x: -geo.frame(in: .named("tabViewport")).minX)
-                                .transaction { $0.animation = nil }
+                    let showsTabWallpaper = libraryGlassOn && (libraryWallpaperAllTabs || tab == .library)
+                    if sharedBackdrop {
+                        if showsTabWallpaper {
+                            TransparentNavigationStackBacking(enabled: true)
+                                .allowsHitTesting(false)
+                        } else {
+                            ZStack {
+                                pageBackground(tab)
+                                TransparentNavigationStackBacking(enabled: false)
                             }
-                            .clipped()
-                            .allowsHitTesting(false)
+                            .ignoresSafeArea()
                         }
+                    } else {
+                        // 在导航栈内把壁纸放在不透明底色上，否则底色会盖住壁纸。
+                        ZStack {
+                            pageBackground(tab)
+                            if showsTabWallpaper {
+                                // NavigationStack has an opaque backing. Counter the page translation
+                                // inside its clipped viewport, keeping the wallpaper in window coordinates.
+                                GeometryReader { geo in
+                                    LibraryWallpaperBackground(
+                                        portrait: libraryWallpaper, landscape: libraryWallpaperLandscape,
+                                        enabled: true, engine: wallpaperPlayer, active: activeTab == tab,
+                                        play: !showSettings && !player.showNowPlaying && binding(for: tab).wrappedValue.isEmpty
+                                    )
+                                    .offset(x: -geo.frame(in: .named("tabViewport")).minX)
+                                    .transaction { $0.animation = nil }
+                                }
+                                .clipped()
+                                .allowsHitTesting(false)
+                            }
+                        }
+                        .ignoresSafeArea()
                     }
-                    .ignoresSafeArea()
                 }
                 .progressiveTopBarInLandscape()
         }
@@ -3064,7 +3107,7 @@ private struct LibraryRowSpacing: ViewModifier {
 }
 
 /// 横竖屏分别使用自己的图片或视频。
-/// 上面压一层纱保证卡片上的字在花哨壁纸上也读得清。
+/// 仅图片保留阅读遮罩，视频按原色显示。
 struct LibraryWallpaperBackground: View {
     let portrait: Data
     let landscape: Data
@@ -3087,7 +3130,6 @@ struct LibraryWallpaperBackground: View {
                 WallpaperMovieSurface(engine: engine, url: url, play: play)
                     .frame(width: geo.size.width, height: geo.size.height)
                     .clipped()
-                    .overlay(shade)
             } else if enabled, let image = LibraryWallpaperCache.image(data) {
                 Image(uiImage: image)
                     .resizable()
@@ -3099,6 +3141,70 @@ struct LibraryWallpaperBackground: View {
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
+    }
+}
+
+/// Clears the root NavigationStack's opaque UIKit backing so the single fixed
+/// wallpaper behind `customTabContent`'s ZStack stays visible and stationary
+/// across tab switches without disturbing pushed detail pages.
+private struct TransparentNavigationStackBacking: UIViewControllerRepresentable {
+    let enabled: Bool
+
+    func makeUIViewController(context: Context) -> BackingController {
+        let controller = BackingController()
+        controller.enabled = enabled
+        return controller
+    }
+
+    func updateUIViewController(_ controller: BackingController, context: Context) {
+        controller.enabled = enabled
+        controller.apply()
+    }
+
+    final class BackingController: UIViewController {
+        var enabled = false
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.isUserInteractionEnabled = false
+            view.backgroundColor = .clear
+        }
+
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            apply()
+        }
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            apply()
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            apply()
+        }
+
+        func apply() {
+            guard let nav = navigationController else { return }
+            let rootHost = nav.viewControllers.first
+            if enabled {
+                nav.view.backgroundColor = .clear
+                nav.view.isOpaque = false
+                rootHost?.view.backgroundColor = .clear
+                rootHost?.view.isOpaque = false
+                var current = view.superview
+                while let node = current {
+                    node.backgroundColor = .clear
+                    node.isOpaque = false
+                    if node === rootHost?.view || node === nav.view { break }
+                    current = node.superview
+                }
+            } else {
+                nav.view.backgroundColor = nil
+                rootHost?.view.backgroundColor = nil
+            }
+        }
     }
 }
 
