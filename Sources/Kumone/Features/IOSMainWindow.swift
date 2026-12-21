@@ -721,6 +721,12 @@ private struct IOSPlaybackWindow: View {
         let row = HStack(spacing: 10) {
             if lyricSlot {
                 ZStack(alignment: .leading) {
+                    // 单曲播放进度：按百分比从左到右填充歌词框背景。
+                    // 折叠成「词」圆钮和展开成歌词胶囊共用这一层，
+                    // 外层 Capsule 裁剪保证填充不出框；切歌换 id 直接重置，
+                    // 不从上一首的进度回滑。
+                    LyricProgressFill(clock: player.clock, duration: player.duration)
+                        .id(player.miniPlayerTrack?.id)
                     LyricStripPill(morphing: morphing)
                         .opacity(folded ? 0 : 1)
                         .animation(nil, value: folded)
@@ -3165,6 +3171,30 @@ private extension View {
     }
 }
 #endif
+
+/// 歌词框的单曲进度填充：主题色半透明从左到右按 progress/duration 比例铺满。
+/// 只观察播放时钟（现有约 0.45 秒一 tick），重绘范围只有这一层，
+/// 不拖整个底栏；tick 之间用等长线性动画补平，暂停时 tick 停、填充随之停住。
+private struct LyricProgressFill: View {
+    @ObservedObject var clock: PlaybackClock
+    let duration: TimeInterval
+
+    private var fraction: CGFloat {
+        guard duration > 0 else { return 0 }
+        return min(max(CGFloat(clock.progress / duration), 0), 1)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            Rectangle()
+                .fill(Theme.accent.opacity(0.16))
+                .frame(width: geo.size.width * fraction)
+                .animation(.linear(duration: 0.45), value: fraction)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
 
 /// 迷你播放器下方的歌词条：两排，整句按宽度折行；逐字进度走过上面那一排时
 /// 整条上滑一行，下一句顺势接上（和安卓端 `.lyric-bar` 是同一套行为）。
