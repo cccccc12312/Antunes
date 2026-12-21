@@ -420,6 +420,17 @@ struct SavedRemoval: Identifiable {
     }
 }
 
+private struct LocalRemovalKey: EnvironmentKey {
+    static let defaultValue: (() -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    fileprivate var removeLocalEntry: (() -> Void)? {
+        get { self[LocalRemovalKey.self] }
+        set { self[LocalRemovalKey.self] = newValue }
+    }
+}
+
 private struct SavedRemovalsKey: EnvironmentKey {
     static let defaultValue: @MainActor (Track) -> [SavedRemoval] = { _ in [] }
 }
@@ -428,6 +439,63 @@ extension EnvironmentValues {
     var savedRemovals: @MainActor (Track) -> [SavedRemoval] {
         get { self[SavedRemovalsKey.self] }
         set { self[SavedRemovalsKey.self] = newValue }
+    }
+}
+
+private struct PlayerGlassMenuKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var insidePlayerGlassMenu: Bool {
+        get { self[PlayerGlassMenuKey.self] }
+        set { self[PlayerGlassMenuKey.self] = newValue }
+    }
+}
+
+/// 播放页的更多按钮保持轻点触发，使用与单曲长按菜单相同的面板。
+struct PlayerMoreMenu<Actions: View, Trigger: View>: View {
+    let title: String
+    @ViewBuilder let actions: () -> Actions
+    @ViewBuilder let label: () -> Trigger
+
+    var body: some View {
+        #if os(iOS)
+        label().modifier(GlassContextMenu(title: title, enabled: true, songMenu: true,
+                                          opensOnTap: true, actions: actions))
+        #else
+        Menu(content: actions, label: label)
+        #endif
+    }
+}
+
+/// 在磨砂面板内原地展开，其他位置仍使用系统子菜单。
+struct PlayerSubmenu<Actions: View, Trigger: View>: View {
+    @Environment(\.insidePlayerGlassMenu) private var inline
+    @State private var expanded = false
+    @ViewBuilder let actions: () -> Actions
+    @ViewBuilder let label: () -> Trigger
+
+    var body: some View {
+        if inline {
+            Button { expanded.toggle() } label: {
+                HStack {
+                    label()
+                    Spacer()
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption)
+                }
+                .padding(.horizontal, 14)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if expanded {
+                VStack(alignment: .leading, spacing: 2) { actions() }
+                    .padding(.leading, 12)
+            }
+        } else {
+            Menu(content: actions, label: label)
+        }
     }
 }
 
@@ -455,6 +523,8 @@ struct GlassMenuButtonStyle: PrimitiveButtonStyle {
 private struct GlassContextMenu<Actions: View>: ViewModifier {
     let title: String
     let enabled: Bool
+    let songMenu: Bool
+    var opensOnTap = false
     let actions: () -> Actions
     @AppStorage("customGlass") private var customGlass = false
     @State private var showing = false
@@ -465,26 +535,80 @@ private struct GlassContextMenu<Actions: View>: ViewModifier {
         if !enabled {
             content
         } else if customGlass {
-            content
-                .onLongPressGesture {
-                    AppTouchFeedback.perform()
-                    showing = true
-                }
-                .accessibilityAction(named: Text("更多操作")) { showing = true }
-                .sheet(isPresented: $showing, onDismiss: {
-                    let action = pending
-                    pending = nil
-                    action?()
-                }) {
-                    if #available(iOS 16.4, *) {
-                        panel.presentationBackground(.clear)
-                    } else {
-                        panel
+            let trigger = menuTrigger(content)
+            if #available(iOS 26.0, *), songMenu {
+                // 系统 sheet 在透明背景之外仍有液态玻璃边框，单曲操作使用独立透明容器。
+                trigger.fullScreenCover(isPresented: $showing, onDismiss: finishMenu) {
+                    GeometryReader { geometry in
+                        ZStack(alignment: .bottom) {
+                            Color.black.opacity(0.22).ignoresSafeArea()
+                                .onTapGesture { showing = false }
+                                .accessibilityHidden(true)
+                            panel
+                                .frame(maxWidth: 560)
+                                .frame(height: max(0, min(expanded ? geometry.size.height : menuHeight,
+                                                         geometry.size.height - 24)))
+                                .background {
+                                    AnyuGlassSurface(shape: RoundedRectangle(cornerRadius: 28, style: .continuous),
+                                                     minimumStrength: 0.82)
+                                }
+                                .padding(12)
+                                .accessibilityAction(.escape) { showing = false }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     }
+                    .presentationBackground(.clear)
                 }
+            } else {
+                trigger.sheet(isPresented: $showing, onDismiss: finishMenu) {
+                    Group {
+                        if songMenu {
+                            panel.modifier(ReadableGlassSheet())
+                        } else if #available(iOS 16.4, *) {
+                            standardPanel.presentationBackground(.clear)
+                        } else {
+                            standardPanel
+                        }
+                    }
+                    .presentationDetents([.height(menuHeight), .large])
+                    .presentationDragIndicator(.hidden)
+                }
+            }
+        } else if opensOnTap {
+            Menu(content: actions) { content }
         } else {
             content.contextMenu(menuItems: actions)
         }
+    }
+
+    @ViewBuilder private func menuTrigger(_ content: Content) -> some View {
+        if opensOnTap {
+            Button(action: presentMenu) { content }
+        } else {
+            content
+                .onLongPressGesture(perform: presentMenu)
+                .accessibilityAction(named: Text("更多操作"), presentMenu)
+        }
+    }
+
+    private func presentMenu() {
+        AppTouchFeedback.perform()
+        showing = true
+    }
+
+    @State private var expanded = false
+
+    private func finishMenu() {
+        expanded = false
+        let action = pending
+        pending = nil
+        action?()
+    }
+
+    private var standardPanel: some View {
+        panel
+            .background { AnyuGlassSurface(shape: RoundedRectangle(cornerRadius: 28, style: .continuous)) }
+            .padding(8)
     }
 
     private var panel: some View {
@@ -501,11 +625,20 @@ private struct GlassContextMenu<Actions: View>: ViewModifier {
                 .accessibilityLabel("关闭")
             }
             .padding(.leading, 14)
+            .contentShape(Rectangle())
+            .simultaneousGesture(DragGesture(minimumDistance: 12).onEnded { value in
+                guard #available(iOS 26.0, *), songMenu else { return }
+                let dy = value.translation.height
+                guard abs(dy) > max(44, abs(value.translation.width)) else { return }
+                if dy > 0 && !expanded { showing = false }
+                else { withAnimation(.easeOut(duration: 0.2)) { expanded = dy < 0 } }
+            })
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
                     actions()
                 }
+                .environment(\.insidePlayerGlassMenu, opensOnTap)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                     // Header, divider and insets occupy 96pt. Long lists scroll.
@@ -520,22 +653,41 @@ private struct GlassContextMenu<Actions: View>: ViewModifier {
             }
         }
         .padding(12)
-        .background { AnyuGlassSurface(shape: RoundedRectangle(cornerRadius: 28, style: .continuous)) }
-        .padding(8)
-        .presentationDetents([.height(menuHeight), .large])
-        .presentationDragIndicator(.hidden)
     }
 }
 #endif
 
 extension View {
-    @ViewBuilder func appContextMenu<Actions: View>(_ title: String, enabled: Bool = true,
+    @ViewBuilder func appContextMenu<Actions: View>(_ title: String, enabled: Bool = true, songMenu: Bool = false,
                                                    @ViewBuilder actions: @escaping () -> Actions) -> some View {
         #if os(iOS)
-        modifier(GlassContextMenu(title: title, enabled: enabled, actions: actions))
+        modifier(GlassContextMenu(title: title, enabled: enabled, songMenu: songMenu, actions: actions))
         #else
         if enabled { contextMenu(menuItems: actions) } else { self }
         #endif
+    }
+}
+
+/// 推荐横排里的播放按钮会与长按竞争。iOS 和普通歌曲行一样单独识别轻点。
+struct RecommendationTrackCard<Label: View>: View {
+    let track: Track
+    let play: () -> Void
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        Group {
+            #if os(iOS)
+            label()
+                .contentShape(Rectangle())
+                .onTapGesture(perform: play)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { play() }
+            #else
+            Button(action: play, label: label).buttonStyle(.plain)
+            #endif
+        }
+        .modifier(TrackContextMenu(track: track, onPlay: play))
     }
 }
 
@@ -545,6 +697,7 @@ struct TrackContextMenu: ViewModifier {
     #else
     private let customGlass = false
     #endif
+    @Environment(\.removeLocalEntry) private var removeLocalEntry
     @Environment(\.savedRemovals) private var savedRemovals
     @State private var pendingRemoval: SavedRemoval?
     @State private var removing = false
@@ -565,7 +718,7 @@ struct TrackContextMenu: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .appContextMenu(track.name) { contextMenuItems }
+            .appContextMenu(track.name, songMenu: true) { contextMenuItems }
             .alert(item: $pendingRemoval) { target in
                 Alert(title: Text("确认移除歌曲？"),
                       message: Text("将《\(target.track.name)》从「\(target.label)」移除，保留本地下载。"),
@@ -621,7 +774,9 @@ struct TrackContextMenu: ViewModifier {
         Button("收藏到歌单…") {
             addToPlaylistTrack = track
         }
-        if let pid = removableFromPlaylistID {
+        if let removeLocalEntry {
+            Button("从歌单中删除", role: .destructive, action: removeLocalEntry)
+        } else if let pid = removableFromPlaylistID {
             Button("从歌单中删除", role: .destructive) {
                 Task {
                     do {
@@ -894,6 +1049,8 @@ struct TrackListView: View {
     var queue: [Track]?
     /// 每首歌的磁盘占用文字（如「12.0 MB」），用于「已下载」列表。
     var sizeLabels: [Int: String] = [:]
+    var localEntries: [LocalPlaylistEntry]?
+    var onLocalRemoval: ((LocalPlaylistEntry) -> Void)?
 
     // Playback state belongs to TrackRow; the list only starts playback.
     private var player: PlayerService { PlayerService.shared }
@@ -903,7 +1060,16 @@ struct TrackListView: View {
     var body: some View {
         switch layout {
         case .stack:
-            LazyVStack(spacing: rowSpacing) { rows(in: tracks.indices) }
+            LazyVStack(spacing: rowSpacing) {
+                if let localEntries, let onLocalRemoval {
+                    // 平台间数字 ID 可能重复，搜索结果也必须使用原始条目标识。
+                    ForEach(Array(localEntries.enumerated()), id: \.element.id) { index, entry in
+                        row(at: index).environment(\.removeLocalEntry, { onLocalRemoval(entry) })
+                    }
+                } else {
+                    rows(in: tracks.indices)
+                }
+            }
         #if os(macOS)
         case .singleRow(let index):
             // The native table already provides one reusable cell. A keyed

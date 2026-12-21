@@ -48,6 +48,7 @@ struct SongCommentsView: View {
         .frame(minWidth: 420, idealWidth: 520, maxWidth: 760, minHeight: 420, idealHeight: 640, maxHeight: 960)
         #else
         .modifier(CommentsSheetInteraction(detent: $detent))
+        .modifier(ReadableGlassSheet())
         .presentationDragIndicator(.visible)
         #endif
         // A sheet covers the window's own toast overlay (#182); errors from a
@@ -201,7 +202,7 @@ struct SongCommentsList: View {
                 }
                 .buttonStyle(.plain)
                 .padding(12)
-                .background { AnyuGlassSurface(shape: RoundedRectangle(cornerRadius: 28)) }
+                .background { AnyuGlassSurface(shape: RoundedRectangle(cornerRadius: 28), minimumStrength: 0.82) }
                 .padding(8)
                 .accessibilityAction(.escape) { menuComment = nil }
             }
