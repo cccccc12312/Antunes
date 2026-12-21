@@ -375,6 +375,8 @@ final class SettingsManager: ObservableObject {
         static let lyricsAlignment = "settings.lyricsAlignment"
         static let hideTransportWhilePlaying = "settings.hideTransportWhilePlaying"
         static let lyricsFontName = "settings.lyricsFontName"
+        static let lyricProgressFillEnabled = "settings.lyricProgressFillEnabled"
+        static let lyricProgressFillOpacity = "settings.lyricProgressFillOpacity"
         static let lyricsFontDisplayName = "settings.lyricsFontDisplayName"
         static let playerCustomInk = "settings.playerCustomInk.v1"
         static let lyricsColor = "settings.lyricsColor"
@@ -720,6 +722,21 @@ final class SettingsManager: ObservableObject {
 
     /// 「播放时收起操控栏」：开着的时候，歌词页自然播放中把上一首/播放/下一首那排收起来，
     /// 一有操作（点歌词、切歌、暂停）就重新出现；关着就永远常驻。默认关。
+        /// 底栏歌词框的单曲进度填充：开关与填充强度（主题色不透明度）。
+    /// 默认开、16%，淡色铺背景不掩盖歌词；强度可在设置里调。
+    static let lyricProgressFillOpacityRange: ClosedRange<Double> = 0.05...0.40
+    @Published var lyricProgressFillEnabled: Bool {
+        didSet { UserDefaults.standard.set(lyricProgressFillEnabled, forKey: Keys.lyricProgressFillEnabled) }
+    }
+    @Published var lyricProgressFillOpacity: Double {
+        didSet {
+            let clamped = min(max(lyricProgressFillOpacity, Self.lyricProgressFillOpacityRange.lowerBound),
+                              Self.lyricProgressFillOpacityRange.upperBound)
+            if clamped != lyricProgressFillOpacity { lyricProgressFillOpacity = clamped; return }
+            UserDefaults.standard.set(lyricProgressFillOpacity, forKey: Keys.lyricProgressFillOpacity)
+        }
+    }
+
     @Published var hideTransportWhilePlaying: Bool {
         didSet { UserDefaults.standard.set(hideTransportWhilePlaying, forKey: Keys.hideTransportWhilePlaying) }
     }
@@ -1364,6 +1381,12 @@ final class SettingsManager: ObservableObject {
         lyricsAlignment = defaults.string(forKey: Keys.lyricsAlignment)
             .flatMap(LyricsAlignment.init(rawValue:)) ?? .left
         hideTransportWhilePlaying = defaults.object(forKey: Keys.hideTransportWhilePlaying) as? Bool ?? false
+        lyricProgressFillEnabled = defaults.object(forKey: Keys.lyricProgressFillEnabled) as? Bool ?? true
+        lyricProgressFillOpacity = min(
+            max(defaults.object(forKey: Keys.lyricProgressFillOpacity) as? Double ?? 0.16,
+                Self.lyricProgressFillOpacityRange.lowerBound),
+            Self.lyricProgressFillOpacityRange.upperBound
+        )
         lyricsFontName = defaults.string(forKey: Keys.lyricsFontName) ?? ""
         // 单一颜色；旧版本按外观存了两份，启动时把任意一份非空的迁过来。
         var storedColor = defaults.string(forKey: Keys.lyricsColor) ?? ""
