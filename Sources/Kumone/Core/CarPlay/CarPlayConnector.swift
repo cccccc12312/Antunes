@@ -6,6 +6,39 @@ import CarPlay
 import Combine
 import UIKit
 
+/// The scene declaration survives re-signing even when the audio capability does not.
+/// A successful scene connection also confirms access on systems without a task query.
+@MainActor
+public final class CarPlayAccess: ObservableObject {
+    public static let shared = CarPlayAccess()
+    enum State: Equatable { case missingScene, unauthorized, unknown, available }
+    @Published private(set) var state: State = .unknown
+
+    private init() {}
+
+    public func configure(audioEntitlement: Bool?) {
+        let manifest = Bundle.main.infoDictionary?["UIApplicationSceneManifest"] as? [String: Any]
+        let configurations = manifest?["UISceneConfigurations"] as? [String: Any]
+        let scenes = configurations?["CPTemplateApplicationSceneSessionRoleApplication"] as? [[String: Any]]
+        let registered = scenes?.contains { scene in
+            guard scene["UISceneClassName"] as? String == "CPTemplateApplicationScene",
+                  let name = scene["UISceneDelegateClassName"] as? String else { return false }
+            return NSClassFromString(name) != nil
+        } ?? false
+        state = Self.resolve(hasScene: registered, entitlement: audioEntitlement)
+    }
+
+    static func resolve(hasScene: Bool, entitlement: Bool?) -> State {
+        guard hasScene else { return .missingScene }
+        guard let entitlement else { return .unknown }
+        return entitlement ? .available : .unauthorized
+    }
+
+    fileprivate func confirmConnection() {
+        if state != .available { state = .available }
+    }
+}
+
 /// Owns the CarPlay connection lifecycle, the template hierarchy, and data loading.
 /// It's a singleton — activated when a CarPlay scene connects, cleaned up when it disconnects.
 @MainActor
@@ -45,6 +78,7 @@ public final class CarPlayConnector: NSObject {
 
     /// Called when the CarPlay scene connects. Builds the root template and kicks off data loading.
     public func didConnect(interfaceController: CPInterfaceController) {
+        CarPlayAccess.shared.confirmConnection()
         connectedController = interfaceController
         applyPreference(UserDefaults.standard.bool(forKey: "carPlayEnabled"))
     }
