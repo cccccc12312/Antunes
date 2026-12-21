@@ -236,6 +236,12 @@ final class PlayerService: ObservableObject {
     private var timeObserver: Any?
     private var itemObservations: Set<AnyCancellable> = []
     private var stallTask: Task<Void, Never>?
+    /// 解析看门狗：切歌后迟迟不出声（无源曲解析链挂住/逐层试太久）时
+    /// 判定失败并跳下一首，避免无限卡在这一首。stallTask 只管 item 装载后
+    /// 的缓冲停滞，解析阶段此前没有任何超时收尾。
+    private var resolveWatchdogTask: Task<Void, Never>?
+    /// 已经真正出声的解析代次；看门狗只对未出声的代次开火。
+    private var audibleGeneration: Int?
     private var audioResourceLoader: CachingAudioResourceLoader?
 
     // MARK: - 切歌过渡
@@ -422,6 +428,7 @@ final class PlayerService: ObservableObject {
             wasPlayingBeforeInterruption = isPlaying
             cancelMix()
             cancelStallCheck()
+            cancelResolveWatchdog()
             endBackgroundTransitionTask()
             if isPlaying {
                 // The system already silenced us; sync our state and UI.
@@ -448,6 +455,7 @@ final class PlayerService: ObservableObject {
             } else {
                 engine.play()
             }
+            if let track = currentTrack { armResolveWatchdog(track: track, generation: resolveGeneration) }
             self.systemSession?.updateElapsed(progress, rate: 1)
         @unknown default:
             break
@@ -535,6 +543,7 @@ final class PlayerService: ObservableObject {
         } else if let flacPlayer {
             flacPlayer.play()
             isPlaying = true
+            armResolveWatchdog(track: track, generation: resolveGeneration)
             scrobbleStartIfNeeded()
         } else if engine.currentItem == nil {
             // Restored session: re-resolve the source.
@@ -543,6 +552,7 @@ final class PlayerService: ObservableObject {
         } else {
             engine.play()
             isPlaying = true
+            armResolveWatchdog(track: track, generation: resolveGeneration)
             scrobbleStartIfNeeded()
         }
         self.systemSession?.updateElapsed(progress, rate: isPlaying ? 1 : 0)
@@ -558,6 +568,7 @@ final class PlayerService: ObservableObject {
         beginPlaybackIntent()
         if keepingStationDisplay { fmRequestID = nil } else { finishStationRequest() }
         cancelStallCheck()
+        cancelResolveWatchdog()
         #if os(iOS)
         wasPlayingBeforeInterruption = false
         #endif
@@ -1228,6 +1239,9 @@ final class PlayerService: ObservableObject {
             persistState()
         }
 
+        if !isPromotedMix {
+            armResolveWatchdog(track: track, generation: generation)
+        }
         #if os(iOS)
         if let deck = promotedMix {
             promotedMix = nil
@@ -2076,6 +2090,7 @@ final class PlayerService: ObservableObject {
             player.onReadyToPlay = { [weak self] in
                 guard let self, self.resolveGeneration == generation else { return }
                 self.consecutiveFailures = 0
+                self.markAudible(generation: generation)
                 self.endBackgroundTransitionTask()
                 self.systemSession?.updateElapsed(self.livePlaybackTime, rate: self.isPlaying ? 1 : 0)
             }
@@ -2137,6 +2152,7 @@ final class PlayerService: ObservableObject {
         player.onReadyToPlay = { [weak self] in
             guard let self, self.resolveGeneration == generation else { return }
             self.consecutiveFailures = 0
+            self.markAudible(generation: generation)
             self.endBackgroundTransitionTask()
             self.systemSession?.updateElapsed(self.livePlaybackTime, rate: self.isPlaying ? 1 : 0)
         }
@@ -2150,6 +2166,7 @@ final class PlayerService: ObservableObject {
             Self.resolveLog.warning("FLAC stream failed: \(error.localizedDescription, privacy: .public)")
             guard self.isPlaying else { self.stopFLAC(); self.endBackgroundTransitionTask(); return }
             let resumeAt = self.livePlaybackTime
+            self.rearmResolveWatchdogAfterFailure(track: track, generation: generation)
             self.beginBackgroundTransitionTask()
             self.stopFLAC()
             if ConnectivityFailure.matches(error), self.itemRetryGeneration != generation {
@@ -2221,7 +2238,67 @@ final class PlayerService: ObservableObject {
         flacPlayer = nil
     }
 
+    // MARK: - 解析看门狗
+
+    private func cancelResolveWatchdog() {
+        resolveWatchdogTask?.cancel()
+        resolveWatchdogTask = nil
+    }
+
+    /// 这一代已经出声：解除看门狗。旧代次的迟到回调不算数。
+    private func markAudible(generation: Int) {
+        guard generation == resolveGeneration else { return }
+        audibleGeneration = generation
+        cancelResolveWatchdog()
+    }
+
+    /// 切歌后 20 秒仍未出声就判定解析失败，走 handleUnplayable 同款收尾
+    /// （弹提示 + 自动跳下一首，连续失败上限不变）。解析链是官方→其他账号→
+    /// 自定义→Apple 试听逐层串行试的，单请求虽有超时，整链能拖几分钟，
+    /// 个别整曲下载（借源 FLAC/自定义落盘）更是没有总时限；此前只有 item
+    /// 装载后的 stall 检查，解析阶段挂住就无限卡、无提示也不跳歌。
+    /// 手动暂停/中断会取消看门狗，恢复播放时重新武装；拖进度、双播放器
+    /// 等待配对期间到点则顺延，不误跳。慢网络下 20 秒还没出声的歌会被
+    /// 跳过——这是「不无限卡」的取舍，出声后看门狗立即解除。
+    private func armResolveWatchdog(track: Track, generation: Int) {
+        cancelResolveWatchdog()
+        guard audibleGeneration != generation else { return }
+        resolveWatchdogTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(20)) } catch { return }
+            guard let self, generation == self.resolveGeneration,
+                  self.currentTrack?.id == track.id, self.isPlaying,
+                  self.audibleGeneration != generation else { return }
+            if self.isScrubbing || self.awaitingPair {
+                self.armResolveWatchdog(track: track, generation: generation)
+                return
+            }
+            // 出声信号漏记时的兜底：新 item 已在播（切歌窗口里 engine 还挂着
+            // 上一首，那时 isSwitchingTrack 为 true，不能算这一首出声）。
+            if self.flacPlayer?.isPlaying == true
+                || (!self.isSwitchingTrack && self.engine.timeControlStatus == .playing) {
+                self.markAudible(generation: generation)
+                return
+            }
+            self.resolveWatchdogTask = nil
+            Self.resolveLog.warning("Resolve watchdog fired for track \(track.id); treating as unplayable")
+            if self.lastResolveFailure == nil {
+                self.lastResolveFailure = String(localized: "音源解析超时")
+            }
+            // 作废挂住的解析任务：它之后就算返回也不能再装载/重复弹提示，
+            // 连续失败到上限停播时也不会被迟到的成功重新拉起。
+            self.resolveGeneration += 1
+            self.handleUnplayable(track)
+        }
+    }
+
+    /// 已出声后中途失败、走重试/换源时重新武装：重试解析挂住同样不能无限卡。
+    private func rearmResolveWatchdogAfterFailure(track: Track, generation: Int) {
+        if audibleGeneration == generation { audibleGeneration = nil }
+        armResolveWatchdog(track: track, generation: generation)
+    }
+
     private func handleUnplayable(_ track: Track) {
+        cancelResolveWatchdog()
         isSwitchingTrack = false
         endBackgroundTransitionTask()
         consecutiveFailures += 1
@@ -2436,7 +2513,7 @@ final class PlayerService: ObservableObject {
                 if self.isBuffering != waiting { self.isBuffering = waiting }
                 guard waiting else {
                     self.cancelStallCheck()
-                    if state == .playing && self.isPlaying { self.itemStarted() }
+                    if state == .playing && self.isPlaying { self.itemStarted(generation: generation) }
                     return
                 }
                 guard remoteURL != nil, self.stallTask == nil else { return }
@@ -2450,7 +2527,7 @@ final class PlayerService: ObservableObject {
                     self.stallTask = nil
                     if self.engine.timeControlStatus == .playing && self.progress != position {
                         self.isBuffering = false
-                        self.itemStarted()
+                        self.itemStarted(generation: generation)
                         return
                     }
                     fail(URLError(.timedOut))
@@ -2458,7 +2535,8 @@ final class PlayerService: ObservableObject {
             }.store(in: &itemObservations)
     }
 
-    private func itemStarted() {
+    private func itemStarted(generation: Int) {
+        markAudible(generation: generation)
         isSwitchingTrack = false
         consecutiveFailures = 0
         endBackgroundTransitionTask()
@@ -2495,6 +2573,7 @@ final class PlayerService: ObservableObject {
             endBackgroundTransitionTask()
             return
         }
+        rearmResolveWatchdogAfterFailure(track: track, generation: generation)
         beginBackgroundTransitionTask()
         if cachedStreamInUse {
             cachedStreamInUse = false
@@ -2885,6 +2964,7 @@ final class PlayerService: ObservableObject {
         let position = max(progress, livePlaybackTime)
         resolveGeneration += 1
         let recovery = resolveGeneration
+        armResolveWatchdog(track: track, generation: recovery)
         engine.replaceCurrentItem(with: nil)
         releaseCurrentPlaybackResources()
         Task {
@@ -3774,6 +3854,7 @@ private extension PlayerService {
             incomingFLAC.onReadyToPlay = { [weak self] in
                 guard let self, self.resolveGeneration == generation else { return }
                 self.consecutiveFailures = 0
+                self.markAudible(generation: generation)
                 self.endBackgroundTransitionTask()
                 self.systemSession?.updateElapsed(self.livePlaybackTime, rate: self.isPlaying ? 1 : 0)
             }
@@ -3787,6 +3868,7 @@ private extension PlayerService {
                 Self.resolveLog.warning("Promoted FLAC failed: \(error.localizedDescription, privacy: .public)")
                 guard self.isPlaying else { self.stopFLAC(); self.endBackgroundTransitionTask(); return }
                 let resumeAt = self.livePlaybackTime
+                self.rearmResolveWatchdogAfterFailure(track: track, generation: generation)
                 self.beginBackgroundTransitionTask()
                 self.stopFLAC()
                 if ConnectivityFailure.matches(error), self.itemRetryGeneration != generation {
@@ -3834,7 +3916,7 @@ private extension PlayerService {
             }
         }
         isBuffering = false
-        itemStarted()
+        itemStarted(generation: generation)
         scrobbleStartIfNeeded()
 
         Task { @MainActor [weak self] in
