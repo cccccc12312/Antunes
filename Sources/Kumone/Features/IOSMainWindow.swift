@@ -3177,17 +3177,18 @@ private extension View {
 /// 不拖整个底栏；tick 之间用等长线性动画补平，暂停时 tick 停、填充随之停住。
 private struct LyricProgressFill: View {
     @ObservedObject var clock: PlaybackClock
+    @ObservedObject private var settings = SettingsManager.shared
     let duration: TimeInterval
 
     private var fraction: CGFloat {
-        guard duration > 0 else { return 0 }
+        guard settings.lyricProgressFillEnabled, duration > 0 else { return 0 }
         return min(max(CGFloat(clock.progress / duration), 0), 1)
     }
 
     var body: some View {
         GeometryReader { geo in
             Rectangle()
-                .fill(Theme.accent.opacity(0.16))
+                .fill(Theme.accent.opacity(settings.lyricProgressFillOpacity))
                 .frame(width: geo.size.width * fraction)
                 .animation(.linear(duration: 0.45), value: fraction)
         }
