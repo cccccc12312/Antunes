@@ -372,7 +372,7 @@ struct SettingsView: View {
     private var matchesLibraryGlassRow: Bool { matchesSearch("我的页玻璃", "“我的”页玻璃", "液态玻璃", "磨砂", "外观") }
     private var matchesWallpaperRow: Bool { matchesSearch("壁纸", "视频壁纸", "横屏视频", "竖屏视频", "“我的”页壁纸", "竖屏壁纸", "横屏壁纸", "壁纸用于其他板块页", "外观") }
     private var matchesAmbientRow: Bool { matchesSearch("平台主题色", "主界面环境色", "背景色强度", "环境色", "外观") }
-    private var matchesBottomBarLyricsRow: Bool { matchesSearch("底栏歌词", "底栏歌词对齐", "外观") }
+    private var matchesBottomBarLyricsRow: Bool { matchesSearch("底栏歌词", "底栏歌词对齐", "歌词进度填充", "填充强度", "播放进度", "外观") }
     private var matchesTabBarLabelsRow: Bool { matchesSearch("底栏文字", "外观") }
     private var matchesStartTabRow: Bool { matchesSearch("冷启动板块", "启动页", "外观") }
     private var matchesAppearanceThemeRow: Bool { matchesSearch("主题", "浅色", "深色", "跟随系统", "外观") }
@@ -1279,8 +1279,29 @@ struct SettingsView: View {
                     Text("居右").tag("right")
                 }
                 }
-                #endif
-                if matchesAppearanceThemeRow {
+                if matchesBottomBarLyricsRow {
+Toggle("歌词进度填充", isOn: $settings.lyricProgressFillEnabled)
+VStack(alignment: .leading, spacing: 6) {
+    HStack {
+        Text("填充强度")
+        Spacer()
+        Text("\(Int((settings.lyricProgressFillOpacity * 100).rounded()))%")
+            .foregroundStyle(.secondary)
+            .monospacedDigit()
+    }
+    Slider(
+        value: $settings.lyricProgressFillOpacity,
+        in: SettingsManager.lyricProgressFillOpacityRange,
+        step: 0.01
+    )
+    Text("按当前歌曲播放百分比填充歌词框背景，淡色不掩盖歌词")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+}
+.disabled(!settings.lyricProgressFillEnabled)
+}
+#endif
+if matchesAppearanceThemeRow {
                 Picker("主题", selection: $settings.appearance) {
                     ForEach(AppAppearance.allCases) { appearance in
                         Text(appearance.displayName).tag(appearance)
