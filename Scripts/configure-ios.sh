@@ -36,10 +36,12 @@ CARPLAY_ENTITLEMENTS="$GENERATED_DIR/KumoneIOS-CarPlay.entitlements"
 
 PLISTBUDDY=/usr/libexec/PlistBuddy
 CARPLAY=0
+SCENE_OUTPUT=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --carplay) CARPLAY=1 ;;
+    --scene-output) SCENE_OUTPUT="${2:?missing output plist path}"; shift ;;
     --no-carplay) CARPLAY=0 ;;
     -h|--help) sed -n '2,20p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "error: unknown argument '$1'" >&2; exit 2 ;;
@@ -47,14 +49,11 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-# The generated overlay is derived from the checked-in base files on every run, so the
-# two never drift apart: edit Config/Info.plist and the CarPlay copy picks the change up
-# at the next `make configure-carplay`.
-generate_carplay_overlay() {
-  mkdir -p "$GENERATED_DIR"
-
+# The sideload package uses the same scene without changing local Xcode signing settings.
+write_scene_plist() {
+  local output="$1"
   # --- Info.plist: base + UISupportsCarPlay + the CarPlay template scene ---
-  cp "$BASE_INFOPLIST" "$CARPLAY_INFOPLIST"
+  cp "$BASE_INFOPLIST" "$output"
 
   # CarPlaySceneDelegate lives in the app target, so the delegate class name must be
   # module-qualified; $(PRODUCT_MODULE_NAME) is expanded by the Info.plist preprocessor
@@ -69,7 +68,22 @@ generate_carplay_overlay() {
     -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication:0:UISceneConfigurationName string CarPlay" \
     -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication:0:UISceneClassName string CPTemplateApplicationScene" \
     -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication:0:UISceneDelegateClassName string \$(PRODUCT_MODULE_NAME).CarPlaySceneDelegate" \
-    "$CARPLAY_INFOPLIST" >/dev/null
+    "$output" >/dev/null
+}
+
+if [ -n "$SCENE_OUTPUT" ]; then
+  [ ! -e "$SCENE_OUTPUT" ] || { echo "Refusing to overwrite a scene plist" >&2; exit 1; }
+  write_scene_plist "$SCENE_OUTPUT"
+  exit 0
+fi
+
+# The generated overlay is derived from the checked-in base files on every run, so the
+# two never drift apart: edit Config/Info.plist and the CarPlay copy picks the change up
+# at the next `make configure-carplay`.
+generate_carplay_overlay() {
+  mkdir -p "$GENERATED_DIR"
+
+  write_scene_plist "$CARPLAY_INFOPLIST"
 
   # --- Entitlements: base + the CarPlay audio entitlement ---
   cp "$BASE_ENTITLEMENTS" "$CARPLAY_ENTITLEMENTS"
