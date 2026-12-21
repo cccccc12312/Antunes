@@ -1,6 +1,12 @@
 import SwiftUI
 
 #if os(iOS)
+@MainActor
+var legacyPlayerOverlay: Bool {
+    if #available(iOS 26.0, *) { return false }
+    return UIDevice.current.userInterfaceIdiom == .phone
+}
+
 /// Shared geometry and interaction constants for the iPhone Now Playing
 /// presentation. Keeping these values together makes the relationship between
 /// the drag indicator and the track header explicit and regression-testable.
@@ -114,6 +120,10 @@ private struct DismissNowPlayingDragActionKey: EnvironmentKey {
     static let defaultValue: NowPlayingDismissDragAction? = nil
 }
 
+private struct NowPlayingBackdropInsetsKey: EnvironmentKey {
+    static let defaultValue = EdgeInsets()
+}
+
 extension EnvironmentValues {
     var dismissNowPlayingAction: (() -> Void)? {
         get { self[DismissNowPlayingActionKey.self] }
@@ -123,6 +133,11 @@ extension EnvironmentValues {
     var dismissNowPlayingDragAction: NowPlayingDismissDragAction? {
         get { self[DismissNowPlayingDragActionKey.self] }
         set { self[DismissNowPlayingDragActionKey.self] = newValue }
+    }
+
+    var nowPlayingBackdropInsets: EdgeInsets {
+        get { self[NowPlayingBackdropInsetsKey.self] }
+        set { self[NowPlayingBackdropInsetsKey.self] = newValue }
     }
 }
 
@@ -137,6 +152,7 @@ struct IOSNowPlayingPresentation<Content: View>: View {
 
     @Binding private var isPresented: Bool
     @State private var dragOffset: CGFloat = 0
+    @State private var rightDrag: CGSize = .zero
 
     init(
         isPresented: Binding<Bool>,
@@ -154,9 +170,21 @@ struct IOSNowPlayingPresentation<Content: View>: View {
 
     var body: some View {
         GeometryReader { proxy in
+            let safeInsets = proxy.safeAreaInsets
+            let fullWidth = proxy.size.width + safeInsets.leading + safeInsets.trailing
+            let fullHeight = proxy.size.height + safeInsets.top + safeInsets.bottom
             let landscape = proxy.size.width > proxy.size.height
             let isInteractive = landscape || (proxy.size.width < 720 && mode != .classic)
             let usesCustomDrag = isInteractive && !usesSystemInteractiveDismissal
+            let totalOffset = CGSize(
+                width: rightDrag.width,
+                height: (usesCustomDrag ? dragOffset : 0) + rightDrag.height
+            )
+            let dragDistance = hypot(totalOffset.width, totalOffset.height)
+            let cornerProgress = min(1, dragDistance / 24)
+            let cornerRadius: CGFloat = cornerProgress * 46
+            let scaleProgress = min(1, dragDistance / max(fullWidth * 0.75, 280))
+            let scale = max(0.84, 1 - scaleProgress * 0.16)
 
             ZStack(alignment: .top) {
                 content
@@ -165,19 +193,39 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                         \.dismissNowPlayingDragAction,
                         dismissDragAction(usesCustomDrag: usesCustomDrag)
                     )
+                    .environment(\.nowPlayingBackdropInsets, safeInsets)
 
                 if isInteractive {
                     // 压在内容之上：歌词页的横向分页手势在下面，右滑才能稳定退出。
-                    edgeSwipeBack.allowsHitTesting(true)
+                    // 系统缩放接管边缘拖动时不再重复挂载，避免与系统过渡抢手势。
+                    if !usesSystemInteractiveDismissal {
+                        edgeSwipeBack.allowsHitTesting(true)
+                    }
                     if !landscape { dragIndicator(landscape: false) }
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(width: proxy.size.width, height: proxy.size.height)
             // 横屏歌词保持整屏高度。把手单独覆盖在最上层，不参与双栏布局。
             .overlay(alignment: .top) {
                 if landscape { dragIndicator(landscape: true) }
             }
-            .offset(y: usesCustomDrag ? dragOffset : 0)
+            .padding(safeInsets)
+            .frame(width: fullWidth, height: fullHeight)
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .shadow(color: .black.opacity(0.22 * cornerProgress), radius: 24, y: 10)
+            .scaleEffect(scale)
+            .offset(
+                x: totalOffset.width - safeInsets.leading,
+                y: totalOffset.height - safeInsets.top
+            )
+            .onPreferenceChange(PlayerRightDragKey.self) { offset in
+                guard isPresented else { return }
+                if offset == .zero {
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) { rightDrag = .zero }
+                } else {
+                    rightDrag = offset
+                }
+            }
         }
     }
 
@@ -227,30 +275,51 @@ struct IOSNowPlayingPresentation<Content: View>: View {
         .accessibilityIdentifier("nowPlayingDismissIndicator")
     }
 
-    /// 左边缘右滑退出：播放大页是全屏 cover，系统只提供下拉关闭，
-    /// 想从左侧往里划退出得自己接一个窄条手势。只在左边缘 26pt 内生效，
-    /// 不影响歌词横向滚动或其它点击。
+    /// 系统缩放接管边缘拖动时保留原手势，旧系统由播放器跟随手指。
     private var edgeSwipeBack: some View {
         HStack(spacing: 0) {
             Color.clear
                 .frame(width: NowPlayingPresentationMetrics.edgeSwipeWidth)
                 .contentShape(Rectangle())
                 .gesture(edgeSwipeGesture)
+                .preference(key: PlayerRightDragKey.self, value: edgeDragState.offset)
             Spacer(minLength: 0)
         }
         .frame(maxHeight: .infinity)
         .accessibilityHidden(true)
     }
 
+    @GestureState private var edgeDragState = PlayerRightDragState()
+    @State private var edgeDragLocked = false
+
     private var edgeSwipeGesture: some Gesture {
         DragGesture(minimumDistance: 12, coordinateSpace: .global)
+            .updating($edgeDragState) { value, state, _ in
+                guard !usesSystemInteractiveDismissal else { return }
+                state.update(translation: value.translation)
+            }
+            .onChanged { _ in
+                guard !usesSystemInteractiveDismissal else { return }
+                edgeDragLocked = edgeDragState.locked
+            }
             .onEnded { value in
+                let wasLocked = edgeDragLocked
+                edgeDragLocked = false
                 let dx = value.translation.width
                 let dy = value.translation.height
-                // 必须是「明显向右、且基本水平」的滑动，避免和上下滚动抢手势。
-                guard dx > NowPlayingPresentationMetrics.edgeSwipeDistance,
-                      abs(dx) > abs(dy) * 1.4 else { return }
-                dismiss()
+                if wasLocked {
+                    guard dx > NowPlayingPresentationMetrics.edgeSwipeDistance
+                            || NowPlayingPresentationMetrics.shouldDismiss(
+                                translation: dy,
+                                predictedTranslation: value.predictedEndTranslation.height
+                            ) else { return }
+                    dismiss()
+                } else {
+                    // 必须是「明显向右、且基本水平」的滑动，避免和上下滚动抢手势。
+                    guard dx > NowPlayingPresentationMetrics.edgeSwipeDistance,
+                          abs(dx) > abs(dy) * 1.4 else { return }
+                    dismiss()
+                }
             }
     }
 

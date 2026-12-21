@@ -10,7 +10,7 @@ struct SleepTimerMenu: View {
     }
 
     var body: some View {
-        Menu {
+        PlayerSubmenu {
             if let activeStatus {
                 Label(activeStatus, systemImage: "timer")
                     .disabled(true)

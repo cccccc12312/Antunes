@@ -56,6 +56,7 @@ struct AppleMusicNowPlayingView: View {
     @EnvironmentObject private var account: AccountStore
     @EnvironmentObject private var settings: SettingsManager
     @Environment(\.dismissNowPlayingAction) private var dismissNowPlayingAction
+    @Environment(\.nowPlayingBackdropInsets) private var backdropInsets
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
 
@@ -129,6 +130,12 @@ struct AppleMusicNowPlayingView: View {
             let isPortrait = geo.size.height >= geo.size.width
             ZStack {
                 backdrop(isPortrait: isPortrait)
+                    .padding(EdgeInsets(
+                        top: -backdropInsets.top,
+                        leading: -backdropInsets.leading,
+                        bottom: -backdropInsets.bottom,
+                        trailing: -backdropInsets.trailing
+                    ))
                 if isPortrait {
                     portraitBody(size: geo.size)
                 } else {
@@ -137,7 +144,7 @@ struct AppleMusicNowPlayingView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(legacyPlayerOverlay ? nil : .dark)
         .environment(\.playerBackdropInk, backdropInk)
         .environment(\.applePlayerSystemFont, true)
         .soundEffectsPresentation(isPresented: $showSoundEffects, settings: settings)
@@ -562,10 +569,12 @@ struct AppleMusicNowPlayingView: View {
         case .comments:
             if let track = player.currentTrack {
                 AppleMusicInlineCommentsView(track: track)
+                    .modifier(ReadableGlassPanel())
                     .id(track.id)
             }
         case .queue:
             AppleMusicInlineQueueView()
+                .modifier(ReadableGlassPanel())
         }
     }
 
@@ -777,12 +786,12 @@ struct AppleMusicNowPlayingView: View {
     // MARK: - Helpers
 
     private func trackMoreMenu(track: Track) -> some View {
-        Menu {
+        PlayerMoreMenu(title: track.name) {
             SongCommentsMenuButton(track: track, showsIcons: true) {
                 commentsTrackSheet = track
             }
             PlaybackSourceMenu()
-            Menu {
+            PlayerSubmenu {
                 ForEach(player.availableLyricsSources(for: track)) { source in
                     Button {
                         player.selectLyricsSource(source, for: track)
@@ -827,7 +836,7 @@ struct AppleMusicNowPlayingView: View {
             } label: {
                 Label("音效", systemImage: "waveform")
             }
-            Menu {
+            PlayerSubmenu {
                 Button { player.applyPlaybackMode(.shuffle) } label: {
                     if player.repeatMode != .one && player.shuffleEnabled {
                         Label("随机播放", systemImage: "checkmark")

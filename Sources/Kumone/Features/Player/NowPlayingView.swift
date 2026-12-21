@@ -25,6 +25,7 @@ struct NowPlayingView: View {
     #if os(iOS)
     @Environment(\.dismissNowPlayingAction) private var dismissNowPlayingAction
     @Environment(\.dismissNowPlayingDragAction) private var dismissNowPlayingDragAction
+    @Environment(\.nowPlayingBackdropInsets) private var backdropInsets
     @Environment(\.accessibilityReduceMotion) private var reducePlayerMotion
     #endif
 
@@ -85,7 +86,17 @@ struct NowPlayingView: View {
             let isCompact = geo.size.width < 720
             #endif
             ZStack {
+                #if os(iOS)
                 backdrop(isCompact: isCompact)
+                    .padding(EdgeInsets(
+                        top: -backdropInsets.top,
+                        leading: -backdropInsets.leading,
+                        bottom: -backdropInsets.bottom,
+                        trailing: -backdropInsets.trailing
+                    ))
+                #else
+                backdrop(isCompact: isCompact)
+                #endif
 
                 #if os(macOS)
                 landscapeImmersiveLayout(size: geo.size)
@@ -169,7 +180,11 @@ struct NowPlayingView: View {
         // iOS keeps its safe area: there the inset is the status bar / notch.
         .ignoresSafeArea()
         #endif
+        #if os(iOS)
+        .preferredColorScheme(legacyPlayerOverlay ? nil : .dark)
+        #else
         .preferredColorScheme(.dark)
+        #endif
         #if os(iOS)
         .soundEffectsPresentation(
             isPresented: $showSoundEffects,
@@ -2052,14 +2067,14 @@ private struct CompactTrackHeader: View {
                     .accessibilityLabel(liked ? "取消收藏" : "收藏")
                     .accessibilityIdentifier("immersiveFavoriteButton")
 
-                    Menu {
+                    PlayerMoreMenu(title: track.name) {
                         SongCommentsMenuButton(track: track, showsIcons: true) {
                             commentsTrack = track
                         }
                         #if os(iOS)
                         PlaybackSourceMenu()
                         #endif
-                        Menu {
+                        PlayerSubmenu {
                             ForEach(player.availableLyricsSources(for: track)) { source in
                                 Button {
                                     player.selectLyricsSource(source, for: track)
@@ -2111,7 +2126,7 @@ private struct CompactTrackHeader: View {
                             }
                         }
 
-                        Menu {
+                        PlayerSubmenu {
                             Button {
                                 player.applyPlaybackMode(.shuffle)
                             } label: {
@@ -2257,6 +2272,7 @@ struct LandscapePlayerColumns<Metadata: View, Actions: View, Lyrics: View>: View
             Group {
                 if panel == .queue {
                     AppleMusicInlineQueueView()
+                        .modifier(ReadableGlassPanel())
                         .padding(.vertical, 70)
                 } else if panel == .comments, let track = player.currentTrack {
                     RegularCommentsPanel(track: track)
@@ -3193,14 +3209,14 @@ private struct MinimalTrackInfoRow: View {
     }
 
     private func moreMenu(for track: Track) -> some View {
-        Menu {
+        PlayerMoreMenu(title: track.name) {
             SongCommentsMenuButton(track: track, showsIcons: true) {
                 commentsTrack = track
             }
             #if os(iOS)
             PlaybackSourceMenu()
             #endif
-            Menu {
+            PlayerSubmenu {
                 ForEach(player.availableLyricsSources(for: track)) { source in
                     Button {
                         player.selectLyricsSource(source, for: track)
