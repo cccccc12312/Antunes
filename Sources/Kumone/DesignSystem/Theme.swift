@@ -520,12 +520,13 @@ private struct AnyuBackdrop: UIViewRepresentable {
 struct AnyuGlassSurface<S: Shape>: View {
     let shape: S
     var tint: Color? = nil
+    var minimumStrength = 0.0
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     @AppStorage(CustomGlassStrength.key) private var strength = CustomGlassStrength.original
 
     var body: some View {
-        let value = reduceTransparency ? 1.0 : min(1, max(0, strength))
+        let value = reduceTransparency ? 1.0 : min(1, max(minimumStrength, strength))
         // 实色层覆盖 v² 后，磨砂层实际占 (1-v²) × v/(1+v) = v(1-v)。
         // 两层合计恰好是 v，原背景始终保留 1-v，两个端点也沿用同一公式。
         let fill = value * value
@@ -546,6 +547,45 @@ struct AnyuGlassSurface<S: Shape>: View {
         .clipShape(shape)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+}
+
+struct ReadableGlassPanel: ViewModifier {
+    @AppStorage("customGlass") private var customGlass = false
+
+    func body(content: Content) -> some View {
+        if customGlass {
+            content.padding(12)
+                .background {
+                    AnyuGlassSurface(shape: RoundedRectangle(cornerRadius: 24, style: .continuous),
+                                     minimumStrength: 0.82)
+                }
+        } else {
+            content
+        }
+    }
+}
+
+/// 用整张面板的背景承载磨砂，避免在系统面板内再嵌一张玻璃卡片。
+struct ReadableGlassSheet: ViewModifier {
+    @AppStorage("customGlass") private var customGlass = false
+
+    @ViewBuilder private var surface: some View {
+        AnyuGlassSurface(shape: RoundedRectangle(cornerRadius: 28, style: .continuous),
+                         minimumStrength: 0.82)
+    }
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if customGlass {
+            if #available(iOS 16.4, *) {
+                content.presentationCornerRadius(28)
+                    .presentationBackground { surface }
+            } else {
+                content.background { surface.ignoresSafeArea() }
+            }
+        } else {
+            content
+        }
     }
 }
 
