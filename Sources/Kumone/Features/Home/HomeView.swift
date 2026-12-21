@@ -507,7 +507,7 @@ struct HomeView: View {
     /// 歌曲卡：点一下就从这首歌开始播整个板块。
     private func songCard(_ track: Track, in section: HomeFeedSection) -> some View {
         let play = { player.play(tracks: section.songs, source: .none, startAt: track) }
-        return Button(action: play) {
+        return RecommendationTrackCard(track: track, play: play) {
             VStack(alignment: .leading, spacing: 6) {
                 CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(384))
                     .frame(width: Theme.Layout.cardSize, height: Theme.Layout.cardSize)
@@ -525,8 +525,6 @@ struct HomeView: View {
             .frame(width: Theme.Layout.cardSize, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .modifier(TrackContextMenu(track: track, onPlay: play))
         .accessibilityLabel(Text("\(track.name) \(track.artistNames)"))
     }
 
