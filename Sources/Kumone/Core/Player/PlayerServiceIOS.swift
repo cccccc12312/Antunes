@@ -2252,19 +2252,20 @@ final class PlayerService: ObservableObject {
         cancelResolveWatchdog()
     }
 
-    /// 切歌后 10 秒仍未出声就判定解析失败，走 handleUnplayable 同款收尾
+    /// 切歌后等待设置秒数（默认 10 秒，设置「无源跳歌等待」可调）仍未出声
+    /// 就判定解析失败，走 handleUnplayable 同款收尾
     /// （弹提示 + 自动跳下一首，连续失败上限不变）。解析链是官方→其他账号→
     /// 自定义→Apple 试听逐层串行试的，单请求虽有超时，整链能拖几分钟，
     /// 个别整曲下载（借源 FLAC/自定义落盘）更是没有总时限；此前只有 item
     /// 装载后的 stall 检查，解析阶段挂住就无限卡、无提示也不跳歌。
     /// 手动暂停/中断会取消看门狗，恢复播放时重新武装；拖进度、双播放器
-    /// 等待配对期间到点则顺延，不误跳。慢网络下 10 秒还没出声的歌会被
+    /// 等待配对期间到点则顺延，不误跳。慢网络下超时还没出声的歌会被
     /// 跳过——这是「不无限卡」的取舍，出声后看门狗立即解除。
     private func armResolveWatchdog(track: Track, generation: Int) {
         cancelResolveWatchdog()
         guard audibleGeneration != generation else { return }
         resolveWatchdogTask = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            do { try await Task.sleep(for: .seconds(SettingsManager.shared.resolveWatchdogSeconds)) } catch { return }
             guard let self, generation == self.resolveGeneration,
                   self.currentTrack?.id == track.id, self.isPlaying,
                   self.audibleGeneration != generation else { return }
