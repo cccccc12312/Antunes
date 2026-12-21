@@ -161,7 +161,7 @@ struct QQHomeView: View {
                     Shelf(title: "新歌首发", rowHeight: Theme.Layout.coverShelfHeight) {
                         ForEach(newSongs.prefix(16)) { track in
                             let play = { player.play(tracks: newSongs, source: .none, startAt: track) }
-                            Button(action: play) {
+                            RecommendationTrackCard(track: track, play: play) {
                                 VStack(alignment: .leading, spacing: 6) {
                                     CachedAsyncImage(url: URL(string: track.album.picUrl ?? ""), animated: false)
                                         .frame(width: Theme.Layout.cardSize, height: Theme.Layout.cardSize)
@@ -178,8 +178,6 @@ struct QQHomeView: View {
                                 .frame(width: Theme.Layout.cardSize, alignment: .leading)
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
-                            .modifier(TrackContextMenu(track: track, onPlay: play))
                         }
                     }
                 }

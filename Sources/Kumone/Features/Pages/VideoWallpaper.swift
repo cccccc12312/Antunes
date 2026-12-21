@@ -54,6 +54,7 @@ final class WallpaperMoviePlayer: ObservableObject {
     private var loop: AVPlayerLooper?
     private var preparing: Task<Void, Never>?
     private var idleRelease: Task<Void, Never>?
+    private var rebindTask: Task<Void, Never>?
     private var status: NSKeyValueObservation?
     private var ready: NSKeyValueObservation?
     private var source: URL?
@@ -68,14 +69,43 @@ final class WallpaperMoviePlayer: ObservableObject {
         player.audiovisualBackgroundPlaybackPolicy = .pauses
     }
 
+    private func bindLayer(_ view: WallpaperMovieHost, nudgePlayback: Bool) {
+        ready = nil
+        view.videoLayer.videoGravity = .resizeAspectFill
+        view.videoLayer.player = nil
+        view.videoLayer.player = player
+        ready = view.videoLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak view] layer, _ in
+            guard layer.isReadyForDisplay else { return }
+            DispatchQueue.main.async { [weak view] in
+                guard view?.videoLayer.isReadyForDisplay == true else { return }
+                view?.onReady?()
+            }
+        }
+        if nudgePlayback && running && loop != nil {
+            player.pause()
+            player.play()
+        }
+    }
+
+    func hostDidMoveToWindow(_ view: WallpaperMovieHost) {
+        guard view === host, view.window != nil else { return }
+        guard view.videoLayer.player !== player || !view.videoLayer.isReadyForDisplay else { return }
+        bindLayer(view, nudgePlayback: true)
+    }
+
     func attach(_ view: WallpaperMovieHost, url: URL, play: Bool) {
         idleRelease?.cancel()
         idleRelease = nil
-        if host !== view || source != url {
+        rebindTask?.cancel()
+        rebindTask = nil
+        let switchedHost = host !== view
+        let needsPrepare = source != url || (loop == nil && preparing == nil)
+        running = play
+        if switchedHost || needsPrepare {
             ready = nil
             host?.videoLayer.player = nil
             host = view
-            if source != url {
+            if needsPrepare {
                 reset()
                 source = url
                 preparing = Task { [weak self] in
@@ -101,25 +131,32 @@ final class WallpaperMoviePlayer: ObservableObject {
                             guard loop.status == .failed else { return }
                             DispatchQueue.main.async { self?.fail(url) }
                         }
+                        if let activeHost = self.host {
+                            self.bindLayer(activeHost, nudgePlayback: false)
+                        }
                         if self.running { self.player.play() }
                     } catch {
                         if !Task.isCancelled { self?.fail(url) }
                     }
                 }
             }
-            view.videoLayer.videoGravity = .resizeAspectFill
-            view.videoLayer.player = player
-            ready = view.videoLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak view] layer, _ in
-                guard layer.isReadyForDisplay else { return }
-                DispatchQueue.main.async { [weak view] in
-                    guard view?.videoLayer.isReadyForDisplay == true else { return }
-                    view?.onReady?()
+            bindLayer(view, nudgePlayback: switchedHost && !needsPrepare && view.window != nil)
+            if switchedHost && !needsPrepare {
+                rebindTask = Task { @MainActor [weak self, weak view] in
+                    await Task.yield()
+                    guard !Task.isCancelled, let self, let view,
+                          self.host === view, view.window != nil,
+                          !view.videoLayer.isReadyForDisplay else { return }
+                    self.bindLayer(view, nudgePlayback: true)
                 }
             }
         }
-        if running != play || (play && player.timeControlStatus == .paused && loop != nil) {
-            running = play
-            if play { player.play() } else { player.pause() }
+        if play {
+            if loop != nil && player.timeControlStatus != .playing {
+                player.play()
+            }
+        } else {
+            player.pause()
         }
     }
 
@@ -131,6 +168,8 @@ final class WallpaperMoviePlayer: ObservableObject {
 
     func detach(_ view: WallpaperMovieHost) {
         guard view === host else { return }
+        rebindTask?.cancel()
+        rebindTask = nil
         ready = nil
         view.videoLayer.player = nil
         host = nil
@@ -148,6 +187,8 @@ final class WallpaperMoviePlayer: ObservableObject {
     func reset() {
         preparing?.cancel()
         preparing = nil
+        rebindTask?.cancel()
+        rebindTask = nil
         status = nil
         player.pause()
         loop?.disableLooping()
@@ -163,6 +204,13 @@ final class WallpaperMovieHost: UIView {
     weak var engine: WallpaperMoviePlayer?
     var onReady: (() -> Void)?
     var onFailure: (() -> Void)?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            engine?.hostDidMoveToWindow(self)
+        }
+    }
 }
 
 struct WallpaperMovieSurface: UIViewRepresentable {
