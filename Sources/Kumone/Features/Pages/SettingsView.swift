@@ -321,11 +321,12 @@ struct SettingsView: View {
     private var matchesSoundEffectsRow: Bool { matchesSearch("音效", "均衡器", "EQ") }
     private var matchesSleepTimerRow: Bool { matchesSearch("睡眠定时", "定时关闭") }
     private var matchesAutoMixRow: Bool { matchesSearch("自动混音", "淡入淡出", "mix") }
+    private var matchesResolveWatchdogRow: Bool { matchesSearch("无源跳歌等待", "无音源", "跳歌", "解析超时", "看门狗") }
     private var matchesConcurrentPlaybackRow: Bool { matchesSearch("允许与其他应用同时播放", "混音播放") }
     private var matchesAutoResumeRow: Bool { matchesSearch("自动续播", "主动暂停时不续播", "续播") }
     private var matchesPlaybackSection: Bool {
         matchesSearch("播放与音效", "播放") || matchesPlaybackSourceRow || matchesQualityRows
-            || matchesSoundEffectsRow || matchesSleepTimerRow || matchesAutoMixRow || matchesAutoResumeRow || matchesConcurrentPlaybackRow
+            || matchesSoundEffectsRow || matchesSleepTimerRow || matchesAutoMixRow || matchesResolveWatchdogRow || matchesAutoResumeRow || matchesConcurrentPlaybackRow
     }
 
     private var matchesCustomSourcesSection: Bool { matchesSearch("自定义音源", "音源", "脚本", "导入") }
@@ -857,6 +858,25 @@ struct SettingsView: View {
                 if matchesSearch("播放与音效", "播放") || matchesAutoMixRow {
                 NavigationLink("自动混音") { MobileMixSettings() }
                 }
+                if matchesSearch("播放与音效", "播放") || matchesResolveWatchdogRow {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("无源跳歌等待")
+                        Spacer()
+                        Text("\(Int(settings.resolveWatchdogSeconds.rounded())) 秒")
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    Slider(
+                        value: $settings.resolveWatchdogSeconds,
+                        in: SettingsManager.resolveWatchdogSecondsRange,
+                        step: 1
+                    )
+                    Text("切到无音源歌曲后等待几秒自动跳下一首")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                }
                 #endif
                 if matchesSearch("播放与音效", "播放") || matchesAutoResumeRow {
                 Toggle("自动续播", isOn: $settings.autoResumeOnLaunch)
@@ -1280,28 +1300,28 @@ struct SettingsView: View {
                 }
                 }
                 if matchesBottomBarLyricsRow {
-Toggle("歌词进度填充", isOn: $settings.lyricProgressFillEnabled)
-VStack(alignment: .leading, spacing: 6) {
-    HStack {
-        Text("填充强度")
-        Spacer()
-        Text("\(Int((settings.lyricProgressFillOpacity * 100).rounded()))%")
-            .foregroundStyle(.secondary)
-            .monospacedDigit()
-    }
-    Slider(
-        value: $settings.lyricProgressFillOpacity,
-        in: SettingsManager.lyricProgressFillOpacityRange,
-        step: 0.01
-    )
-    Text("按当前歌曲播放百分比填充歌词框背景，淡色不掩盖歌词")
-        .font(.caption)
-        .foregroundStyle(.secondary)
-}
-.disabled(!settings.lyricProgressFillEnabled)
-}
-#endif
-if matchesAppearanceThemeRow {
+                Toggle("歌词进度填充", isOn: $settings.lyricProgressFillEnabled)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("填充强度")
+                        Spacer()
+                        Text("\(Int((settings.lyricProgressFillOpacity * 100).rounded()))%")
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    Slider(
+                        value: $settings.lyricProgressFillOpacity,
+                        in: SettingsManager.lyricProgressFillOpacityRange,
+                        step: 0.01
+                    )
+                    Text("按当前歌曲播放百分比填充歌词框背景，淡色不掩盖歌词")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .disabled(!settings.lyricProgressFillEnabled)
+                }
+                #endif
+                if matchesAppearanceThemeRow {
                 Picker("主题", selection: $settings.appearance) {
                     ForEach(AppAppearance.allCases) { appearance in
                         Text(appearance.displayName).tag(appearance)
