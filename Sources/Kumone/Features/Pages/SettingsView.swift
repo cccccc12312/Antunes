@@ -8,10 +8,28 @@ import Combine
     var titleDisplayMode: NavigationBarItem.TitleDisplayMode = .automatic
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openDestination) private var openDestination
-    @State private var path: [SettingsView.SettingsPage] = []
+    @SceneStorage("settings.navigation.v1") private var savedPath = Data()
+
+    @State private var livePath: [SettingsView.SettingsPage]?
+
+    // 每个窗口独立保存设置导航。直接从绑定恢复，避免打开时先闪过首页。
+    private var path: Binding<[SettingsView.SettingsPage]> {
+        Binding(get: {
+            livePath ?? (try? JSONDecoder().decode([SettingsView.SettingsPage].self, from: savedPath)) ?? []
+        }, set: { pages in
+            livePath = pages
+            // 搜索定位只执行一次，下一次打开时按实际滚动位置恢复，避免重新展开已收起的分组。
+            let restored = pages.map { page -> SettingsView.SettingsPage in
+                if case .category(let category, _) = page { return .category(category, nil) }
+                return page
+            }
+            let data = (try? JSONEncoder().encode(restored)) ?? Data()
+            if savedPath != data { savedPath = data }
+        })
+    }
 
     var body: some View {
-        NavigationStack(path: $path) {
+        NavigationStack(path: path) {
             SettingsHome()
                 .navigationTitle("设置")
                 .navigationBarTitleDisplayMode(titleDisplayMode)
@@ -41,10 +59,13 @@ import Combine
                             dismiss()
                             openDestination(.downloaded)
                         }
+                        .background(SettingsScrollPosition(key: "settings.storage.scrollY"))
                     case .soundEffects:
                         SoundEffectsPage()
+                            .background(SettingsScrollPosition(key: "settings.SoundEffectsPage.scrollY"))
                     case .about:
                         AboutView()
+                            .background(SettingsScrollPosition(key: "settings.AboutView.scrollY"))
                     }
                 }
         }
@@ -55,13 +76,13 @@ import Combine
 #endif
 
 
-fileprivate enum SettingsCategory: String, CaseIterable {
+fileprivate enum SettingsCategory: String, CaseIterable, Codable {
     case accounts = "账号管理"
     case playback = "播放与音效"
     case sources = "音源管理"
-    case player = "播放器与歌单风格"
     case appearance = "主页外观与壁纸"
     case sections = "底栏与板块"
+    case player = "播放器与歌单风格"
     case general = "通用"
     case storage = "存储空间"
     case about = "关于"
@@ -117,7 +138,7 @@ fileprivate enum SettingsCategory: String, CaseIterable {
         case .appearance: return [
             ("主题", "浅色 深色 跟随系统"),
             ("我的页玻璃", "液态玻璃"),
-            ("自定义壁纸", "视频壁纸 视频 图片 横屏壁纸 竖屏壁纸 壁纸用于其他板块页"),
+            ("自定义壁纸", "图片 横屏壁纸 竖屏壁纸 壁纸用于其他板块页"),
             ("自建玻璃", "Anyu 磨砂强度 透明度"),
             ("平台主题色", ""),
             ("主界面环境色", "背景色强度"),
@@ -157,8 +178,8 @@ private struct SettingsHome: View {
     @EnvironmentObject private var account: AccountStore
     @ObservedObject private var qq = QQMusicAuth.shared
     @ObservedObject private var extra = ExtraPlatformAuthStore.shared
-    @State private var query = ""
-    @StateObject private var scrollMemory = SettingsScrollMemory()
+    @SceneStorage("settings.home.query") private var query = ""
+    @State private var searchFocused = false
 
     private var identity: (name: String, platform: String, avatar: URL?) {
         if extra.isLoggedIn, let platform = extra.activePlatform {
@@ -242,16 +263,15 @@ private struct SettingsHome: View {
                             }
                         }.padding(.vertical, 4)
                     }
-                    .background(SettingsScrollPosition(memory: scrollMemory))
                 }
                 Section {
                     link(.playback)
                     link(.sources)
                 }
                 Section {
-                    link(.player)
                     link(.appearance)
                     link(.sections)
+                    link(.player)
                 }
                 Section {
                     link(.general)
@@ -261,8 +281,40 @@ private struct SettingsHome: View {
             }
         }
         .formStyle(.grouped)
-        .appSearchable(text: $query, prompt: "搜索设置")
-        .onChange(of: searching) { scrollMemory.setSearching($0) }
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            // 只给列表末项留出滚动空间，搜索框外仍能看见下方内容。
+            Color.clear.frame(height: 60).allowsHitTesting(false)
+        }
+        .overlay(alignment: .bottom) {
+            HStack(spacing: 6) {
+                PlaylistSearchField(text: $query, isFocused: $searchFocused,
+                                    placeholder: "搜索设置", hint: "按名称搜索设置项",
+                                    identifier: "settingsSearch")
+                if searchFocused {
+                    Button {
+                        searchFocused = false
+                        query = ""
+                    } label: {
+                        Text("取消")
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 16)
+                            .frame(height: 44)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .nativeGlassCapsule()
+                }
+            }
+            .frame(height: 52)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 4)
+        }
+        .onDisappear { searchFocused = false }
+        .background {
+            SettingsScrollPosition(key: searching ? "settings.results.scrollY" : "settings.home.scrollY")
+                .id(searching)
+        }
     }
 }
 #endif
@@ -290,25 +342,10 @@ struct SettingsView: View {
     #if os(iOS)
     @State private var wallpaperMenu = false
     @State private var wallpaperTarget: WallpaperTarget?
-    @State private var movieTarget: WallpaperTarget?
-    @AppStorage("libraryVideoPortrait") private var portraitMovie = ""
-    @AppStorage("libraryVideoLandscape") private var landscapeMovie = ""
-
-    private func setWallpaper(_ target: WallpaperTarget, image: Data = Data(), movie: String = "") {
-        let previous = target == .portrait ? portraitMovie : landscapeMovie
-        if target == .portrait {
-            portraitMovie = movie
-            libraryWallpaper = image
-        } else {
-            landscapeMovie = movie
-            libraryWallpaperLandscape = image
-        }
-        if previous != portraitMovie && previous != landscapeMovie { WallpaperMovies.discard(previous) }
-    }
 
     private var wallpaperSummary: String {
-        let v = !portraitMovie.isEmpty ? "竖屏视频" : libraryWallpaper.isEmpty ? "竖屏未设置" : "竖屏已设置"
-        let h = !landscapeMovie.isEmpty ? "横屏视频" : libraryWallpaperLandscape.isEmpty ? "横屏未设置" : "横屏已设置"
+        let v = libraryWallpaper.isEmpty ? "竖屏未设置" : "竖屏已设置"
+        let h = libraryWallpaperLandscape.isEmpty ? "横屏未设置" : "横屏已设置"
         return "\(v) · \(h)"
     }
     #endif
@@ -475,7 +512,7 @@ struct SettingsView: View {
     @State private var switchingAccount: String?
     private let toasts = ToastCenter.shared
 
-    fileprivate enum SettingsPage: Hashable {
+    fileprivate enum SettingsPage: Hashable, Codable {
         case storage
         case about
         #if os(iOS)
@@ -523,9 +560,9 @@ struct SettingsView: View {
                 }
                 await Task.yield()
                 guard !Task.isCancelled else { return }
-                located = true
                 let target = searchTarget == "自定义壁纸" && !libraryGlassOn ? "我的页玻璃" : searchTarget
                 proxy.scrollTo(target, anchor: .center)
+                located = true
             }
         }
             .filePickerHost(fileImporter)
@@ -639,7 +676,7 @@ struct SettingsView: View {
         #endif
     }
     private var matchesLibraryGlassRow: Bool { matchesSearch("我的页玻璃", "“我的”页玻璃", "液态玻璃", "磨砂", "外观") }
-    private var matchesWallpaperRow: Bool { matchesSearch("壁纸", "视频壁纸", "横屏视频", "竖屏视频", "“我的”页壁纸", "竖屏壁纸", "横屏壁纸", "壁纸用于其他板块页", "外观") }
+    private var matchesWallpaperRow: Bool { matchesSearch("壁纸", "“我的”页壁纸", "竖屏壁纸", "横屏壁纸", "壁纸用于其他板块页", "外观") }
     private var matchesAmbientRow: Bool { matchesSearch("平台主题色", "主界面环境色", "背景色强度", "环境色", "外观") }
     private var matchesBottomBarLyricsRow: Bool { matchesSearch("底栏歌词", "底栏歌词对齐", "歌词进度填充", "填充强度", "播放进度", "外观") }
     private var matchesTabBarLabelsRow: Bool { matchesSearch("底栏文字", "外观") }
@@ -1150,6 +1187,12 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         #if os(iOS)
+        .background {
+            if searchTarget == nil || located {
+                SettingsScrollPosition(key: "settings.category.\(category.rawValue).scrollY",
+                                       restoreOffset: searchTarget == nil)
+            }
+        }
         .onReceive(PlayerService.shared.$borrowedPlatform
             .combineLatest(PlayerService.shared.$customSourcePlatform)
             .map { borrowed, custom in custom == nil ? borrowed : nil }
@@ -1303,7 +1346,7 @@ struct SettingsView: View {
             Text("播放")
             #endif
         } footer: {
-            Text(playbackSources.mode.usageHint)
+            Text("请点开播放来源旁的注意按钮，每个方式分别适用不同的人群，认真阅读并选择适合您的播放方式")
                 .fixedSize(horizontal: false, vertical: true)
         }
         #if os(iOS)
@@ -1492,6 +1535,10 @@ struct SettingsView: View {
                 Toggle("私信", isOn: $showQuickMessages)
             }
             .id("右上角功能管理")
+        } header: {
+            Text("板块管理")
+        } footer: {
+            Text("板块管理自由度极高，配合“主页外观”，您能够在此打造专属于您个性化的界面")
         }
     }
 
@@ -1621,28 +1668,23 @@ struct SettingsView: View {
                 }
                 .confirmationDialog("“我的”页壁纸", isPresented: $wallpaperMenu, titleVisibility: .visible) {
                     Button("选择竖屏图片") { wallpaperTarget = .portrait }
-                    Button("选择竖屏视频") { movieTarget = .portrait }
                     Button("选择横屏图片") { wallpaperTarget = .landscape }
-                    Button("选择横屏视频") { movieTarget = .landscape }
-                    if !libraryWallpaper.isEmpty || !portraitMovie.isEmpty {
-                        Button("清除竖屏壁纸", role: .destructive) { setWallpaper(.portrait) }
+                    if !libraryWallpaper.isEmpty {
+                        Button("清除竖屏壁纸", role: .destructive) { libraryWallpaper = Data() }
                     }
-                    if !libraryWallpaperLandscape.isEmpty || !landscapeMovie.isEmpty {
-                        Button("清除横屏壁纸", role: .destructive) { setWallpaper(.landscape) }
+                    if !libraryWallpaperLandscape.isEmpty {
+                        Button("清除横屏壁纸", role: .destructive) { libraryWallpaperLandscape = Data() }
                     }
                     Button("取消", role: .cancel) {}
                 }
                 .sheet(item: $wallpaperTarget) { target in
                     WallpaperCropView(target: target) { data in
                         guard let data else { return }
-                        setWallpaper(target, image: data)
+                        if target == .portrait { libraryWallpaper = data } else { libraryWallpaperLandscape = data }
                     }
                 }
-                .sheet(item: $movieTarget) { target in
-                    VideoWallpaperPicker(target: target) { setWallpaper(target, movie: $0) }
-                }
                 .id("自定义壁纸")
-                if !libraryWallpaper.isEmpty || !libraryWallpaperLandscape.isEmpty || !portraitMovie.isEmpty || !landscapeMovie.isEmpty {
+                if !libraryWallpaper.isEmpty || !libraryWallpaperLandscape.isEmpty {
                     Toggle(isOn: $libraryWallpaperAllTabs) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("壁纸用于其他板块页")
@@ -2224,32 +2266,28 @@ private struct PlaybackSourcesInfoSheet: View {
 private final class SettingsScrollMemory: ObservableObject {
     private weak var list: UIScrollView?
     private var observation: NSKeyValueObservation?
-    private var searching = false
     private var savedY: Binding<Double>?
 
-    func attach(_ scroll: UIScrollView, offset: Binding<Double>) {
+    var isAttached: Bool { list?.window != nil }
+
+    func attach(_ scroll: UIScrollView, offset: Binding<Double>, restoreOffset: Bool) {
         guard list !== scroll else { return }
         list = scroll
         savedY = offset
         observation = scroll.observe(\.contentOffset, options: [.new]) { [weak self] view, _ in
             MainActor.assumeIsolated {
-                guard let self, !self.searching, view.isDragging || view.isDecelerating else { return }
+                guard let self, view.isDragging || view.isDecelerating else { return }
                 self.savedY?.wrappedValue = Double(max(0, view.contentOffset.y + view.adjustedContentInset.top))
             }
         }
-        restore()
-    }
-
-    func setSearching(_ value: Bool) {
-        searching = value
-        if !value { restore() }
-    }
-
-    private func restore() {
-        DispatchQueue.main.async { [weak self] in
-            guard let self, !self.searching, let list = self.list,
-                  let y = self.savedY?.wrappedValue, y > 0, !list.isTracking else { return }
+        DispatchQueue.main.async { [weak self, weak scroll] in
+            guard let self, let list = scroll, self.list === list, !list.isTracking else { return }
             list.layoutIfNeeded()
+            if !restoreOffset {
+                offset.wrappedValue = Double(max(0, list.contentOffset.y + list.adjustedContentInset.top))
+                return
+            }
+            let y = offset.wrappedValue
             let top = list.adjustedContentInset.top
             let bottom = list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height
             list.setContentOffset(CGPoint(x: list.contentOffset.x, y: max(-top, min(CGFloat(y) - top, bottom))),
@@ -2260,17 +2298,25 @@ private final class SettingsScrollMemory: ObservableObject {
 
 // Keep scroll writes local so a drag does not invalidate the entire settings form.
 private struct SettingsScrollPosition: View {
-    let memory: SettingsScrollMemory
-    @SceneStorage("settings.home.scrollY") private var scrollY = 0.0
+    @StateObject private var memory = SettingsScrollMemory()
+    let restoreOffset: Bool
+    @SceneStorage private var scrollY: Double
+
+    init(key: String, restoreOffset: Bool = true) {
+        self.restoreOffset = restoreOffset
+        _scrollY = SceneStorage(wrappedValue: 0.0, key)
+    }
 
     var body: some View {
-        SettingsFormMarker(memory: memory, offset: $scrollY)
+        SettingsFormMarker(memory: memory, offset: $scrollY, restoreOffset: restoreOffset)
+            .allowsHitTesting(false)
     }
 }
 
 private struct SettingsFormMarker: UIViewRepresentable {
     let memory: SettingsScrollMemory
     @Binding var offset: Double
+    let restoreOffset: Bool
 
     func makeUIView(context: Context) -> UIView {
         let view = UIView()
@@ -2279,16 +2325,40 @@ private struct SettingsFormMarker: UIViewRepresentable {
     }
 
     func updateUIView(_ view: UIView, context: Context) {
+        guard !memory.isAttached else { return }
         DispatchQueue.main.async { [weak view] in
-            var ancestor = view?.superview
-            while let parent = ancestor {
+            guard let view, !memory.isAttached else { return }
+            var child = view
+            while let parent = child.superview, !(parent is UIWindow) {
                 if let scroll = parent as? UIScrollView {
-                    memory.attach(scroll, offset: $offset)
-                    break
+                    memory.attach(scroll, offset: $offset, restoreOffset: restoreOffset)
+                    return
                 }
-                ancestor = parent.superview
+                // Form 背景和列表可能分属两个包装视图，只查当前页面中覆盖标记中心的分支。
+                for sibling in parent.subviews where sibling !== child {
+                    if let list = formList(in: sibling, behind: view) {
+                        memory.attach(list, offset: $offset, restoreOffset: restoreOffset)
+                        return
+                    }
+                }
+                if parent.next is UIViewController { return }
+                child = parent
             }
         }
+    }
+
+    private func formList(in candidate: UIView, behind marker: UIView) -> UIScrollView? {
+        guard !candidate.isHidden, marker.bounds.width > 0 else { return nil }
+        let rect = marker.convert(marker.bounds, to: candidate)
+        guard candidate.bounds.contains(CGPoint(x: rect.midX, y: rect.midY)),
+              candidate.bounds.width >= rect.width - 1 else { return nil }
+        if let scroll = candidate as? UIScrollView, scroll.isScrollEnabled {
+            return scroll
+        }
+        for child in candidate.subviews {
+            if let list = formList(in: child, behind: marker) { return list }
+        }
+        return nil
     }
 }
 #endif

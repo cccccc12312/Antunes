@@ -11,8 +11,6 @@ struct FMView: View {
     #if os(iOS)
     @AppStorage("libraryGlass") private var libraryGlassOn = false
     @AppStorage("libraryWallpaperAllTabs") private var libraryWallpaperAllTabs = false
-    @AppStorage("libraryVideoPortrait") private var portraitMovie = ""
-    @AppStorage("libraryVideoLandscape") private var landscapeMovie = ""
     @AppStorage("libraryWallpaper") private var libraryWallpaper = Data()
     @AppStorage("libraryWallpaperLandscape") private var libraryWallpaperLandscape = Data()
     #endif
@@ -92,7 +90,6 @@ struct FMView: View {
     #if os(iOS)
     private var showsSharedWallpaper: Bool {
         guard libraryGlassOn, libraryWallpaperAllTabs else { return false }
-        if !(isLandscape ? landscapeMovie : portraitMovie).isEmpty { return true }
         let active = isLandscape
             ? (libraryWallpaperLandscape.isEmpty ? libraryWallpaper : libraryWallpaperLandscape)
             : (libraryWallpaper.isEmpty ? libraryWallpaperLandscape : libraryWallpaper)
