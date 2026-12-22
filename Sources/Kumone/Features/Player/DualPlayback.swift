@@ -92,6 +92,7 @@ final class DualPlayback: ObservableObject {
 }
 
 struct DualPlayerDock: View {
+    var landscape = false
     static let rowHeight: CGFloat = 56
     private static let rowGap: CGFloat = 7
     static let firstRowCenter = rowHeight + rowGap + rowHeight / 2
@@ -99,17 +100,34 @@ struct DualPlayerDock: View {
     @ObservedObject private var decks = DualPlayback.shared
     @State private var mix = false
 
+    private var togetherButton: some View {
+        TogetherButton(first: decks.main, second: decks.auxiliary)
+            .appContextMenu("双播放器") {
+                Button("音量与平衡") { mix = true }
+                Button("互换主副播放器") { decks.swap() }
+            }
+    }
+
     var body: some View {
-        VStack(spacing: Self.rowGap) {
-            DualPlayerRow(deck: decks.main, label: "主", selected: decks.main === decks.focused)
+        Group {
+            if landscape {
+                HStack(spacing: 8) {
+                    togetherButton
+                    DualPlayerRow(deck: decks.main, label: "主", selected: decks.main === decks.focused)
+                        .frame(maxWidth: .infinity)
+                    DualPlayerRow(deck: decks.auxiliary, label: "副", selected: decks.auxiliary === decks.focused)
+                        .frame(maxWidth: .infinity)
+                }
                 .padding(.trailing, Self.rowHeight + 8)
-            HStack(spacing: 8) {
-                DualPlayerRow(deck: decks.auxiliary, label: "副", selected: decks.auxiliary === decks.focused)
-                TogetherButton(first: decks.main, second: decks.auxiliary)
-                    .appContextMenu("双播放器") {
-                        Button("音量与平衡") { mix = true }
-                        Button("互换主副播放器") { decks.swap() }
+            } else {
+                VStack(spacing: Self.rowGap) {
+                    DualPlayerRow(deck: decks.main, label: "主", selected: decks.main === decks.focused)
+                        .padding(.trailing, Self.rowHeight + 8)
+                    HStack(spacing: 8) {
+                        DualPlayerRow(deck: decks.auxiliary, label: "副", selected: decks.auxiliary === decks.focused)
+                        togetherButton
                     }
+                }
             }
         }
         .sheet(isPresented: $mix) {

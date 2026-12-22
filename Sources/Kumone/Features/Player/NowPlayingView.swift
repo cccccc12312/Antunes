@@ -25,7 +25,6 @@ struct NowPlayingView: View {
     #if os(iOS)
     @Environment(\.dismissNowPlayingAction) private var dismissNowPlayingAction
     @Environment(\.dismissNowPlayingDragAction) private var dismissNowPlayingDragAction
-    @Environment(\.nowPlayingBackdropInsets) private var backdropInsets
     @Environment(\.accessibilityReduceMotion) private var reducePlayerMotion
     #endif
 
@@ -86,17 +85,7 @@ struct NowPlayingView: View {
             let isCompact = geo.size.width < 720
             #endif
             ZStack {
-                #if os(iOS)
                 backdrop(isCompact: isCompact)
-                    .padding(EdgeInsets(
-                        top: -backdropInsets.top,
-                        leading: -backdropInsets.leading,
-                        bottom: -backdropInsets.bottom,
-                        trailing: -backdropInsets.trailing
-                    ))
-                #else
-                backdrop(isCompact: isCompact)
-                #endif
 
                 #if os(macOS)
                 landscapeImmersiveLayout(size: geo.size)
@@ -420,7 +409,8 @@ struct NowPlayingView: View {
     private func iosLandscapeLayout(size: CGSize) -> some View {
         let count = settings.playerBottomActions.filter { $0 != .lyrics }.count
         return LandscapePlayerColumns(size: size, image: artworkImage, openAlbum: landscapeAlbumAction,
-                                      actionCount: count) { width in
+                                      actionCount: count,
+                                      controlsOnLeading: settings.lyricsAlignment == .right) { width in
             CompactTrackHeader(showsExpandedArtwork: false, onOpenDestination: onOpenDestination,
                                onOpenSoundEffects: { showSoundEffects = true },
                                hidesArtworkSlot: true, landscape: true)
@@ -2216,6 +2206,7 @@ struct LandscapePlayerColumns<Metadata: View, Actions: View, Lyrics: View>: View
     let image: PlatformImage?
     let openAlbum: (() -> Void)?
     let actionCount: Int
+    var controlsOnLeading = false
     @ViewBuilder let metadata: (CGFloat) -> Metadata
     @ViewBuilder let actions: (Binding<LandscapePanel>, CGFloat) -> Actions
     @ViewBuilder let lyrics: (CGFloat) -> Lyrics
@@ -2282,7 +2273,6 @@ struct LandscapePlayerColumns<Metadata: View, Actions: View, Lyrics: View>: View
                 } else {
                     GeometryReader { viewport in
                         lyrics(viewport.size.height)
-                            .environment(\.playerLyricsAlignmentOverride, .left)
                             .frame(width: viewport.size.width, height: viewport.size.height)
                             .clipped()
                             .contentShape(Rectangle())
@@ -2297,20 +2287,20 @@ struct LandscapePlayerColumns<Metadata: View, Actions: View, Lyrics: View>: View
                 }
             }
             .frame(width: right, height: size.height)
-            .overlay(alignment: .topTrailing) {
+            .overlay(alignment: controlsOnLeading ? .topLeading : .topTrailing) {
                 landscapeButtons(
                     actions($panel, spacing)
                         .frame(width: toolsWidth, height: 44)
-                        .compatGlass(in: Capsule())
+                        .compatGlass(interactive: true, in: Capsule())
                 )
-                    .scaleEffect(min(1, right / toolsWidth), anchor: .trailing)
+                    .scaleEffect(min(1, right / toolsWidth), anchor: controlsOnLeading ? .leading : .trailing)
                     .padding(.top, 16)
             }
-            .overlay(alignment: .bottomTrailing) {
+            .overlay(alignment: controlsOnLeading ? .bottomLeading : .bottomTrailing) {
                 landscapeButtons(
                     CompactTransportControls(landscape: true)
                         .frame(width: min(right, 148), height: 44)
-                        .compatGlass(in: Capsule())
+                        .compatGlass(interactive: true, in: Capsule())
                 )
                     .accessibilityIdentifier("landscapeTransportRow")
                     .padding(.bottom, 21)
@@ -2477,10 +2467,10 @@ private struct CompactSecondaryControls: View {
     @EnvironmentObject private var player: PlayerService
     @EnvironmentObject private var settings: SettingsManager
 
-    // 自建玻璃固定使用黑色图标和浅色材质，选中时保留平台强调色。
+    // 自建玻璃固定使用白色图标和深色材质，选中时保留平台强调色。
     @AppStorage("customGlass") private var customGlass = false
-    private var lightBackdrop: Bool { customGlass || backdropInk == Color.black }
-    private var buttonInk: Color { customGlass ? .black : (backdropInk ?? .white).opacity(0.72) }
+    private var lightBackdrop: Bool { !customGlass && backdropInk == Color.black }
+    private var buttonInk: Color { customGlass ? .white : (backdropInk ?? .white).opacity(0.72) }
     private var selectedInk: Color { lightBackdrop ? Theme.accentDeep : Theme.accent }
     @Binding var showsVolumeControl: Bool
     let showsLyrics: Bool
@@ -2510,7 +2500,7 @@ private struct CompactSecondaryControls: View {
                         .fill((backdropInk ?? .white).opacity(selected ? 0.18 : 0))
                         .padding(3)
                 }
-                .contentShape(Rectangle())
+                .contentShape(Circle())
         } else {
             icon()
                 .font(.system(size: 20, weight: .medium))
