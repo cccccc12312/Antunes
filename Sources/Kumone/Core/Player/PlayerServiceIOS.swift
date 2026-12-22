@@ -1416,7 +1416,14 @@ final class PlayerService: ObservableObject {
         }
 
         // 冷启动续播：上一轮的地址还新鲜，直接装 item，省掉一次取链。
+        // 自动续播会预先把缓存地址放进 pendingCachedStream；手动点播放没人预载，
+        // 这里补一次从文件加载（只认同一首，旧曲地址不用），手动起播同样省取链。
+        // 地址已失效时 handleItemFailure 清缓存后重新取链。
         if activeOfficial != nil { pendingCachedStream = nil }
+        if pendingCachedStream == nil, activeOfficial == nil, !bypassLocal,
+           let cached = loadCachedStream(), cached.trackID == track.id {
+            pendingCachedStream = cached
+        }
         if !bypassLocal, let pending = pendingCachedStream, pending.trackID == track.id {
             pendingCachedStream = nil
             guard generation == resolveGeneration else { return }
