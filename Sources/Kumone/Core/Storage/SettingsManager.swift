@@ -1559,7 +1559,6 @@ final class PlaybackSources: ObservableObject {
             }
         }
 
-        var usageHint: String { "\(summary) \(audienceHint)" }
 
         var title: String {
             switch self {
