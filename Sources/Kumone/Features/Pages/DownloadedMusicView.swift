@@ -24,7 +24,7 @@ enum DownloadSortOrder: String, CaseIterable, Identifiable {
 struct DownloadedMusicView: View {
     var collectionID: String?
     @ObservedObject private var downloads = DownloadManager.shared
-    private let player = PlayerService.shared
+    private var player: PlayerService { PlayerService.shared }
     @Environment(\.openDestination) private var openDestination
     @State private var isSelecting = false
     @State private var selectedIDs: Set<Int> = []

@@ -1,4 +1,7 @@
 import AVFoundation
+#if os(iOS)
+import Combine
+#endif
 import Foundation
 
 /// 帧精确的 FLAC 播放器，同时支持：
@@ -11,6 +14,10 @@ import Foundation
 final class FLACFilePlayer {
     private let engine = AVAudioEngine()
     private let node = AVAudioPlayerNode()
+    #if os(iOS)
+    private let eqNode = AVAudioUnitEQ(numberOfBands: EqualizerConfiguration.bandCount)
+    private var eqCancellables: Set<AnyCancellable> = []
+    #endif
     private var file: AVAudioFile?
     private var streamSession: FLACStreamSession?
     private var completedLocalURL: URL?
@@ -52,7 +59,48 @@ final class FLACFilePlayer {
 
     init() {
         engine.attach(node)
+        #if os(iOS)
+        engine.attach(eqNode)
+        configureEqualizerBands()
+        applySoundEffects()
+        let settings = SettingsManager.shared
+        settings.$soundEffectPreset
+            .dropFirst()
+            .sink { [weak self] _ in self?.applySoundEffects() }
+            .store(in: &eqCancellables)
+        settings.$customEqualizerGains
+            .dropFirst()
+            .sink { [weak self] _ in self?.applySoundEffects() }
+            .store(in: &eqCancellables)
+        #endif
     }
+
+    #if os(iOS)
+    private func configureEqualizerBands() {
+        // AVAudioUnitEQ 带宽单位为倍频程（octave），按 Q = 1.4 换算与 AVPlayer 端保持一致。
+        let bandwidth = Float(2.0 / log(2.0) * asinh(1.0 / (2.0 * EqualizerMath.q)))
+        for (index, band) in eqNode.bands.enumerated() where EqualizerConfiguration.frequencies.indices.contains(index) {
+            band.filterType = .parametric
+            band.frequency = EqualizerConfiguration.frequencies[index]
+            band.bandwidth = bandwidth
+            band.gain = 0
+            band.bypass = false
+        }
+    }
+
+    private func applySoundEffects() {
+        let settings = SettingsManager.shared
+        let params = SoundEffectParameters(
+            preset: settings.soundEffectPreset,
+            custom: settings.customEqualizerConfiguration
+        )
+        eqNode.bypass = params.isBypassed
+        eqNode.globalGain = params.preampDB
+        for (index, band) in eqNode.bands.enumerated() where params.gains.indices.contains(index) {
+            band.gain = params.gains[index]
+        }
+    }
+    #endif
 
     // MARK: - Loading (Local File)
 
@@ -63,9 +111,12 @@ final class FLACFilePlayer {
         self.completedLocalURL = url
         let format = file.processingFormat
         sampleRate = format.sampleRate
-        engine.connect(node, to: engine.mainMixerNode, format: format)
         #if os(iOS)
-        if attachesFlowOnLoad { AudioSpectrum.shared.attachFlow(to: node) }
+        engine.connect(node, to: eqNode, format: format)
+        engine.connect(eqNode, to: engine.mainMixerNode, format: format)
+        if attachesFlowOnLoad { AudioSpectrum.shared.attachFlow(to: eqNode) }
+        #else
+        engine.connect(node, to: engine.mainMixerNode, format: format)
         #endif
         engine.mainMixerNode.outputVolume = volume
         if !engine.isRunning {
@@ -224,7 +275,7 @@ final class FLACFilePlayer {
 
     func stop() {
         #if os(iOS)
-        AudioSpectrum.shared.detachFlow(from: node)
+        AudioSpectrum.shared.detachFlow(from: eqNode)
         #endif
         scheduleToken = UUID()
         streamSession?.cancel()
@@ -255,7 +306,7 @@ final class FLACFilePlayer {
     func attachSpectrumFlow() {
         attachesFlowOnLoad = true
         if isLoaded && (file != nil || sampleRate > 0) {
-            AudioSpectrum.shared.attachFlow(to: node)
+            AudioSpectrum.shared.attachFlow(to: eqNode)
         }
     }
     #endif
@@ -335,9 +386,12 @@ final class FLACFilePlayer {
         resetStreamNode(anchorFrame: anchorFrame, pausedAt: sampleRate > 0 ? Double(anchorFrame) / sampleRate : 0)
 
         if engine.isRunning { engine.stop() }
-        engine.connect(node, to: engine.mainMixerNode, format: format)
         #if os(iOS)
-        if attachesFlowOnLoad { AudioSpectrum.shared.attachFlow(to: node) }
+        engine.connect(node, to: eqNode, format: format)
+        engine.connect(eqNode, to: engine.mainMixerNode, format: format)
+        if attachesFlowOnLoad { AudioSpectrum.shared.attachFlow(to: eqNode) }
+        #else
+        engine.connect(node, to: engine.mainMixerNode, format: format)
         #endif
         engine.mainMixerNode.outputVolume = volume
         engine.prepare()

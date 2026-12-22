@@ -6,6 +6,39 @@ import CarPlay
 import Combine
 import UIKit
 
+/// The scene declaration survives re-signing even when the audio capability does not.
+/// A successful scene connection also confirms access on systems without a task query.
+@MainActor
+public final class CarPlayAccess: ObservableObject {
+    public static let shared = CarPlayAccess()
+    enum State: Equatable { case missingScene, unauthorized, unknown, available }
+    @Published private(set) var state: State = .unknown
+
+    private init() {}
+
+    public func configure(audioEntitlement: Bool?) {
+        let manifest = Bundle.main.infoDictionary?["UIApplicationSceneManifest"] as? [String: Any]
+        let configurations = manifest?["UISceneConfigurations"] as? [String: Any]
+        let scenes = configurations?["CPTemplateApplicationSceneSessionRoleApplication"] as? [[String: Any]]
+        let registered = scenes?.contains { scene in
+            guard scene["UISceneClassName"] as? String == "CPTemplateApplicationScene",
+                  let name = scene["UISceneDelegateClassName"] as? String else { return false }
+            return NSClassFromString(name) != nil
+        } ?? false
+        state = Self.resolve(hasScene: registered, entitlement: audioEntitlement)
+    }
+
+    static func resolve(hasScene: Bool, entitlement: Bool?) -> State {
+        guard hasScene else { return .missingScene }
+        guard let entitlement else { return .unknown }
+        return entitlement ? .available : .unauthorized
+    }
+
+    fileprivate func confirmConnection() {
+        if state != .available { state = .available }
+    }
+}
+
 /// Owns the CarPlay connection lifecycle, the template hierarchy, and data loading.
 /// It's a singleton — activated when a CarPlay scene connects, cleaned up when it disconnects.
 @MainActor
@@ -15,6 +48,7 @@ public final class CarPlayConnector: NSObject {
 
     // MARK: - State
 
+    private weak var connectedController: CPInterfaceController?
     private weak var interfaceController: CPInterfaceController?
     private var tabBar: CPTabBarTemplate?
     private var recommendTab: CPListTemplate?
@@ -43,7 +77,30 @@ public final class CarPlayConnector: NSObject {
     // MARK: - Lifecycle
 
     /// Called when the CarPlay scene connects. Builds the root template and kicks off data loading.
-    public func didConnect(interfaceController: CPInterfaceController, window: CPWindow) {
+    public func didConnect(interfaceController: CPInterfaceController) {
+        CarPlayAccess.shared.confirmConnection()
+        connectedController = interfaceController
+        applyPreference(UserDefaults.standard.bool(forKey: "carPlayEnabled"))
+    }
+
+    func playbackTargetChanged() {
+        if interfaceController != nil { applyPreference(true) }
+    }
+
+    func applyPreference(_ enabled: Bool) {
+        guard let controller = connectedController else { return }
+        if interfaceController != nil { clearSession() }
+        guard enabled else {
+            let disabled = CPListTemplate(title: "AnTunes", sections: [])
+            disabled.emptyViewTitleVariants = ["CarPlay 已关闭"]
+            disabled.emptyViewSubtitleVariants = ["请在手机的设置 → 播放器中开启"]
+            controller.setRootTemplate(disabled, animated: false, completion: nil)
+            return
+        }
+        activate(controller)
+    }
+
+    private func activate(_ interfaceController: CPInterfaceController) {
         self.interfaceController = interfaceController
         content = CarPlayContentStore()
         cancellables.removeAll()
@@ -68,6 +125,21 @@ public final class CarPlayConnector: NSObject {
             .sink { [weak self] _ in
                 self?.refreshLibraryTab()
             }
+            .store(in: &cancellables)
+
+        let qq = QQMusicAuth.shared
+        Publishers.MergeMany([
+            LocalPlaylistStore.shared.$allPlaylists.map { _ in () }.eraseToAnyPublisher(),
+            DownloadManager.shared.$offlineTracks.map { _ in () }.eraseToAnyPublisher(),
+            qq.$createdPlaylists.map { _ in () }.eraseToAnyPublisher(),
+            qq.$collectedPlaylists.map { _ in () }.eraseToAnyPublisher(),
+            qq.$likedPlaylist.map { _ in () }.eraseToAnyPublisher()
+        ])
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] _ in self?.updateLibraryTab() }
+        .store(in: &cancellables)
+        qq.$uin.removeDuplicates().dropFirst().receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.rebuildAllTabs() }
             .store(in: &cancellables)
 
         // FM mode toggle → flips the FM tab action button between "Start Roaming" and "Next", and shows/hides the dislike button on Now Playing.
@@ -171,13 +243,28 @@ public final class CarPlayConnector: NSObject {
     }
 
     /// Called when the CarPlay scene disconnects. Clears template references but doesn't stop playback.
-    public func didDisconnect() {
-        CPNowPlayingTemplate.shared.remove(self)
+    public func didDisconnect(interfaceController: CPInterfaceController) {
+        guard connectedController === interfaceController else { return }
+        connectedController = nil
+        clearSession()
+    }
+
+    private func clearSession() {
+        if likeButton != nil {
+            let now = CPNowPlayingTemplate.shared
+            now.remove(self)
+            now.isUpNextButtonEnabled = false
+            now.isAlbumArtistButtonEnabled = false
+            now.updateNowPlayingButtons([])
+            likeButton = nil
+            dislikeButton = nil
+        }
         cancellables.removeAll()
         loadGeneration += 1
         loadTask?.cancel()
         loadTask = nil
         interfaceController = nil
+        content = CarPlayContentStore()
         tabBar = nil
         recommendTab = nil
         curatedTab = nil
@@ -405,6 +492,22 @@ public final class CarPlayConnector: NSObject {
                   generation == loadGeneration,
                   interfaceController != nil else { return }
 
+            let qq = QQMusicAuth.shared
+            if AccountStore.shared.activePlatform == .qq {
+                let uin = qq.uin
+                if DownloadManager.shared.network.connected { await qq.refreshLibrary() }
+                guard !Task.isCancelled, generation == loadGeneration, qq.uin == uin else { return }
+                updateLibraryTab()
+                updateFMTab()
+                if let cached = qq.cachedHomeData() {
+                    updateQQHome(playlists: cached.playlists, charts: cached.charts)
+                }
+                guard !DownloadManager.shared.network.isKnown || DownloadManager.shared.network.connected else { return }
+                let home = await qq.fetchHomeData()
+                guard !Task.isCancelled, generation == loadGeneration, qq.uin == uin else { return }
+                updateQQHome(playlists: home.playlists, charts: home.charts)
+                return
+            }
             let nextContent = content.copyForReload()
             let loggedIn = AccountStore.shared.isLoggedIn
             await loadAllTabs(into: nextContent, loggedIn: loggedIn)
@@ -519,6 +622,7 @@ public final class CarPlayConnector: NSObject {
             ToastCenter.shared.show(String(localized: "未找到我喜欢的音乐"))
             return
         }
+        let scope = account.offlineScope
         Task {
             guard let seed = account.likedTrackIDs.randomElement() else {
                 ToastCenter.shared.show(String(localized: "先收藏一些喜欢的歌曲吧"))
@@ -526,6 +630,7 @@ public final class CarPlayConnector: NSObject {
             }
             do {
                 let tracks = try await MusicAPI.intelligenceList(songID: seed, playlistID: likedList.id)
+                guard interfaceController != nil, scope == account.offlineScope else { return }
                 guard !tracks.isEmpty else {
                     ToastCenter.shared.show(String(localized: "心动模式暂时不可用"))
                     return
@@ -609,7 +714,7 @@ public final class CarPlayConnector: NSObject {
     /// to sign in first.
     private func updateFMTab() {
         guard let fmTab else { return }
-        let loggedIn = AccountStore.shared.isLoggedIn
+        let loggedIn = AccountStore.shared.isLoggedIn || QQMusicAuth.shared.isLoggedIn
         if !loggedIn {
             fmTab.updateSections([])
             fmTab.emptyViewTitleVariants = [String(localized: "请先登录账号")]
@@ -651,13 +756,70 @@ public final class CarPlayConnector: NSObject {
         }
     }
 
+    private func updateQQHome(playlists: [QQMusicAuth.PlaylistSummary], charts: [QQMusicAuth.PlaylistSummary]) {
+        func sections(_ lists: [QQMusicAuth.PlaylistSummary], charts: Bool) -> [CPListSection] {
+            let items = lists.prefix(40).map { list in
+                let item = CPListItem(text: list.name, detailText: nil)
+                CarPlayTemplateFactory.fillArtwork(item, from: list.coverURL)
+                item.handler = { [weak self] _, done in
+                    self?.pushTracks(title: list.name, load: {
+                        if charts { return try? await QQMusicAuth.shared.fetchToplistDetail(topId: list.id).tracks }
+                        return try? await QQMusicAuth.shared.fetchPlaylistDetail(dissid: list.id, publicRead: true).tracks
+                    }, context: .playlist(id: 0, name: list.name))
+                    done()
+                }
+                return item
+            }
+            return items.isEmpty ? [] : [CPListSection(items: items)]
+        }
+        recommendTab?.emptyViewTitleVariants = ["暂无推荐"]
+        curatedTab?.emptyViewTitleVariants = ["暂无排行榜"]
+        recommendTab?.updateSections(sections(playlists, charts: false))
+        curatedTab?.updateSections(sections(charts, charts: true))
+    }
+
     /// Refreshes the Library tab: pulls `userPlaylists` from `AccountStore` and renders 3 sections.
     private func updateLibraryTab() {
         guard let libraryTab else { return }
         let account = AccountStore.shared
-        guard account.isLoggedIn else {
-            libraryTab.updateSections([])
-            libraryTab.emptyViewTitleVariants = [String(localized: "请先登录账号")]
+        var entries = [CPListItem]()
+        func add(_ title: String, _ load: @escaping @MainActor () async -> [Track]) {
+            let item = CPListItem(text: title, detailText: nil)
+            item.handler = { [weak self] _, done in
+                self?.pushTracks(title: title, load: { await load() }, context: .playlist(id: 0, name: title))
+                done()
+            }
+            entries.append(item)
+        }
+        add("已下载") { DownloadManager.shared.downloadedSongs() }
+        add("全平台收藏") { await AllPlatformLikedModel.shared.tracksForCarPlay() }
+        let qq = QQMusicAuth.shared
+        if account.activePlatform == .qq {
+            add("每日推荐") { await qq.fetchDailyTracks() }
+            add("最近播放") { await qq.fetchRecentPlays().map(\.song) }
+            let lists = [qq.likedPlaylist].compactMap { $0 } + qq.createdPlaylists + qq.collectedPlaylists
+            var seen = Set<String>()
+            for list in lists.prefix(40) where seen.insert(list.id).inserted {
+                add(list.name) { (try? await qq.fetchPlaylistTracks(dissid: list.id)) ?? [] }
+            }
+        }
+        let local = LocalPlaylistStore.shared.playlists.prefix(40).map { playlist in
+            let id = playlist.id, name = playlist.name
+            let item = CPListItem(text: name, detailText: "\(playlist.entries.count) 首")
+            item.handler = { [weak self] _, done in
+                self?.pushTracks(title: name, load: {
+                    guard let current = LocalPlaylistStore.shared.playlist(id: id) else { return [] }
+                    for entry in current.entries { entry.hydratePlaybackMetadata() }
+                    return current.entries.map(\.track)
+                }, context: .playlist(id: 0, name: name))
+                done()
+            }
+            return item
+        }
+        var sections = [CPListSection(items: entries)]
+        if !local.isEmpty { sections.append(CPListSection(items: local, header: "本地聚合", sectionIndexTitle: nil)) }
+        guard account.isLoggedIn && account.activePlatform != .qq else {
+            libraryTab.updateSections(sections)
             return
         }
         let model = CarPlayLibraryModel(
@@ -666,7 +828,7 @@ public final class CarPlayConnector: NSObject {
             subscribed: Array(account.subscribedPlaylists.prefix(20)),
             isLoggedIn: true
         )
-        let sections = CarPlayTemplateFactory.librarySections(
+        sections += CarPlayTemplateFactory.librarySections(
             library: model,
             onEntryTap: { [weak self] entry in self?.pushLibraryEntry(entry, liked: model.liked) },
             onPlaylistTap: { [weak self] playlist in self?.pushPlaylistDetail(playlist) }

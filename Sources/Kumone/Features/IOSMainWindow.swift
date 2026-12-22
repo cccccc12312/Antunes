@@ -3,7 +3,15 @@ import SwiftUI
 
 #if os(iOS)
 public struct IOSMainWindow: View {
-    @ObservedObject private var player = PlayerService.shared
+    @ObservedObject private var decks = DualPlayback.shared
+    public init() {}
+    public var body: some View { IOSPlaybackWindow(player: decks.focused) }
+}
+
+private struct IOSPlaybackWindow: View {
+    @ObservedObject var player: PlayerService
+    init(player: PlayerService) { self.player = player }
+    @AppStorage("dualPlayerBar") private var dualBar = false
     @ObservedObject private var account = AccountStore.shared
     @ObservedObject private var qqAuth = QQMusicAuth.shared
     @ObservedObject private var settings = SettingsManager.shared
@@ -66,10 +74,13 @@ public struct IOSMainWindow: View {
     @State private var libraryPath: [Destination] = []
     @State private var iPadPath: [Destination] = []
 
-    public init() {}
-
-    public var body: some View {
+    var body: some View {
         gatedBody
+            .onChange(of: dualBar) { DualPlayback.shared.configure($0) }
+            .onChange(of: ObjectIdentifier(player)) { _ in
+                artworkStore.follow(player)
+                player.startsWithCurrentOfficial = followsCurrentOfficial
+            }
             .background(TouchFeedbackHost())
             .modifier(FavoriteDestinationPresenter(enabled: !player.showNowPlaying))
             .tint(Theme.accent)
@@ -180,9 +191,9 @@ public struct IOSMainWindow: View {
                     }
                 }
                 .padding(.top, 8)
+                .animation(.spring(duration: 0.3), value: toasts.current)
+                .animation(player.activeQishuiScene == nil ? .spring(duration: 0.35) : nil, value: player.miniPlayerTrack != nil)
             }
-            .animation(.spring(duration: 0.3), value: toasts.current)
-            .animation(player.activeQishuiScene == nil ? .spring(duration: 0.35) : nil, value: player.miniPlayerTrack != nil)
     }
 
     // 壁纸要铺到各个板块页，所以 @AppStorage 提到这一层（page() 在这里铺底色）
@@ -205,16 +216,31 @@ public struct IOSMainWindow: View {
     @ViewBuilder
     private var presentationContent: some View {
         if UIDevice.current.userInterfaceIdiom == .phone {
-            if #available(iOS 18.0, *) {
+            if #available(iOS 26.0, *) {
                 zoomNowPlayingRoot
             } else {
-                // iOS 16/17 used to slide the page up in place, inside a
-                // ZStack over the tabs. On iOS 17 that transition could stop
-                // part way, leaving the page stuck short of the top (#213), so
-                // these systems use the system cover too. Without the zoom
-                // there is no system swipe to close it, so the page keeps its
-                // own pull-down; what it uncovers is the cover's backdrop.
-                systemNowPlayingRoot(usesSystemInteractiveDismissal: false)
+                // 旧系统全屏 cover 拖动时可能移除下层主页。让主页一直留在原位，
+                // 只移动独立覆盖层，按完整窗口高度退出，避免改变底层布局。
+                appContent
+                    .allowsHitTesting(!player.showNowPlaying)
+                    .accessibilityHidden(player.showNowPlaying)
+                    .overlay {
+                        GeometryReader { geometry in
+                            ZStack {
+                                if player.showNowPlaying {
+                                    nowPlayingPresentation(usesSystemInteractiveDismissal: false)
+                                        .environment(\.colorScheme, .dark)
+                                        .transition(reduceTabMotion ? .opacity : .offset(
+                                            y: geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom
+                                        ))
+                                }
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .animation(reduceTabMotion ? nil : NowPlayingPresentationMetrics.presentationAnimation,
+                                       value: player.showNowPlaying)
+                        }
+                        .allowsHitTesting(player.showNowPlaying)
+                    }
             }
         } else {
             systemNowPlayingRoot(usesSystemInteractiveDismissal: true)
@@ -286,7 +312,7 @@ public struct IOSMainWindow: View {
     }
 
     private var usesIPadSidebar: Bool {
-        UIDevice.current.userInterfaceIdiom == .pad && showsBottomNavigation && !verticalTabBar
+        UIDevice.current.userInterfaceIdiom == .pad && showsBottomNavigation && !verticalTabBar && !dualBar
     }
 
     @ViewBuilder
@@ -328,10 +354,10 @@ public struct IOSMainWindow: View {
             .environmentObject(settings)
         }
         .modifier(NowPlayingLoginPresenter())
-        // A fullScreenCover sits above the root toast overlay, so re-host the
+        // The fullScreenCover sits above the root toast overlay, so re-host the
         // same ToastCenter on the page (#182).
         .overlay(alignment: .top) {
-            if let toast = toasts.current {
+            if usesSystemInteractiveDismissal, let toast = toasts.current {
                 ToastView(toast: toast)
                     .padding(.top, 8)
                     .transition(.move(edge: .top).combined(with: .opacity))
@@ -348,7 +374,7 @@ public struct IOSMainWindow: View {
         // Kumone 原版的原生底栏 + 底部 accessory 播放控制器；旧的自定义
         // 底栏、头像折叠、歌词胶囊和自绘迷你播放条都不再构建。
         Group {
-            if !verticalTabBar, safariTabBar, #available(iOS 26.0, *) {
+            if !dualBar, !verticalTabBar, safariTabBar, #available(iOS 26.0, *) {
                 if customGlass {
                     customSafariInterface
                 } else {
@@ -563,7 +589,7 @@ public struct IOSMainWindow: View {
                 : barHeight + (!horizontal && hasTrack && showsBottomBar
                     ? Theme.Layout.FloatingChrome.miniPlayerHeight + Theme.Layout.FloatingChrome.barSpacing : 0)
             let clearance = isReadingConversation
-                ? 0
+                ? 0 : dualBar ? CGFloat(isLandscape && size.width >= 600 ? 82 : 132)
                 : (verticalTabBar || hasTrack || showsBottomBar
                     ? chromeHeight + (isLandscape || verticalTabBar ? 0 : bottomOffset) + Theme.Layout.FloatingChrome.extraPadding
                     : Theme.Layout.scrollBreathingMargin)
@@ -595,10 +621,10 @@ public struct IOSMainWindow: View {
             .environment(\.miniPlayerFrame, miniPlayerFrame)
             .overlay(alignment: .bottom) {
                 Group {
-                if !isReadingConversation && verticalTabBar {
+                if !isReadingConversation && (dualBar || verticalTabBar) {
                     VerticalBottomDock(items: visibleTabItems, selection: tabSelection,
                                        onReselect: { popToRoot($0) }, transitionNamespace: nowPlayingTransition,
-                                       bottomPadding: landscapeBottomInset, size: size)
+                                       bottomPadding: landscapeBottomInset, size: size, dual: dualBar)
                         .ignoresSafeArea(.container, edges: .bottom)
                 } else if !isReadingConversation {
                 layout {
@@ -709,6 +735,13 @@ public struct IOSMainWindow: View {
         let row = HStack(spacing: 10) {
             if lyricSlot {
                 ZStack(alignment: .leading) {
+                    // 单曲播放进度：按百分比从左到右填充歌词框背景。
+                    // 折叠成「词」圆钮和展开成歌词胶囊共用这一层，
+                    // 外层 Capsule 裁剪保证填充不出框；切歌换 id 直接重置，
+                    // 不从上一首的进度回滑。
+                    LyricProgressFill(clock: player.clock, duration: player.duration)
+                        .id(player.miniPlayerTrack?.id)
+
                     LyricStripPill(morphing: morphing)
                         .opacity(folded ? 0 : 1)
                         .animation(nil, value: folded)
@@ -1145,7 +1178,7 @@ enum IOSTab: String, Hashable {
     case home, explore, fm, search, library
 }
 
-extension IOSMainWindow {
+extension IOSPlaybackWindow {
     private var tabItems: [GlassTabBar.Item] {
         let bold = bottomBarIconWeight == "bold"
         return [
@@ -1263,49 +1296,60 @@ private struct VerticalBottomDock: View {
     /// reader makes the system scale the reader's whole-screen host (the home
     /// page) while the player is presented.
     let size: CGSize
+    let dual: Bool
     @EnvironmentObject private var player: PlayerService
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded = false
     @State private var accounts = false
+    @State private var dismissAnchors = VerticalDockDismissAnchors()
     private let diameter = Theme.Layout.FloatingChrome.miniPlayerHeight
 
     var body: some View {
             let inset: CGFloat = size.width < 360 ? 10 : 18
+            let isLandscape = size.width > size.height && size.width >= 600
             let playerWidth = max(0, size.width - inset * 2 - diameter - 8)
-            let railBottom = bottomPadding + diameter + 8
+            // 圆钮与板块、账号菜单共用一个锚点。竖屏双排把锚点移至主播放器行；横屏单排与底栏齐平。
+            let triggerBottom = bottomPadding + (dual && !isLandscape ? DualPlayerDock.firstRowCenter - diameter / 2 : 0)
+            let railBottom = triggerBottom + diameter + 8
             ZStack(alignment: .bottomTrailing) {
-                if expanded || accounts {
+                if accounts {
                     Color.clear.contentShape(Rectangle())
                         .onTapGesture {
                             AppTouchFeedback.perform()
-                            expanded = false
                             accounts = false
                         }
                         .accessibilityHidden(true)
                 }
 
-                HStack(spacing: 8) {
-                    if player.miniPlayerTrack != nil {
-                        IOSMiniPlayerBar(presentation: .legacyOverlay, overlayHeight: diameter,
-                                         verticalWidth: playerWidth)
-                            .nowPlayingTransitionSource(in: transitionNamespace)
-                            .background {
-                                GeometryReader { proxy in
-                                    Color.clear.preference(key: MiniPlayerFramePreference.self,
-                                                           value: proxy.frame(in: .global))
-                                }
+                if dual {
+                    DualPlayerDock(landscape: isLandscape)
+                        .nowPlayingTransitionSource(in: transitionNamespace)
+                        .padding(.horizontal, inset)
+                        .padding(.bottom, bottomPadding)
+                } else if player.miniPlayerTrack != nil {
+                    IOSMiniPlayerBar(presentation: .legacyOverlay, overlayHeight: diameter,
+                                     verticalWidth: playerWidth)
+                        .nowPlayingTransitionSource(in: transitionNamespace)
+                        .background {
+                            GeometryReader { proxy in
+                                Color.clear.preference(key: MiniPlayerFramePreference.self,
+                                                       value: proxy.frame(in: .global))
                             }
-                    } else {
-                        Spacer(minLength: 0)
-                    }
-                    trigger
+                        }
+                        .padding(.leading, inset)
+                        .padding(.trailing, inset + diameter + 8)
+                        .padding(.bottom, bottomPadding)
                 }
-                .padding(.horizontal, inset)
-                .padding(.bottom, bottomPadding)
+
+                trigger
+                    .background(VerticalDockAnchorReporter { dismissAnchors.triggerView = $0 }.allowsHitTesting(false))
+                    .padding(.trailing, inset)
+                    .padding(.bottom, triggerBottom)
 
                 if expanded {
                     VerticalGlassRail(items: items, selection: $selection, onReselect: onReselect,
                                       available: size.height - railBottom - 12)
+                        .background(VerticalDockAnchorReporter { dismissAnchors.railView = $0 }.allowsHitTesting(false))
                         .accessibilityAction(.escape) { expanded = false }
                         .transition(reduceMotion ? .opacity : .scale(scale: 0.15, anchor: .bottom).combined(with: .opacity))
                         .padding(.trailing, inset - (Theme.Layout.FloatingChrome.tabBarHeight - diameter) / 2)
@@ -1322,6 +1366,12 @@ private struct VerticalBottomDock: View {
                 }
             }
             .frame(width: size.width, height: size.height, alignment: .bottomTrailing)
+            .background(
+                VerticalDockOutsideDismissHost(active: expanded, anchors: dismissAnchors) {
+                    expanded = false
+                }
+                .allowsHitTesting(false)
+            )
             .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86), value: expanded)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: accounts)
     }
@@ -1430,6 +1480,95 @@ private struct DockTriggerControl: UIViewRepresentable {
     func updateUIView(_ control: Control, context: Context) {
         control.onTap = onTap
         control.onHold = onHold
+    }
+}
+
+private final class VerticalDockDismissAnchors {
+    weak var railView: UIView?
+    weak var triggerView: UIView?
+}
+
+private struct VerticalDockAnchorReporter: UIViewRepresentable {
+    let assign: (UIView?) -> Void
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
+        assign(view)
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        assign(uiView)
+    }
+
+    static func dismantleUIView(_ uiView: UIView, coordinator: ()) {
+        // weak 持有会自动置空
+    }
+}
+
+/// 竖式底栏展开时监听窗口上的外部触控：不拦截、不消耗事件，
+/// 点击或滑动底栏外任意区域时直接收起竖栏，同时原样执行底层点击/滚动。
+private struct VerticalDockOutsideDismissHost: UIViewRepresentable {
+    let active: Bool
+    let anchors: VerticalDockDismissAnchors
+    let onDismiss: () -> Void
+
+    final class Host: UIView, UIGestureRecognizerDelegate {
+        var active = false
+        var anchors: VerticalDockDismissAnchors?
+        var onDismiss: (() -> Void)?
+        private lazy var probe = UITapGestureRecognizer()
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            probe.view?.removeGestureRecognizer(probe)
+            probe.cancelsTouchesInView = false
+            probe.delaysTouchesBegan = false
+            probe.delaysTouchesEnded = false
+            probe.delegate = self
+            window?.addGestureRecognizer(probe)
+        }
+
+        func removeProbe() {
+            probe.view?.removeGestureRecognizer(probe)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard active else { return false }
+            if let rail = anchors?.railView, rail.window != nil,
+               rail.bounds.contains(touch.location(in: rail)) {
+                return false
+            }
+            if let trigger = anchors?.triggerView, trigger.window != nil,
+               trigger.bounds.contains(touch.location(in: trigger)) {
+                return false
+            }
+            let dismiss = onDismiss
+            DispatchQueue.main.async { dismiss?() }
+            return false
+        }
+    }
+
+    func makeUIView(context: Context) -> Host {
+        let host = Host(frame: .zero)
+        host.backgroundColor = .clear
+        host.isUserInteractionEnabled = false
+        host.active = active
+        host.anchors = anchors
+        host.onDismiss = onDismiss
+        return host
+    }
+
+    func updateUIView(_ host: Host, context: Context) {
+        host.active = active
+        host.anchors = anchors
+        host.onDismiss = onDismiss
+    }
+
+    static func dismantleUIView(_ host: Host, coordinator: ()) {
+        host.removeProbe()
     }
 }
 
@@ -2280,6 +2419,7 @@ struct IOSLibraryView: View {
             NavigationLink(value: Destination.localPlaylist(playlist.id)) {
                 libraryCreatedLabel(item)
             }
+            .modifier(LocalPlaylistDeletionMenu(playlist: playlist))
         case .own(let playlist):
             NavigationLink(value: Destination.createdPlaylist(playlist.id)) {
                 libraryCreatedLabel(item)
@@ -3130,6 +3270,31 @@ private extension View {
     }
 }
 #endif
+
+/// 歌词框的单曲进度填充：主题色半透明从左到右按 progress/duration 比例铺满。
+/// 只观察播放时钟（现有约 0.45 秒一 tick），重绘范围只有这一层，
+/// 不拖整个底栏；tick 之间用等长线性动画补平，暂停时 tick 停、填充随之停住。
+private struct LyricProgressFill: View {
+    @ObservedObject var clock: PlaybackClock
+    @ObservedObject private var settings = SettingsManager.shared
+    let duration: TimeInterval
+
+    private var fraction: CGFloat {
+        guard settings.lyricProgressFillEnabled, duration > 0 else { return 0 }
+        return min(max(CGFloat(clock.progress / duration), 0), 1)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            Rectangle()
+                .fill(Theme.accent.opacity(settings.lyricProgressFillOpacity))
+                .frame(width: geo.size.width * fraction)
+                .animation(.linear(duration: 0.45), value: fraction)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
 
 /// 迷你播放器下方的歌词条：两排，整句按宽度折行；逐字进度走过上面那一排时
 /// 整条上滑一行，下一句顺势接上（和安卓端 `.lyric-bar` 是同一套行为）。

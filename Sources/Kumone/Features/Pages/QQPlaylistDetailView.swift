@@ -56,7 +56,7 @@ struct QQPlaylistDetailView: View {
     @AppStorage("playlistActionHidden") private var hiddenPlaylistActionIDs = ""
     @State private var showPlaylistActionSettings = false
     #endif
-    @ObservedObject private var player = PlayerService.shared
+    @EnvironmentObject private var player: PlayerService
 
     private var cacheKey: String {
         playlist.isToplist ? "top-\(playlist.id)" : playlist.id
@@ -615,6 +615,7 @@ struct QQPlaylistDetailView: View {
                     }
                     .buttonStyle(.pressable)
                     .disabled(tracks.isEmpty)
+                    .dualPlaylistMenu { PlayerService.shared.play(tracks: orderedTracks, source: .none) }
 
                     #if os(iOS)
                     if isPlaylistActionVisible("shuffle") {

@@ -22,7 +22,7 @@ struct RecentsView: View {
     @State private var isLoading = true
 
     @EnvironmentObject private var account: AccountStore
-    private let player = PlayerService.shared
+    private var player: PlayerService { PlayerService.shared }
 
     var body: some View {
         TrackListScrollView(trackIDs: records.map { $0.song.id }, style: .compact, spacing: 16) {
@@ -170,7 +170,7 @@ struct CloudView: View {
     @State private var searchFocused = false
     #endif
 
-    private let player = PlayerService.shared
+    private var player: PlayerService { PlayerService.shared }
 
     private var isSearchActive: Bool {
         #if os(iOS)

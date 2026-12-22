@@ -14,11 +14,13 @@ struct IOSPlaybackQueueView: View {
     var body: some View {
         if #available(iOS 16.4, *) {
             content
+                .modifier(ReadableGlassSheet())
                 .presentationDetents([.fraction(0.78), .large])
                 .presentationDragIndicator(.visible)
                 .presentationContentInteraction(.scrolls)
         } else {
             content
+                .modifier(ReadableGlassSheet())
                 .presentationDetents([.fraction(0.78), .large])
                 .presentationDragIndicator(.visible)
         }

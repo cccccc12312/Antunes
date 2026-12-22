@@ -169,14 +169,24 @@ private struct NativeGlassTabBarRepresentable: UIViewControllerRepresentable {
     final class LockedTabBarController: UITabBarController {
         private var isAdjusting = false
         private var lastMeasuredSize: CGSize = .zero
+        private var lastMeasuredSafeAreaInsets: UIEdgeInsets?
         private var lockedBarFrame: CGRect?
         private var frameObserver: NSKeyValueObservation?
         private var centerObserver: NSKeyValueObservation?
 
         func invalidateBarMeasurement() {
             lastMeasuredSize = .zero
+            lastMeasuredSafeAreaInsets = nil
             lockedBarFrame = nil
             viewIfLoaded?.setNeedsLayout()
+        }
+
+        override func viewSafeAreaInsetsDidChange() {
+            super.viewSafeAreaInsetsDidChange()
+            // 全屏播放页下滑收回时，呈现转场会临时改变下层的安全区：
+            // 原生胶囊 platter 在 tabBar 内部按安全区上抬，槽位尺寸却没变，
+            // 只钉旧 frame 就会错位压到迷你播放条上。安全区一变就重新测量。
+            view.setNeedsLayout()
         }
 
         override func viewDidLoad() {
@@ -218,6 +228,11 @@ private struct NativeGlassTabBarRepresentable: UIViewControllerRepresentable {
         }
 
         private func enforceLockedFrameIfNeeded() {
+            // 安全区已变但还没重新测量：别把旧 frame 钉回去，等布局重测。
+            guard lastMeasuredSafeAreaInsets == viewIfLoaded?.safeAreaInsets else {
+                viewIfLoaded?.setNeedsLayout()
+                return
+            }
             guard !isAdjusting,
                   let locked = lockedBarFrame,
                   isSameMeasuredSize(view.bounds.size),
@@ -242,8 +257,11 @@ private struct NativeGlassTabBarRepresentable: UIViewControllerRepresentable {
             let bounds = view.bounds
             guard bounds.width > 0, bounds.height > 0 else { return }
 
-            // 尺寸未变且已锁死：无动画直接钉回 lockedBarFrame，拦截系统在展开后或拖动时的任何跳动。
-            if let locked = lockedBarFrame, isSameMeasuredSize(bounds.size) {
+            // 尺寸与安全区都未变且已锁死：无动画直接钉回 lockedBarFrame，
+            // 拦截系统在展开后或拖动时的任何跳动。安全区变了（播放页
+            // 呈现/收回转场）必须往下重新测量 platter 偏差再锁。
+            if let locked = lockedBarFrame, isSameMeasuredSize(bounds.size),
+               lastMeasuredSafeAreaInsets == view.safeAreaInsets {
                 applyPinnedFrame(locked)
                 return
             }
@@ -269,6 +287,7 @@ private struct NativeGlassTabBarRepresentable: UIViewControllerRepresentable {
                     tabBar.layoutIfNeeded()
                 }
                 lastMeasuredSize = bounds.size
+                lastMeasuredSafeAreaInsets = view.safeAreaInsets
                 lockedBarFrame = resolved
             }
         }
@@ -327,7 +346,12 @@ private struct NativeGlassTabBarRepresentable: UIViewControllerRepresentable {
 
         @discardableResult
         func sync(controller: UITabBarController, parent: NativeGlassTabBarRepresentable) -> Bool {
-            controller.overrideUserInterfaceStyle = parent.colorScheme == .dark ? .dark : .light
+            let style: UIUserInterfaceStyle = parent.colorScheme == .dark ? .dark : .light
+            // UITabBar 是独立的 UIKit 玻璃表面，只在底栏内部同步外观。
+            if controller.overrideUserInterfaceStyle != style { controller.overrideUserInterfaceStyle = style }
+            if controller.tabBar.overrideUserInterfaceStyle != style {
+                controller.tabBar.overrideUserInterfaceStyle = style
+            }
             controller.tabBar.tintColor = parent.accentColor
             controller.tabBar.unselectedItemTintColor = UIColor.label
 

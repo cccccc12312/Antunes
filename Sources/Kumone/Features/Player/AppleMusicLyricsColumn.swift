@@ -24,6 +24,7 @@ struct NowPlayingLyricsInterface {
     let bottomOverlayHeight: CGFloat
     let onVisibilityChange: (Bool) -> Void
     let onInteraction: () -> Void
+    var onBrowsingChange: ((Bool) -> Void)? = nil
 }
 
 private struct NowPlayingLyricsInitialFocusPreparedKey: EnvironmentKey {
@@ -260,10 +261,16 @@ struct AppleMusicLyricsColumn: View {
                         seekFeedback = nil
                         movement = nil
                     }
+                    #if os(iOS)
+                    lyricsInterface?.onBrowsingChange?(browsing)
+                    #endif
                 }
                 .onDisappear {
                     seekFeedback = nil
                     movement = nil
+                    #if os(iOS)
+                    lyricsInterface?.onBrowsingChange?(false)
+                    #endif
                 }
                 .onChange(of: isPresented) { visible in
                     seekFeedback = nil
@@ -676,6 +683,7 @@ private struct LyricsInterfaceScrollObserver: UIViewRepresentable {
     final class Probe: UIView {
         var interface: NowPlayingLyricsInterface?
         private var lastViewportSize = CGSize.zero
+        private var lastContentHeight: CGFloat = 0
         var tracker = LyricsScrollInterfaceVisibilityTracker()
         private weak var scrollView: UIScrollView?
         private var observation: NSKeyValueObservation?
@@ -701,6 +709,7 @@ private struct LyricsInterfaceScrollObserver: UIViewRepresentable {
                     scrollView = scroll
                     lastOffset = normalizedOffset(scroll)
                     lastViewportSize = scroll.bounds.size
+                    lastContentHeight = scroll.contentSize.height
                     scroll.panGestureRecognizer.addTarget(self, action: #selector(didPan(_:)))
                     observation = scroll.observe(\.contentOffset, options: [.new]) { [weak self] scroll, _ in
                         self?.didScroll(scroll)
@@ -737,6 +746,13 @@ private struct LyricsInterfaceScrollObserver: UIViewRepresentable {
             let offset = normalizedOffset(scroll)
             guard lastViewportSize == scroll.bounds.size else {
                 lastViewportSize = scroll.bounds.size
+                lastContentHeight = scroll.contentSize.height
+                lastOffset = offset
+                return
+            }
+            // LazyVStack 行高重算引起的 contentSize 变化会带动 offset 抖动，跳过该帧避免误触发控制栏显隐。
+            if abs(scroll.contentSize.height - lastContentHeight) > 0.5 {
+                lastContentHeight = scroll.contentSize.height
                 lastOffset = offset
                 return
             }
@@ -748,7 +764,7 @@ private struct LyricsInterfaceScrollObserver: UIViewRepresentable {
                 tracker.end()
                 return
             }
-            if let visible = tracker.update(offsetDelta: delta, hideThreshold: 200) {
+            if let visible = tracker.update(offsetDelta: delta, hideThreshold: 200, revealThreshold: 32) {
                 interface?.onVisibilityChange(visible)
             }
         }
@@ -964,22 +980,29 @@ import CoreGraphics
 
 struct LyricsScrollInterfaceVisibilityTracker {
     private var downwardDistance: CGFloat = 0
+    private var upwardDistance: CGFloat = 0
     private var isInterfaceVisible = true
 
     mutating func begin(isInterfaceVisible: Bool) {
         downwardDistance = 0
+        upwardDistance = 0
         self.isInterfaceVisible = isInterfaceVisible
     }
 
-    mutating func update(offsetDelta: CGFloat, hideThreshold: CGFloat) -> Bool? {
-        guard offsetDelta.isFinite, hideThreshold.isFinite else { return nil }
+    mutating func update(offsetDelta: CGFloat, hideThreshold: CGFloat, revealThreshold: CGFloat = 32) -> Bool? {
+        guard offsetDelta.isFinite, hideThreshold.isFinite, revealThreshold.isFinite else { return nil }
         if offsetDelta < 0 {
             downwardDistance = 0
             guard !isInterfaceVisible else { return nil }
+            upwardDistance += -offsetDelta
+            guard upwardDistance >= max(revealThreshold, 1) else { return nil }
+            upwardDistance = 0
             isInterfaceVisible = true
             return true
         }
-        guard offsetDelta > 0, isInterfaceVisible else { return nil }
+        guard offsetDelta > 0 else { return nil }
+        upwardDistance = 0
+        guard isInterfaceVisible else { return nil }
         downwardDistance += offsetDelta
         guard downwardDistance >= max(hideThreshold, 1) else { return nil }
         downwardDistance = 0
@@ -989,6 +1012,7 @@ struct LyricsScrollInterfaceVisibilityTracker {
 
     mutating func end() {
         downwardDistance = 0
+        upwardDistance = 0
     }
 }
 

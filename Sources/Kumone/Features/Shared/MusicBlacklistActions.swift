@@ -4,6 +4,7 @@ struct TrackBlacklistMenu: View {
     let track: Track
     var showsIcons = false
     var inGlassMenu = false
+    @Environment(\.insidePlayerGlassMenu) private var insidePlayerGlassMenu
     @State private var expanded = false
 
     @ViewBuilder private var targets: some View {
@@ -16,7 +17,7 @@ struct TrackBlacklistMenu: View {
 
     var body: some View {
         if account.authenticatedAccountID != nil, track.id > 0, !track.isCloud {
-            if inGlassMenu {
+            if inGlassMenu || insidePlayerGlassMenu {
                 Button {
                     expanded.toggle()
                 } label: {

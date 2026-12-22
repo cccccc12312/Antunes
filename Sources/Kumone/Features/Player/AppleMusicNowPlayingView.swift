@@ -55,6 +55,7 @@ struct AppleMusicNowPlayingView: View {
     @EnvironmentObject private var player: PlayerService
     @EnvironmentObject private var account: AccountStore
     @EnvironmentObject private var settings: SettingsManager
+    @ObservedObject private var appleLyricStyle = AppleLyricStyle.shared
     @Environment(\.dismissNowPlayingAction) private var dismissNowPlayingAction
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
@@ -78,6 +79,7 @@ struct AppleMusicNowPlayingView: View {
     @State private var controlsCollapsed = false
     @State private var controlsActivityGeneration = 0
     @State private var controlsInteractionActive = false
+    @State private var lyricsBrowsing = false
     @State private var suppressLyricsTapUntil = Date.distantPast
 
     @State private var showAddToPlaylist = false
@@ -137,7 +139,7 @@ struct AppleMusicNowPlayingView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(legacyPlayerOverlay ? nil : .dark)
         .environment(\.playerBackdropInk, backdropInk)
         .environment(\.applePlayerSystemFont, true)
         .soundEffectsPresentation(isPresented: $showSoundEffects, settings: settings)
@@ -187,6 +189,9 @@ struct AppleMusicNowPlayingView: View {
         .onChange(of: voiceOverEnabled) { _ in
             registerActivity()
         }
+        .onChange(of: lyricsBrowsing) { _ in
+            restartIdleTimer()
+        }
         .onAppear {
             if showsArtwork {
                 registerActivity()
@@ -197,7 +202,7 @@ struct AppleMusicNowPlayingView: View {
         .task(id: controlsActivityGeneration) {
             guard settings.hideTransportWhilePlaying, !showsArtwork, player.isPlaying,
                   usesLyricsInterface, !controlsCollapsed, !voiceOverEnabled,
-                  !controlsInteractionActive else { return }
+                  !controlsInteractionActive, !lyricsBrowsing else { return }
             do { try await Task.sleep(for: .seconds(3)) } catch { return }
             guard !Task.isCancelled, usesLyricsInterface else { return }
             setControlsVisible(false)
@@ -284,7 +289,8 @@ struct AppleMusicNowPlayingView: View {
                         isVisible: !controlsCollapsed,
                         bottomOverlayHeight: controlsHeight,
                         onVisibilityChange: { setControlsVisible($0) },
-                        onInteraction: toggleControlsFromTap
+                        onInteraction: toggleControlsFromTap,
+                        onBrowsingChange: { lyricsBrowsing = $0 }
                     ) : nil)
                     .padding(.bottom, showsFullControls ? 0 : utilityHeight)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -562,10 +568,12 @@ struct AppleMusicNowPlayingView: View {
         case .comments:
             if let track = player.currentTrack {
                 AppleMusicInlineCommentsView(track: track)
+                    .modifier(ReadableGlassPanel())
                     .id(track.id)
             }
         case .queue:
             AppleMusicInlineQueueView()
+                .modifier(ReadableGlassPanel())
         }
     }
 
@@ -724,17 +732,24 @@ struct AppleMusicNowPlayingView: View {
         icon: String,
         label: String,
         selected: Bool,
+        landscape: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 20, weight: .medium))
-                .foregroundStyle(.white.opacity(selected ? 1 : 0.65))
+                .foregroundStyle((landscape ? backdropInk : Color.white).opacity(selected ? 1 : 0.65))
                 .frame(width: 44, height: 44)
                 .background {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(.white.opacity(selected ? 0.16 : 0))
-                        .padding(3)
+                    if landscape {
+                        Circle()
+                            .fill(backdropInk.opacity(selected ? 0.18 : 0))
+                            .padding(3)
+                    } else {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(.white.opacity(selected ? 0.16 : 0))
+                            .padding(3)
+                    }
                 }
                 .contentShape(Rectangle())
         }
@@ -747,17 +762,18 @@ struct AppleMusicNowPlayingView: View {
     // MARK: - Landscape Apple Music Layout
 
     private func landscapeBody(size: CGSize) -> some View {
-        LandscapePlayerColumns(size: size, image: artworkImage, openAlbum: nil, actionCount: 3) { width in
+        LandscapePlayerColumns(size: size, image: artworkImage, openAlbum: nil, actionCount: 3,
+                               controlsOnLeading: appleLyricStyle.lyricsAlignment == .right) { width in
             trackMetadataRow(width: width, showsAlbum: true)
         } actions: { panel, spacing in
             HStack(spacing: spacing) {
-                panelToggleButton(icon: "text.bubble", label: "歌曲评论", selected: panel.wrappedValue == .comments) {
+                panelToggleButton(icon: "text.bubble", label: "歌曲评论", selected: panel.wrappedValue == .comments, landscape: true) {
                     panel.wrappedValue = panel.wrappedValue == .comments ? .lyrics : .comments
                 }
-                panelToggleButton(icon: "list.bullet", label: "待播清单", selected: panel.wrappedValue == .queue) {
+                panelToggleButton(icon: "list.bullet", label: "待播清单", selected: panel.wrappedValue == .queue, landscape: true) {
                     panel.wrappedValue = panel.wrappedValue == .queue ? .lyrics : .queue
                 }
-                RoutePickerButton(diameter: 40, glyphSize: 16, tint: .white.opacity(0.82), background: .clear)
+                RoutePickerButton(diameter: 40, glyphSize: 16, tint: backdropInk.opacity(0.82), background: .clear)
                     .frame(width: 44, height: 44)
             }
         } lyrics: { _ in
@@ -772,12 +788,12 @@ struct AppleMusicNowPlayingView: View {
     // MARK: - Helpers
 
     private func trackMoreMenu(track: Track) -> some View {
-        Menu {
+        PlayerMoreMenu(title: track.name) {
             SongCommentsMenuButton(track: track, showsIcons: true) {
                 commentsTrackSheet = track
             }
             PlaybackSourceMenu()
-            Menu {
+            PlayerSubmenu {
                 ForEach(player.availableLyricsSources(for: track)) { source in
                     Button {
                         player.selectLyricsSource(source, for: track)
@@ -822,7 +838,7 @@ struct AppleMusicNowPlayingView: View {
             } label: {
                 Label("音效", systemImage: "waveform")
             }
-            Menu {
+            PlayerSubmenu {
                 Button { player.applyPlaybackMode(.shuffle) } label: {
                     if player.repeatMode != .one && player.shuffleEnabled {
                         Label("随机播放", systemImage: "checkmark")

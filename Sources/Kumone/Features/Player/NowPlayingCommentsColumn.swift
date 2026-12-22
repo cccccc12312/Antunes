@@ -68,6 +68,9 @@ struct RegularCommentsPanel: View {
                 )
             )
             .environment(\.colorScheme, .dark)
+            #if os(iOS)
+            .modifier(ReadableGlassPanel())
+            #endif
             .accessibilityIdentifier("regularNowPlayingComments")
             .task {
                 if content.phase == .idle { await content.loadFirstPage() }

@@ -76,7 +76,7 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
     @AppStorage("customGlass") private var customGlass = false
     @State private var coverFlowFocusRequest: String?
     @State private var coverFlowFocusNonce = 0
-    @ObservedObject private var player = PlayerService.shared
+    @EnvironmentObject private var player: PlayerService
     @State private var image: PlatformImage?
     @State private var palette: ArtworkColors
     @State private var hasPalette: Bool
@@ -514,6 +514,7 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
         }
         .labelStyle(.iconOnly)
         .disabled(!canPlay)
+        .dualPlaylistMenu(play)
         Button { favorite?() } label: {
             Label(isFavorite ? "取消收藏" : "收藏", systemImage: isFavorite ? "heart.fill" : "heart")
         }
@@ -649,6 +650,7 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
             .disabled(!canPlay)
             .opacity(canPlay ? 1 : 0.5)
             .accessibilityLabel("播放全部")
+            .dualPlaylistMenu(play)
             CollectionShuffleButton(enabled: canPlay, fallback: favoriteBackground, action: shuffle)
         }
         .font(.system(size: 21, weight: .medium))
@@ -744,7 +746,7 @@ func collectionRoundGlassSurface(fallback: Color = Color.primary.opacity(0.06)) 
 
 struct CollectionShuffleButton: View {
     let enabled: Bool
-    @ObservedObject private var player = PlayerService.shared
+    @EnvironmentObject private var player: PlayerService
     var fallback: Color = Color.primary.opacity(0.06)
     let action: () -> Void
 

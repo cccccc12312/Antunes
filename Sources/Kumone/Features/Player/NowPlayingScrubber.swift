@@ -553,7 +553,7 @@ struct PlaybackSourceMenu: View {
     @EnvironmentObject private var player: PlayerService
 
     var body: some View {
-        Menu {
+        PlayerSubmenu {
             ForEach(PlaybackSources.Mode.allCases, id: \.rawValue) { mode in
                 Button {
                     guard playbackSources.mode != mode else { return }

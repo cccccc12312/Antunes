@@ -4,6 +4,7 @@ import android.app.*;
 import android.content.*;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.drawable.Icon;
 import android.media.*;
 import android.media.audiofx.Equalizer;
 import android.media.session.*;
@@ -41,9 +42,221 @@ import java.util.Map;
 import java.util.concurrent.*;
 
 public class PlaybackService extends Service {
-    private static final SecureRandom RANDOM = new SecureRandom();
-    static volatile PlaybackService current;
+    static volatile Engine current;
+    static volatile PlaybackService instance;
     static final String EVENT = "com.antunes.app.PLAYBACK";
+    static String stateName(int slot) { return slot == 1 ? "player.secondary" : "player"; }
+
+    private Engine first, second;
+    volatile Engine selected;
+    volatile boolean started, destroyed;
+    boolean dual, waitingForPair;
+    int mainSlot;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+
+    final class SessionBinder extends Binder {
+        Engine service() { return selected; }
+    }
+    @Override public IBinder onBind(Intent i) { return selected.session == null ? null : new SessionBinder(); }
+
+    @Override public void onCreate() {
+        super.onCreate();
+        instance = this;
+        SharedPreferences prefs = getSharedPreferences("dualPlayback", MODE_PRIVATE);
+        dual = prefs.getBoolean("enabled",false);
+        mainSlot = prefs.getInt("main",0);
+        first = new Engine(this,0);
+        selected = first;
+        if (dual || mainSlot == 1) {
+            first.restore();
+            second = new Engine(this,1);
+            second.restore();
+            select(dual ? prefs.getInt("focus",mainSlot) : mainSlot);
+        }
+    }
+
+    Engine deck(int slot) { return slot == 1 ? second : first; }
+    void each(java.util.function.Consumer<Engine> body) {
+        body.accept(first);
+        if (second != null) body.accept(second);
+    }
+    Engine other() { return selected == first ? second : first; }
+    boolean anyPlaying() { return first.isPlaying() || (second != null && second.isPlaying()); }
+
+    void select(int slot) {
+        Engine next = slot == 1 ? second : first;
+        if (next == null || selected == next) return;
+        CarBrowserService browser = selected.carBrowser;
+        selected.carBrowser = null;
+        selected = next;
+        getSharedPreferences("dualPlayback",MODE_PRIVATE).edit().putInt("focus",next.slot).apply();
+        selected.carBrowser = browser;
+        if (started) current = selected;
+        if (browser != null) browser.changeDeck(selected);
+        selected.lastMetadataKey = "";
+        selected.bindCommands();
+        selected.updateSession();
+    }
+
+    void configure(boolean enabled, int main, int focus) {
+        mainSlot = main;
+        if (!started && enabled) first.restore();
+        if ((enabled || main == 1) && second == null) {
+            second = new Engine(this,1);
+            second.restore();
+            if (started) second.handler.post(second.tick);
+        }
+        select(enabled ? focus : main);
+        if (!enabled && dual) {
+            other().pause();
+            other().resumeAfterFocus = false;
+            releasePair();
+        }
+        dual = enabled;
+        selected.showNotification();
+        selected.changed();
+    }
+
+    private boolean pairReady(Engine deck) {
+        return deck.pausedByUser || (!deck.loading && (deck.player == null || deck.prepared));
+    }
+
+    private long deadline;
+    private final Runnable waitForDecoders = new Runnable() {
+        @Override public void run() {
+            if (!waitingForPair) return;
+            if ((pairReady(first) && pairReady(second)) || SystemClock.uptimeMillis() >= deadline) releasePair();
+            else ui.postDelayed(this,20);
+        }
+    };
+
+    private void releasePair() {
+        if (!waitingForPair) return;
+        waitingForPair = false;
+        ui.removeCallbacks(waitForDecoders);
+        boolean granted = first.acquirePlaybackFocus();
+        for (Engine deck : new Engine[]{first,second}) {
+            if (deck.pausedByUser || deck.player == null) continue;
+            if (granted) deck.player.play();
+            else { deck.error = "其他应用正在使用音频"; deck.changed(); }
+        }
+    }
+
+    void pauseAll() {
+        first.resumeAfterFocus = false;
+        if (second != null) second.resumeAfterFocus = false;
+        waitingForPair = false;
+        ui.removeCallbacks(waitForDecoders);
+        first.pause();
+        if (second != null) second.pause();
+    }
+
+    private void together() {
+        if (!dual) return;
+        if (first.queue.length() == 0 || second.queue.length() == 0) {
+            Engine only = first.queue.length() == 0 ? second : first;
+            if (only.queue.length() == 0) return;
+            if (only.wantsPlay()) only.pause(); else only.resume();
+        } else if (waitingForPair || (first.wantsPlay() && second.wantsPlay())) {
+            pauseAll();
+        } else if (!first.wantsPlay() && !second.wantsPlay()) {
+            waitingForPair = true;
+            deadline = SystemClock.uptimeMillis()+10000;
+            first.preparePair();
+            second.preparePair();
+            waitForDecoders.run();
+        } else {
+            if (!first.wantsPlay()) first.resume();
+            if (!second.wantsPlay()) second.resume();
+        }
+        selected.changed();
+    }
+
+    @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        if (!started) {
+            if (dual || mainSlot == 1) {
+                first.restore();
+                if (second != null) second.restore();
+            }
+            started = true;
+            first.handler.post(first.tick);
+            if (second != null) second.handler.post(second.tick);
+        }
+        Engine target = selected;
+        if (intent != null && intent.hasExtra("deck")) {
+            int slot = intent.getIntExtra("deck",mainSlot);
+            if (dual && deck(slot) != null) target = deck(slot);
+            else if (slot != mainSlot) { selected.showNotification(); return START_NOT_STICKY; }
+        }
+        current = selected;
+        selected.showNotification();
+        String action = intent == null ? "" : intent.getStringExtra("action");
+        if ("both".equals(action)) { together(); return START_NOT_STICKY; }
+        if (dual && "toggle".equals(action) && target.wantsPlay()) { target.pause(); return START_NOT_STICKY; }
+        return target.handle(intent);
+    }
+
+    void clearAccount() {
+        if (Looper.myLooper()!=Looper.getMainLooper()) { ui.post(this::clearAccount); return; }
+        waitingForPair = false;
+        first.resetDeck();
+        if (second != null) second.resetDeck();
+        else getSharedPreferences(stateName(1),MODE_PRIVATE).edit().remove("queue").remove("index").remove("position").apply();
+        if (selected.carBrowser != null) selected.carBrowser.accountChanged();
+        selected.updateSession();
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        current = null;
+        started = false;
+        stopSelf();
+    }
+
+    @Override public void onDestroy() {
+        destroyed = true;
+        ui.removeCallbacksAndMessages(null);
+        if (second != null) second.dispose();
+        first.dispose();
+        if (current == selected) current = null;
+        if (instance == this) instance = null;
+        super.onDestroy();
+    }
+
+    static final class Engine extends ContextWrapper {
+    final PlaybackService host;
+    final int slot;
+    float level;
+    boolean pausedByUser = true;
+    Engine(PlaybackService service, int slot) {
+        super(service);
+        host = service;
+        this.slot = slot;
+        level = getSharedPreferences(stateName(slot), MODE_PRIVATE).getFloat("deckVolume",1f);
+        initialize();
+    }
+    float gain() { return (ducked ? .2f : 1f) * level; }
+    void setLevel(float value) {
+        level = Math.min(1f,Math.max(0f,value));
+        getSharedPreferences(stateName(slot),MODE_PRIVATE).edit().putFloat("deckVolume",level).apply();
+        applyVolume();
+    }
+    void restore() {
+        if (queue.length() != 0) return;
+        SharedPreferences prefs = getSharedPreferences(stateName(slot), MODE_PRIVATE);
+        try { queue = new JSONArray(prefs.getString("queue","[]")); } catch (JSONException ignored) { return; }
+        index = Math.max(0,Math.min(queue.length()-1,prefs.getInt("index",0)));
+        mode = prefs.getString("mode","list");
+        lastPositionMs = prefs.getInt("position",0);
+        JSONObject song = queue.optJSONObject(index);
+        lastDurationMs = song == null ? 0 : song.optLong("duration");
+    }
+    boolean wantsPlay() {
+        return isPlaying() || (!pausedByUser && (loading || host.waitingForPair || (player != null && player.getPlayWhenReady())));
+    }
+    void preparePair() {
+        pausedByUser = false;
+        if (radio != null) radioPaused = false;
+        if (player == null && !loading) load(lastPositionMs,false);
+    }
+    private static final SecureRandom RANDOM = new SecureRandom();
     private static final long AUDIO_CACHE_MAX_BYTES = 512L * 1024 * 1024;
     /** 自定义音源播放过的缓存索引：同一首歌 + 同一选中档位，下次直接复用本机缓存，先出声再说。 */
     private static final String CUSTOM_CACHE_INDEX = "custom_cache_index.json";
@@ -51,6 +264,7 @@ public class PlaybackService extends Service {
 
     ExoPlayer player;
     MediaSession session;
+    private PendingIntent openPlayer;
     Equalizer equalizer;
     AudioManager audio;
     AudioFocusRequest focus;
@@ -115,7 +329,7 @@ public class PlaybackService extends Service {
     QQMusicAuth qqAuth;
     ExtraPlatformAuth extraAuth;
     CustomSourceManager customSources;
-    final BroadcastReceiver noisy = new BroadcastReceiver() { public void onReceive(Context c, Intent i) { pause(); } };
+    final BroadcastReceiver noisy = new BroadcastReceiver() { public void onReceive(Context c, Intent i) { host.pauseAll(); } };
 
     static synchronized SimpleCache sharedCache(Context context) {
         if (mediaCache == null) {
@@ -220,9 +434,8 @@ public class PlaybackService extends Service {
         return false;
     }
 
-    @Override public void onCreate() {
-        super.onCreate(); current = this;
-        try { api = MusicApi.shared(this); qqAuth = QQMusicAuth.shared(this); extraAuth = ExtraPlatformAuth.shared(this); customSources = CustomSourceManager.shared(this); } catch (Exception e) { stopSelf(); return; }
+    private void initialize() {
+        try { api = MusicApi.shared(this); qqAuth = QQMusicAuth.shared(this); extraAuth = ExtraPlatformAuth.shared(this); customSources = CustomSourceManager.shared(this); } catch (Exception e) { host.stopSelf(); return; }
         audio = (AudioManager)getSystemService(AUDIO_SERVICE);
         PowerManager pm = (PowerManager)getSystemService(POWER_SERVICE);
         if (pm != null) {
@@ -231,11 +444,36 @@ public class PlaybackService extends Service {
         }
         allowConcurrentPlayback = getSharedPreferences("player", MODE_PRIVATE)
             .getBoolean("allowConcurrentPlayback", false);
+        if (slot == 1) {
+            focus = host.first.focus;
+            session = host.first.session;
+            openPlayer = host.first.openPlayer;
+            return;
+        }
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(new AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
             .setOnAudioFocusChangeListener(change -> {
+                focusChanged(change);
+                if (host.second != null) host.second.focusChanged(change);
+            }).build();
+        session = new MediaSession(this, "Antunes");
+        openPlayer = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
+            PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        session.setSessionActivity(openPlayer);
+        bindCommands();
+        ((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).createNotificationChannel(new NotificationChannel("playback", "音乐播放", NotificationManager.IMPORTANCE_LOW));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(noisy, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(noisy, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
+        }
+        cleanupLegacyFlacDir();
+        // Start periodic work only when playback is requested, not on a car browse bind.
+    }
+
+    private void focusChanged(int change) {
                 if (allowConcurrentPlayback) return;
                 // 只有 GAIN 才把音量调回来是不够的：系统音、通知音经常发来
                 // CAN_DUCK 之后直接 LOSS/TRANSIENT，再也没有 GAIN，音量就永久停在 0.2，
@@ -244,27 +482,26 @@ public class PlaybackService extends Service {
                 else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) { ducked = false; resumeAfterFocus = isPlaying(); applyVolume(); pause(); }
                 else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) { ducked = true; applyVolume(); }
                 else if (change == AudioManager.AUDIOFOCUS_GAIN) { ducked = false; applyVolume(); if (resumeAfterFocus) { resumeAfterFocus=false; resume(); } }
-            }).build();
-        session = new MediaSession(this, "Antunes");
+    }
+
+    private void bindCommands() {
         session.setCallback(new MediaSession.Callback() {
-            @Override public void onPlay() { resume(); }
+            @Override public void onPlay() {
+                if (current == null && carBrowser != null) carBrowser.resumeQueue();
+                else resume();
+            }
+            @Override public void onPlayFromMediaId(String id, Bundle extras) {
+                if (carBrowser != null) carBrowser.select(id);
+            }
             @Override public void onPause() { pause(); }
             @Override public void onSkipToNext() { next(1, false); }
             @Override public void onSkipToPrevious() { if (radio != null) nextRadio(true); else next(-1, false); }
             @Override public void onSeekTo(long pos) { seek(pos); }
-            @Override public void onStop() { pause(); stopForeground(STOP_FOREGROUND_REMOVE); }
-        }); session.setActive(true);
-        ((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).createNotificationChannel(new NotificationChannel("playback", "音乐播放", NotificationManager.IMPORTANCE_LOW));
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(noisy, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), RECEIVER_NOT_EXPORTED);
-        } else {
-            registerReceiver(noisy, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
-        }
-        cleanupLegacyFlacDir();
-        handler.post(tick);
+            @Override public void onStop() { pause(); if (!host.anyPlaying()) host.stopForeground(STOP_FOREGROUND_REMOVE); }
+        }, handler);
     }
 
-    @Override public IBinder onBind(Intent i) { return null; }
+    CarBrowserService carBrowser;
 
     /** 队列优先从 MainActivity 落盘的文件读取（避免 Intent 触发 Binder 大小限制），兼容旧的 queue extra。 */
     private String queueExtra(Intent intent) {
@@ -281,11 +518,13 @@ public class PlaybackService extends Service {
         }
     }
 
-    @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        showNotification();
+    int handle(Intent intent) {
         if (intent != null) {
             String action = intent.getStringExtra("action");
-            if ("radio".equals(action)) {
+            if ("carSelection".equals(action)) {
+                if (carBrowser != null && carBrowser.consume(intent.getStringExtra("selection"))) return START_NOT_STICKY;
+                if (queue.length() == 0 && !host.anyPlaying()) { host.stopForeground(STOP_FOREGROUND_REMOVE); host.stopSelf(); }
+            } else if ("radio".equals(action)) {
                 startRadio(intent.getStringExtra("radioPlatform"), intent.getStringExtra("sceneMode"),
                            intent.getIntExtra("sceneId", -1));
             } else if ("radioInsert".equals(action)) {
@@ -320,8 +559,9 @@ public class PlaybackService extends Service {
                 String quality = intent.getStringExtra("quality");
                 load(resumePos, false, false, quality);
             } else if ("resumeCached".equals(action)) {
+                pausedByUser = false;
                 // 直接用上次播过的地址出声，不等重新解析；解析失败/地址过期时由 JS 兜底 reload。
-                android.content.SharedPreferences p = getSharedPreferences("player",MODE_PRIVATE);
+                android.content.SharedPreferences p = getSharedPreferences(stateName(slot),MODE_PRIVATE);
                 String cached = p.getString("lastUrl","");
                 long cachedId = p.getLong("lastUrlId",0);
                 JSONObject trackNow = queue.optJSONObject(index);
@@ -340,6 +580,7 @@ public class PlaybackService extends Service {
                     changed();
                 }
             } else if ("customSource".equals(action)) {
+                pausedByUser = false;
                 // 面板选档：服务可能是被这次点击拉起来的，所以音源信息随 Intent 一起带进来。
                 try {
                     long wantId = intent.getLongExtra("trackId", 0);
@@ -498,11 +739,12 @@ public class PlaybackService extends Service {
 
     private void load(long initialSeekMs, boolean skipLocal, boolean fallbackOnly, String qualityOverride,
                       CustomSourceManager.ResolvedStream selectedCustom) {
+        pausedByUser = false;
         final long token=++generation, submittedSession=api.sessionEpoch();
         prepared=false; loading=true; error="";
         activeStream=null; pendingPreparedPreview=false;
         servedQuality=""; servedPlatform=""; servedSourcePlatform=""; borrowedPlatform=false; playedLocal=false;
-        lastPositionMs=0; lastDurationMs=0; lastPlaying=false; lastSnapshotAtMs=SystemClock.elapsedRealtime();
+        lastPositionMs=Math.max(0,initialSeekMs); lastDurationMs=0; lastPlaying=false; lastSnapshotAtMs=SystemClock.elapsedRealtime();
         acquireTransitionWakeLock();
         releasePlayer();
         final JSONObject track=queue.optJSONObject(index); if(track==null){loading=false;releaseTransitionWakeLock();changed();return;}
@@ -704,13 +946,15 @@ public class PlaybackService extends Service {
 
     // A manual clear uses Media3's index, never deletes its directory or download files.
     static synchronized void clearSongCache(Context context) throws Exception {
-        PlaybackService active = current;
+        Engine active = current;
+        Engine peer = active == null ? null : active.host.other();
+        if (peer != null && peer.loading) throw new IOException("正在加载歌曲，请稍后重试");
         if (active != null && active.loading) throw new java.io.IOException("正在加载歌曲，请稍后重试");
         String playingUrl = active == null ? "" : active.lastPlayedUrl;
         String playingKey = active == null ? "" : active.lastPlayedCacheKey;
         SimpleCache cache = sharedCache(context);
         for (String key : new java.util.ArrayList<>(cache.getKeys())) {
-            if (!key.equals(playingKey) && !key.equals(playingUrl)) cache.removeResource(key);
+            if (!key.equals(playingKey) && !key.equals(playingUrl) && (peer == null || (!key.equals(peer.lastPlayedCacheKey) && !key.equals(peer.lastPlayedUrl)))) cache.removeResource(key);
         }
         // Remove only the custom playback lookup, not source definitions.
         File index = new File(context.getFilesDir(), CUSTOM_CACHE_INDEX);
@@ -719,7 +963,7 @@ public class PlaybackService extends Service {
         File[] files = folder.listFiles();
         if (files != null) for (File file : files) {
             if (!file.getName().matches("[a-fA-F0-9]{32}[.]m4a") || !file.isFile()) continue;
-            if (android.net.Uri.fromFile(file).toString().equals(playingUrl)) continue;
+            if (android.net.Uri.fromFile(file).toString().equals(playingUrl) || (peer != null && android.net.Uri.fromFile(file).toString().equals(peer.lastPlayedUrl))) continue;
             if (new File(folder, file.getName() + ".enc").exists()) continue;
             if (!file.delete() && file.exists()) throw new java.io.IOException("部分歌曲缓存清理失败");
         }
@@ -995,7 +1239,9 @@ public class PlaybackService extends Service {
             player=exo;
             listenDeck(exo,token,initialSeekMs,alternate);
             exo.prepare();
-            if (acquirePlaybackFocus()) {
+            if (pausedByUser || host.waitingForPair) {
+                exo.setPlayWhenReady(false);
+            } else if (acquirePlaybackFocus()) {
                 exo.setPlayWhenReady(true);
             } else {
                 error = "其他应用正在使用音频";
@@ -1008,6 +1254,28 @@ public class PlaybackService extends Service {
             error = "音频加载失败";
             changed();
         }
+    }
+
+    void selectCarQueueItem(int selected) {
+        if (selected == index) { if (!isPlaying()) resume(); return; }
+        if (radio != null) {
+            if (!radioWaiting && selected > 0 && selected <= radio.buffer.inserted.size()) {
+                radio.buffer.inserted.subList(0, selected - 1).clear();
+                nextRadio(false);
+            }
+        } else if (selected >= 0 && selected < queue.length()) {
+            index = selected;
+            load();
+        }
+    }
+
+    void playCarQueue(JSONArray tracks, int start, long position) {
+        radio = null;
+        radioWaiting = false;
+        if (queue.length() == 0) mode = getSharedPreferences(stateName(slot), MODE_PRIVATE).getString("mode", "list");
+        queue = tracks;
+        index = start;
+        load(position, false);
     }
 
     private void startRadio(String platform, String sceneMode, int sceneId) {
@@ -1152,7 +1420,7 @@ public class PlaybackService extends Service {
         }
     }
 
-    private static JSONObject normalizeRadioTrack(JSONObject raw, String platform) throws JSONException {
+    static JSONObject normalizeRadioTrack(JSONObject raw, String platform) throws JSONException {
         JSONObject song = raw.optJSONObject("simpleSong");
         if (song == null) song = raw.optJSONObject("song");
         if (song == null) song = raw;
@@ -1211,10 +1479,11 @@ public class PlaybackService extends Service {
     /** 统一出口：把当前音量状态应用到播放器（新建播放器 / 恢复播放 / 焦点变化都要走这里）。 */
     private void applyVolume() {
         ExoPlayer target = player;
-        if (target != null) target.setVolume(ducked ? .2f : 1f);
+        if (target != null) target.setVolume(gain());
     }
 
     void resume() {
+        pausedByUser = false;
         if (radio != null) {
             radioPaused = false;
             if (radioWaiting) return;
@@ -1223,7 +1492,7 @@ public class PlaybackService extends Service {
                 return;
             }
         }
-        if(player==null) {if(queue.length()>0)load();return;}
+        if(player==null) {if(!loading && queue.length()>0)load(lastPositionMs,false);return;}
         if(!acquirePlaybackFocus()){error="其他应用正在使用音频";changed();return;}
         applyVolume();   // 用户点播放就说明要听，若之前被压低过，这里一并恢复
         player.setPlayWhenReady(true);
@@ -1233,11 +1502,9 @@ public class PlaybackService extends Service {
         changed();
     }
 
-    void clearForAccountChange() {
-        if (Looper.myLooper() != Looper.getMainLooper()) {
-            handler.post(this::clearForAccountChange);
-            return;
-        }
+    void clearForAccountChange() { host.clearAccount(); }
+
+    private void resetDeck() {
         generation++;
         radio = null;
         radioWaiting = false;
@@ -1259,11 +1526,12 @@ public class PlaybackService extends Service {
         playedLocal = false;
         persist();
         changed();
-        stopForeground(STOP_FOREGROUND_REMOVE);
-        stopSelf();
+        handler.removeCallbacks(tick);
     }
 
     void pause() {
+        if (!host.started) return;
+        pausedByUser = true;
         cancelMix();
         if (radio != null) radioPaused = true;
         if (player != null) player.setPlayWhenReady(false);
@@ -1277,6 +1545,7 @@ public class PlaybackService extends Service {
 
     void seek(long pos) {
         cancelMix();
+        if (player == null && !loading) lastPositionMs = Math.max(0,pos);
         if (player != null) {
             long dur = player.getDuration();
             long target = dur > 0 ? Math.max(0, Math.min(pos, dur)) : Math.max(0, pos);
@@ -1285,6 +1554,7 @@ public class PlaybackService extends Service {
             updateMix(target);
             lastPositionMs = target;
             lastSnapshotAtMs = SystemClock.elapsedRealtime();
+            if (session != null) updateSession();
         }
         changed();
     }
@@ -1319,7 +1589,7 @@ public class PlaybackService extends Service {
             if (dur != C.TIME_UNSET && dur > 0 && pos > dur) pos = dur;
             return pos;
         }
-        if (!prepared) return 0;
+        if (!prepared) return lastPositionMs;
         long pos = lastPositionMs;
         if (lastPlaying) {
             long delta = Math.max(0, SystemClock.elapsedRealtime() - lastSnapshotAtMs);
@@ -1335,7 +1605,7 @@ public class PlaybackService extends Service {
             long dur = player.getDuration();
             return dur != C.TIME_UNSET && dur > 0 ? dur : 0;
         }
-        return prepared ? lastDurationMs : 0;
+        return lastDurationMs;
     }
 
     /** 当前这首实际用的档位（如 exhigh / lossless / hires）。 */
@@ -1348,6 +1618,23 @@ public class PlaybackService extends Service {
     /** 当前是否正在播放本地离线下载文件。 */
     volatile boolean playedLocal = false;
     private String lastMetadataKey = "";
+
+    JSONObject phoneState() {
+        JSONObject state = state();
+        try {
+            state.put("deck",slot).put("dual",host.dual).put("mainDeck",host.mainSlot)
+                .put("level",level).put("deckPlaying",wantsPlay()).put("live",true);
+            if (host.dual) {
+                Engine other = host.other();
+                JSONObject peer = other.state();
+                peer.remove("queue");
+                peer.put("track",other.queue.optJSONObject(other.index)).put("level",other.level)
+                    .put("deck",other.slot).put("deckPlaying",other.wantsPlay());
+                state.put("peer",peer);
+            } else state.put("peer", JSONObject.NULL);
+        } catch (JSONException ignored) {}
+        return state;
+    }
 
     JSONObject state() {
         JSONObject s=new JSONObject();
@@ -1368,14 +1655,17 @@ public class PlaybackService extends Service {
         int pos = (int) currentPositionMs();
         // 「playing」是冷启动自动续播的唯一依据：暂停会立刻落盘一次（false），
         // 被系统杀掉/强停则停在最后一次 3 秒定时落盘上（true）。
-        getSharedPreferences("player",MODE_PRIVATE).edit().putString("queue",queue.toString()).putInt("index",index).putString("mode",mode).putInt("position",pos).putBoolean("playing",isPlaying())
+        getSharedPreferences(stateName(slot),MODE_PRIVATE).edit().putString("queue",queue.toString()).putInt("index",index).putString("mode",mode).putInt("position",pos).putBoolean("playing",isPlaying())
             .putString("lastUrl",lastPlayedUrl == null ? "" : lastPlayedUrl).putString("lastUrlMime",lastPlayedMime == null ? "" : lastPlayedMime)
             .putString("lastUrlCacheKey",lastPlayedCacheKey == null ? "" : lastPlayedCacheKey)
             .putString("lastUrlQuality",lastPlayedQuality == null ? "" : lastPlayedQuality)
             .putLong("lastUrlId",lastPlayedTrackId).apply();
     }
 
-    void changed() { sendBroadcast(new Intent(EVENT).setPackage(getPackageName())); }
+    void changed() {
+        sendBroadcast(new Intent(EVENT).setPackage(getPackageName()));
+        if (carBrowser != null) carBrowser.queueChanged();
+    }
 
     final Runnable tick=new Runnable(){
         public void run(){
@@ -1542,22 +1832,28 @@ public class PlaybackService extends Service {
     }
 
     private boolean isDestroyedCurrent() {
-        return current == null;
+        return host.destroyed || !host.started;
     }
 
     void updateSession() {
+        if (host.selected != this || session == null) return;
         long actions=PlaybackState.ACTION_PLAY|PlaybackState.ACTION_PAUSE|PlaybackState.ACTION_PLAY_PAUSE|PlaybackState.ACTION_SKIP_TO_NEXT|PlaybackState.ACTION_SKIP_TO_PREVIOUS|PlaybackState.ACTION_SEEK_TO;
-        session.setPlaybackState(new PlaybackState.Builder().setActions(actions).setState(isPlaying()?PlaybackState.STATE_PLAYING:PlaybackState.STATE_PAUSED,currentPositionMs(),isPlaying()?1:0).build());
+        if (carBrowser != null) actions |= PlaybackState.ACTION_PLAY_FROM_MEDIA_ID;
+        // Publish duration before state for controllers that read metadata on state changes.
+        long dur=currentDurationMs();
         JSONObject t=queue.optJSONObject(index);
         if(t!=null){
-            long dur=currentDurationMs();
+            if (dur <= 0) dur = t.optLong("duration");
+            if (dur <= 0) dur = Math.max(0L, t.optLong("dt"));
+            String mediaId = t.optString("platform") + ":" + t.optString("id");
             String coverUrl=extractCoverUrl(t);
             String albumName=extractAlbumName(t);
             Bitmap art=currentTrackArtwork(t);
-            String metaKey=t.optString("id")+"|"+t.optString("name")+"|"+t.optString("artist")+"|"+albumName+"|"+dur+"|"+(art!=null?"1":"0")+"|"+coverUrl;
+            String metaKey=mediaId+"|"+t.optString("name")+"|"+t.optString("artist")+"|"+albumName+"|"+dur+"|"+(art!=null?"1":"0")+"|"+coverUrl;
             if(!metaKey.equals(lastMetadataKey)){
                 lastMetadataKey=metaKey;
                 MediaMetadata.Builder meta=new MediaMetadata.Builder()
+                    .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, mediaId)
                     .putString(MediaMetadata.METADATA_KEY_TITLE,t.optString("name"))
                     .putString(MediaMetadata.METADATA_KEY_ARTIST,t.optString("artist"))
                     .putLong(MediaMetadata.METADATA_KEY_DURATION,dur);
@@ -1574,19 +1870,48 @@ public class PlaybackService extends Service {
                 session.setMetadata(meta.build());
             }
         }
+        if (t == null && !lastMetadataKey.isEmpty()) {
+            session.setMetadata(null);
+            lastMetadataKey = "";
+        }
+        boolean playing=isPlaying();
+        long position=Math.max(0L,currentPositionMs());
+        session.setPlaybackState(new PlaybackState.Builder().setActions(actions)
+            .setState(playing?PlaybackState.STATE_PLAYING:PlaybackState.STATE_PAUSED,
+                position,playing?1f:0f,SystemClock.elapsedRealtime()).build());
+        // Controllers querying a newly active session must see metadata and actions together.
+        if (session.isActive() != (t != null)) session.setActive(t != null);
     }
 
     void showNotification() {
-        if(session==null)return;
+        if(session==null || host.selected != this || !host.started)return;
         updateSession(); JSONObject t=queue.optJSONObject(index);
         Bitmap art=t==null?null:currentTrackArtwork(t);
-        Notification.Builder nb=new Notification.Builder(this,"playback").setSmallIcon(R.drawable.ic_music).setContentTitle(t==null?"Antunes":t.optString("name")).setContentText(t==null?"Antunes":t.optString("artist")).setVisibility(Notification.VISIBILITY_PUBLIC).setOngoing(isPlaying()).setContentIntent(PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT))
-            .addAction(new Notification.Action.Builder(null,radio == null ? "上一首" : "不喜欢，换一首",pending(radio == null ? "previous" : "radioTrash",1)).build())
-            .addAction(new Notification.Action.Builder(null,isPlaying()?"暂停":"播放",pending("toggle",2)).build())
-            .addAction(new Notification.Action.Builder(null,"下一首",pending("next",3)).build())
-            .setStyle(new Notification.MediaStyle().setMediaSession(session.getSessionToken()).setShowActionsInCompactView(0,1,2));
+        boolean playing = isPlaying();
+        // Some lock screens render MediaStyle actions directly instead of PlaybackState.
+        Notification.Builder nb = new Notification.Builder(this, "playback")
+            .setSmallIcon(R.drawable.ic_music)
+            .setCategory(Notification.CATEGORY_TRANSPORT)
+            .setContentTitle(t == null ? "Antunes" : t.optString("name"))
+            .setContentText(t == null ? "" : t.optString("artist"))
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setOngoing(playing)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openPlayer)
+            .addAction(mediaAction(R.drawable.ic_media_previous, radio == null ? "上一首" : "不喜欢，换一首",
+                radio == null ? "previous" : "radioTrash", 1))
+            .addAction(mediaAction(playing ? R.drawable.ic_media_pause : R.drawable.ic_media_play,
+                playing ? "暂停" : "播放", "toggle", 2))
+            .addAction(mediaAction(R.drawable.ic_media_next, "下一首", "next", 3))
+            .setStyle(new Notification.MediaStyle().setMediaSession(session.getSessionToken())
+                .setShowActionsInCompactView(0, 1, 2));
         if(art!=null)nb.setLargeIcon(art);
-        startForeground(1,nb.build());
+        host.startForeground(1,nb.build());
+    }
+
+    private Notification.Action mediaAction(int drawable, String label, String action, int id) {
+        return new Notification.Action.Builder(Icon.createWithResource(this, drawable),
+            label, pending(action, id)).build();
     }
 
     PendingIntent pending(String action,int id){return PendingIntent.getService(this,id,new Intent(this,PlaybackService.class).putExtra("action",action),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);}
@@ -1685,12 +2010,13 @@ public class PlaybackService extends Service {
         return p.getString(isCellularNetwork(ctx) ? "qualityCellular" : "qualityWifi", fallback);
     }
 
-    @Override public void onDestroy(){
+    void dispose(){
         radio = null;
         radioWorker.shutdownNow();
         mixWorker.shutdownNow();
         artworkWorker.shutdownNow();
-        persist();
+        // A browse-only bind must not overwrite the last phone queue.
+        if (host.started) persist();
         generation++;
         handler.removeCallbacksAndMessages(null);
         for (Runnable r : new ArrayList<>(pendingCleanups)) r.run();
@@ -1698,11 +2024,11 @@ public class PlaybackService extends Service {
         releaseTransitionWakeLock();
         releasePlayer();
         worker.shutdownNow();
-        if(session!=null)session.release();
-        if(audio!=null&&focus!=null)audio.abandonAudioFocusRequest(focus);
-        try{unregisterReceiver(noisy);}catch(Exception ignored){}
-        current=null;
-        super.onDestroy();
+        if (slot == 0) {
+            if(session!=null)session.release();
+            if(audio!=null&&focus!=null)audio.abandonAudioFocusRequest(focus);
+            try{unregisterReceiver(noisy);}catch(Exception ignored){}
+        }
     }
 
     private ExoPlayer makeDeck(String url,boolean isLocal,String mimeType,String referer,String cookie,String cacheKey,boolean alternate) {
@@ -1730,7 +2056,7 @@ public class PlaybackService extends Service {
             ExoPlayer exo = new ExoPlayer.Builder(this, ArtworkSpectrum.renderers(this))
                 .setWakeMode(C.WAKE_MODE_NETWORK)
                 .build();
-            exo.setVolume(ducked ? .2f : 1f);
+            exo.setVolume(gain());
             // 帧精确跳转：确保无损/Hi-Res/母带 FLAC 在边下边播与任意 seek 时，声音与进度条、歌词严格对齐。
             exo.setSeekParameters(SeekParameters.EXACT);
             exo.setAudioAttributes(new androidx.media3.common.AudioAttributes.Builder()
@@ -1747,6 +2073,15 @@ public class PlaybackService extends Service {
     }
     private void listenDeck(ExoPlayer exo,long token,long initialSeekMs,boolean alternate) {
             exo.addListener(new Player.Listener() {
+                @Override public void onTimelineChanged(androidx.media3.common.Timeline timeline, int reason) {
+                    if (exo != player || token != generation || !prepared || session == null) return;
+                    // A seekable timeline can arrive after READY, including while paused.
+                    if (exo.getDuration() > 0 && exo.getDuration() != lastDurationMs) {
+                        updateSnapshot();
+                        updateSession();
+                    }
+                }
+
                 @Override public void onPlaybackStateChanged(int playbackState) {
                     if (exo != player || token != generation) return;
                     if (playbackState == Player.STATE_READY) {
@@ -1783,7 +2118,7 @@ public class PlaybackService extends Service {
 
                 @Override public void onPlayerError(PlaybackException err) {
                     if (exo != player || token != generation) return;
-                    PlaybackSources sources = new PlaybackSources(PlaybackService.this);
+                    PlaybackSources sources = new PlaybackSources(Engine.this);
                     if (playedLocal || customPlaybackFile != null) {
                         load(Math.max(initialSeekMs,currentPositionMs()),true,false,null);
                         return;
@@ -1849,8 +2184,8 @@ public class PlaybackService extends Service {
         final double mixConfidence=Math.max(0.2,Math.min(0.8,mixPrefs.getFloat("mixConfidence",0.42f)));
         final String mixFallback=mixPrefs.getString("mixFallback","crossfade");
         final String order=mode,owner=OfflineDownload.owner(api,qqAuth,extraAuth);
-        final PlaybackSources.Mode source=new PlaybackSources(PlaybackService.this).mode();
-        final String quality=effectivePlaybackQuality(PlaybackService.this);
+        final PlaybackSources.Mode source=new PlaybackSources(Engine.this).mode();
+        final String quality=effectivePlaybackQuality(Engine.this);
         final RadioStation station=radio;
         final JSONObject song;
         ExoPlayer next;
@@ -1872,7 +2207,7 @@ public class PlaybackService extends Service {
                 boolean outLocal=outgoingURL!=null&&outgoingURL.startsWith("file:");
                 boolean inLocal=audio!=null&&audio.url()!=null&&audio.url().startsWith("file:");
                 if(!mixStreams&&!(outLocal&&inLocal))return;
-                var cache=sharedCache(PlaybackService.this);
+                var cache=sharedCache(Engine.this);
                 var out=MixTempo.analyze(cache,outgoingURL,outgoingKey,true,mixConfidence,false,()->mix==this);
                 if(mix!=this)return;
                 var in=MixTempo.analyze(cache,audio.url(),audio.cacheKey(),false,mixConfidence,mixSkip,()->mix==this);
@@ -1908,7 +2243,7 @@ public class PlaybackService extends Service {
             var prefs=getSharedPreferences("player",MODE_PRIVATE);
             return mix==this && token==generation && epoch==api.sessionEpoch() && station==radio
                 && mixConfigKey.equals(mixFingerprint(prefs)) && from==index && order.equals(mode)
-                && quality.equals(effectivePlaybackQuality(PlaybackService.this)) && source==new PlaybackSources(PlaybackService.this).mode()
+                && quality.equals(effectivePlaybackQuality(Engine.this)) && source==new PlaybackSources(Engine.this).mode()
                 && owner.equals(OfflineDownload.owner(api,qqAuth,extraAuth))
                 && (station!=null ? !radioWaiting && (skipped==null || station.buffer.peek()==skipped)
                     && station.buffer.peek(skipped==null?0:1)==song
@@ -1921,7 +2256,7 @@ public class PlaybackService extends Service {
                 local=null;
             }
             if(local==null){
-                local=OfflineDownload.anyAccountAnyPlatform(PlaybackService.this,song,quality,owner);
+                local=OfflineDownload.anyAccountAnyPlatform(Engine.this,song,quality,owner);
             }
             if(local!=null)return new PreparedAudio(Uri.fromFile(local.audio()).toString(),true,
                 isFlacFile(local.audio())?MimeTypes.AUDIO_FLAC:null,null,null,null,OfflineDownload.quality(local),song.optString("platform"),"",false,false,true);
@@ -1932,7 +2267,7 @@ public class PlaybackService extends Service {
                 try{official=PlaybackSources.matchActiveOfficial(song,active,epoch,api,qqAuth,extraAuth);}
                 catch(Exception unavailable){official=null;}
             }
-            var sources=new PlaybackSources(PlaybackService.this);
+            var sources=new PlaybackSources(Engine.this);
             boolean strict=source==PlaybackSources.Mode.QUALITY;
             for(String tier:MusicApi.qualityFallbacks(quality)){
                 if(mix!=this || epoch!=api.sessionEpoch())return null;
@@ -2086,7 +2421,7 @@ public class PlaybackService extends Service {
                 double angle=s*Math.PI/2;
                 outGain=Math.cos(angle);inGain=Math.sin(angle);
             }
-            float gain=ducked?.2f:1f;
+            float gain=gain();
             player.setVolume(gain*(float)outGain);m.next.setVolume(gain*(float)inGain);
             if(p>=0.999&&promoteMix())return;
         }
@@ -2129,4 +2464,5 @@ public class PlaybackService extends Service {
         retireOutgoing(oldPlayer,oldEq,oldLease);
         return true;
     }
+}
 }

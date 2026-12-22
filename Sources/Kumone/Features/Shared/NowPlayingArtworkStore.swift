@@ -32,6 +32,11 @@ final class NowPlayingArtworkStore: ObservableObject {
         self.imageLoader = imageLoader
 
         guard let player else { return }
+        follow(player)
+    }
+
+    func follow(_ player: PlayerService) {
+        cancellables.removeAll()
         #if os(iOS)
         // During a Qishui mode change the transport has no current song until
         // the new feed arrives. Keep the old presentation through that gap.

@@ -1134,7 +1134,7 @@ private struct ExtraSongShelf: View {
                         VStack(alignment: .leading, spacing: 10) {
                             ForEach(group) { track in
                                 let play = { player.play(tracks: tracks, source: .none, startAt: track) }
-                                Button(action: play) {
+                                RecommendationTrackCard(track: track, play: play) {
                                     HStack(spacing: 12) {
                                         CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(240))
                                             .frame(width: 52, height: 52)
@@ -1154,8 +1154,6 @@ private struct ExtraSongShelf: View {
                                     .frame(width: 268, alignment: .leading)
                                     .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
-                                .modifier(TrackContextMenu(track: track, onPlay: play))
                             }
                         }
                     }

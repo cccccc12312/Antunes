@@ -10,7 +10,8 @@ struct PlaybackLifecycle: ViewModifier {
                 #if os(iOS)
                 // 冷启动只跑这一次：设置里开了自动续播才出声（见
                 // `PlayerService.autoResumeOnLaunchIfNeeded`）。
-                PlayerService.shared.autoResumeOnLaunchIfNeeded()
+                DualPlayback.shared.main.autoResumeOnLaunchIfNeeded()
+                if DualPlayback.shared.enabled { DualPlayback.shared.auxiliary.autoResumeOnLaunchIfNeeded() }
                 #endif
             }
             #if os(macOS)
@@ -20,7 +21,8 @@ struct PlaybackLifecycle: ViewModifier {
             }
             #else
             .onChange(of: scenePhase) { phase in
-                PlayerService.shared.checkpointPlayback()
+                DualPlayback.shared.main.checkpointPlayback()
+                if DualPlayback.shared.enabled { DualPlayback.shared.auxiliary.checkpointPlayback() }
                 Task { await SyncService.shared.setForeground(phase == .active) }
             }
             #endif

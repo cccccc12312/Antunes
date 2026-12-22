@@ -169,7 +169,11 @@ struct NowPlayingView: View {
         // iOS keeps its safe area: there the inset is the status bar / notch.
         .ignoresSafeArea()
         #endif
+        #if os(iOS)
+        .preferredColorScheme(legacyPlayerOverlay ? nil : .dark)
+        #else
         .preferredColorScheme(.dark)
+        #endif
         #if os(iOS)
         .soundEffectsPresentation(
             isPresented: $showSoundEffects,
@@ -405,7 +409,8 @@ struct NowPlayingView: View {
     private func iosLandscapeLayout(size: CGSize) -> some View {
         let count = settings.playerBottomActions.filter { $0 != .lyrics }.count
         return LandscapePlayerColumns(size: size, image: artworkImage, openAlbum: landscapeAlbumAction,
-                                      actionCount: count) { width in
+                                      actionCount: count,
+                                      controlsOnLeading: settings.lyricsAlignment == .right) { width in
             CompactTrackHeader(showsExpandedArtwork: false, onOpenDestination: onOpenDestination,
                                onOpenSoundEffects: { showSoundEffects = true },
                                hidesArtworkSlot: true, landscape: true)
@@ -2052,14 +2057,14 @@ private struct CompactTrackHeader: View {
                     .accessibilityLabel(liked ? "取消收藏" : "收藏")
                     .accessibilityIdentifier("immersiveFavoriteButton")
 
-                    Menu {
+                    PlayerMoreMenu(title: track.name) {
                         SongCommentsMenuButton(track: track, showsIcons: true) {
                             commentsTrack = track
                         }
                         #if os(iOS)
                         PlaybackSourceMenu()
                         #endif
-                        Menu {
+                        PlayerSubmenu {
                             ForEach(player.availableLyricsSources(for: track)) { source in
                                 Button {
                                     player.selectLyricsSource(source, for: track)
@@ -2111,7 +2116,7 @@ private struct CompactTrackHeader: View {
                             }
                         }
 
-                        Menu {
+                        PlayerSubmenu {
                             Button {
                                 player.applyPlaybackMode(.shuffle)
                             } label: {
@@ -2201,6 +2206,7 @@ struct LandscapePlayerColumns<Metadata: View, Actions: View, Lyrics: View>: View
     let image: PlatformImage?
     let openAlbum: (() -> Void)?
     let actionCount: Int
+    var controlsOnLeading = false
     @ViewBuilder let metadata: (CGFloat) -> Metadata
     @ViewBuilder let actions: (Binding<LandscapePanel>, CGFloat) -> Actions
     @ViewBuilder let lyrics: (CGFloat) -> Lyrics
@@ -2257,6 +2263,7 @@ struct LandscapePlayerColumns<Metadata: View, Actions: View, Lyrics: View>: View
             Group {
                 if panel == .queue {
                     AppleMusicInlineQueueView()
+                        .modifier(ReadableGlassPanel())
                         .padding(.vertical, 70)
                 } else if panel == .comments, let track = player.currentTrack {
                     RegularCommentsPanel(track: track)
@@ -2280,20 +2287,20 @@ struct LandscapePlayerColumns<Metadata: View, Actions: View, Lyrics: View>: View
                 }
             }
             .frame(width: right, height: size.height)
-            .overlay(alignment: .topTrailing) {
+            .overlay(alignment: controlsOnLeading ? .topLeading : .topTrailing) {
                 landscapeButtons(
                     actions($panel, spacing)
                         .frame(width: toolsWidth, height: 44)
-                        .compatGlass(in: Capsule())
+                        .compatGlass(interactive: true, in: Capsule())
                 )
-                    .scaleEffect(min(1, right / toolsWidth), anchor: .trailing)
+                    .scaleEffect(min(1, right / toolsWidth), anchor: controlsOnLeading ? .leading : .trailing)
                     .padding(.top, 16)
             }
-            .overlay(alignment: .bottomTrailing) {
+            .overlay(alignment: controlsOnLeading ? .bottomLeading : .bottomTrailing) {
                 landscapeButtons(
                     CompactTransportControls(landscape: true)
                         .frame(width: min(right, 148), height: 44)
-                        .compatGlass(in: Capsule())
+                        .compatGlass(interactive: true, in: Capsule())
                 )
                     .accessibilityIdentifier("landscapeTransportRow")
                     .padding(.bottom, 21)
@@ -2486,14 +2493,14 @@ private struct CompactSecondaryControls: View {
         if landscapeSpacing != nil {
             icon()
                 .font(.system(size: 20, weight: .medium))
-                .foregroundStyle(.white.opacity(selected ? 1 : 0.65))
+                .foregroundStyle((backdropInk ?? .white).opacity(selected ? 1 : 0.72))
                 .frame(width: 44, height: 44)
                 .background {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(.white.opacity(selected ? 0.16 : 0))
+                    Circle()
+                        .fill((backdropInk ?? .white).opacity(selected ? 0.18 : 0))
                         .padding(3)
                 }
-                .contentShape(Rectangle())
+                .contentShape(Circle())
         } else {
             icon()
                 .font(.system(size: 20, weight: .medium))
@@ -2666,12 +2673,18 @@ private struct CompactSecondaryControls: View {
         } label: {
             styledIcon { Image(systemName: icon) }
         }
+        // 不设 buttonStyle 时 iOS 26 给 Menu 默认玻璃胶囊背景并撑满
+        // styledIcon 的 maxWidth，播放方式按钮就成了宽胶囊、和同排圆钮不一致；
+        // Apple Music 模式的同款 Menu 一直带 .pressable，所以那边正常。
+        .buttonStyle(.pressable)
         .accessibilityLabel(Text(label))
         .accessibilityIdentifier("nowPlayingBottom-\(identifier)")
     }
 
     private func glassMenuLabel<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        // 同 secondaryMenu：里面的 Menu 不能吃系统默认玻璃胶囊背景。
         styledIcon { content().labelStyle(.iconOnly) }
+            .buttonStyle(.pressable)
     }
 }
 
@@ -3192,14 +3205,14 @@ private struct MinimalTrackInfoRow: View {
     }
 
     private func moreMenu(for track: Track) -> some View {
-        Menu {
+        PlayerMoreMenu(title: track.name) {
             SongCommentsMenuButton(track: track, showsIcons: true) {
                 commentsTrack = track
             }
             #if os(iOS)
             PlaybackSourceMenu()
             #endif
-            Menu {
+            PlayerSubmenu {
                 ForEach(player.availableLyricsSources(for: track)) { source in
                     Button {
                         player.selectLyricsSource(source, for: track)

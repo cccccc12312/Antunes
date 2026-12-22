@@ -37,8 +37,8 @@ jobs:
           BASE=$(sed -n 's/^MARKETING_VERSION = //p' ios/Config/Shared.xcconfig | tr -d '[:space:]')
           # Upstream 4.2 -> our builds 4.2.<run number>, so the in-app updater
           # (numeric tag, Antunes-<version>.ipa asset) sees each build as newer.
-          VERSION="${BASE}.${{ github.run_number }}"
-          BUILD=$((1000 + ${{ github.run_number }}))
+          VERSION="${BASE}.$((100 + ${{ github.run_number }}))"
+          BUILD=$((1100 + ${{ github.run_number }}))
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "build=$BUILD" >> "$GITHUB_OUTPUT"
@@ -93,10 +93,21 @@ jobs:
         run: |
           TAG="v${{ steps.version.outputs.version }}"
           NOTES="未签名 IPA（Antunes ${{ steps.version.outputs.version }}，build ${{ steps.version.outputs.build }}），需用自己的证书签名后安装。基于上游 Anyu1014/Antunes ${{ steps.version.outputs.base }} 的个人 Fork 云编译。"
+          IPA_PATH="${{ steps.package.outputs.ipa }}"
+          IPA_NAME="${{ steps.package.outputs.name }}"
+          SIZE=$(stat -f%z "$IPA_PATH")
+          DIGEST="sha256:$(shasum -a 256 "$IPA_PATH" | cut -d' ' -f1)"
+          python3 - "$TAG" "$NOTES" "$IPA_NAME" "$SIZE" "$DIGEST" <<'PYEOF'
+          import json, sys
+          tag, notes, name, size, digest = sys.argv[1:6]
+          data = {"tag_name": tag, "body": notes,
+                  "assets": [{"name": name, "size": int(size), "digest": digest, "state": "uploaded"}]}
+          open("build/update.json", "w").write(json.dumps(data, ensure_ascii=False))
+          PYEOF
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${{ steps.package.outputs.ipa }}" --clobber
+            gh release upload "$TAG" "$IPA_PATH" build/update.json --clobber
           else
-            gh release create "$TAG" "${{ steps.package.outputs.ipa }}" \
+            gh release create "$TAG" "$IPA_PATH" build/update.json \
               --title "Antunes ${{ steps.version.outputs.version }}" \
               --notes "$NOTES"
           fi

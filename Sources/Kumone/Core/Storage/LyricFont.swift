@@ -19,14 +19,14 @@ public enum LyricFont {
         var errorDescription: String? {
             switch self {
             case .unreadable: return "这个文件读不出字体信息，换一个 .ttf / .otf 试试。"
-            case .unregisterable: return "系统没有接受这个字体，可能文件已损坏。"
+            case .unregisterable: return "字体注册失败，请检查文件是否有效，或是否已使用同名字体的其他版本。"
             case .readFailed(let detail): return "读不到这个文件：\(detail)"
             case .notUsable(let name): return "字体已登记但系统查不到 \(name)，换一个字体文件试试。"
             }
         }
     }
 
-    /// 复制过来的字体放在这里，名字就是净化后的 PostScript 名 + 原扩展名。
+    /// 新文件使用独立路径，避免 CoreText 继续读取同一路径的旧内容。
     static var directory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
@@ -49,10 +49,7 @@ public enum LyricFont {
 
     /// 启动时把上次选的字体重新注册给进程。
     ///
-    /// 文件是按「净化后的 PostScript 名」存的（括号、空格会变成下划线），
-    /// 而 `selectedName` 存的是原始 PostScript 名，两者可能对不上——所以优先
-    /// 用导入时记下的真实文件名，其次按净化名猜，最后兜底扫目录取第一个。
-    /// 这个顺序能保证重启后一定重新登记，不会静默回落系统字体。
+    /// 优先用导入时保存的文件名，旧版缺少记录时仍按净化名和目录查找。
     public static func registerSelection() {
         if let file = UserDefaults.standard.string(forKey: "appleMusic.fontFile") {
             register(appleDirectory.appendingPathComponent(file))
@@ -123,25 +120,41 @@ public enum LyricFont {
 
         let fileManager = FileManager.default
         let directory = appleMusic ? appleDirectory : Self.directory
-        try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-        // 换字体时先把旧的清掉，避免目录里堆文件。
-        clearFiles(in: directory)
-        let fileName = "\(sanitize(postScript)).\(ext)"
-        let destination = directory.appendingPathComponent(fileName)
-        try data.write(to: destination, options: .atomic)
-        guard register(destination) else {
-            try? fileManager.removeItem(at: destination)
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let key = appleMusic ? "appleMusic.fontFile" : SettingsManager.Keys.lyricsFontFile
+        let existing = UserDefaults.standard.string(forKey: key).map { directory.appendingPathComponent($0) }
+        let sameFile = existing.flatMap { fileManager.contentsEqual(atPath: $0.path, andPath: staged.path) ? $0 : nil }
+        let destination = sameFile ?? directory.appendingPathComponent("\(UUID().uuidString).\(ext)")
+        if sameFile == nil { try data.write(to: destination, options: .atomic) }
+
+        // 两种播放器可选同一字体。仅复用内容一致的已登记字体，不能把同名不同文件当作成功。
+        let oldName = appleMusic ? UserDefaults.standard.string(forKey: "appleMusic.lyricsFontName") : selectedName
+        var restoreOnFailure: URL?
+        if sameFile == nil, oldName == postScript, let existing,
+           CTFontManagerUnregisterFontsForURL(existing as CFURL, .process, nil) {
+            restoreOnFailure = existing
+        }
+        let current = CTFontCreateWithName(postScript as CFString, 12, nil)
+        let activeURL = CTFontCopyAttribute(current, kCTFontURLAttribute) as? URL
+        let reuse = CTFontCopyPostScriptName(current) as String == postScript &&
+            activeURL.map { fileManager.contentsEqual(atPath: $0.path, andPath: destination.path) } == true
+        let registered = !reuse && register(destination)
+        #if os(iOS)
+        let usable = UIFont(name: postScript, size: 12) != nil
+        #else
+        let usable = NSFont(name: postScript, size: 12) != nil
+        #endif
+        guard usable, registered || reuse else {
+            if sameFile == nil {
+                if registered { CTFontManagerUnregisterFontsForURL(destination as CFURL, .process, nil) }
+                try? fileManager.removeItem(at: destination)
+            }
+            if let restoreOnFailure { register(restoreOnFailure) }
+            if registered { throw ImportError.notUsable(postScript) }
             throw ImportError.unregisterable
         }
-        #if os(iOS)
-        // 登记成功不代表能按名字取到：能取到才算真的可用，否则提示换字体，
-        // 免得界面静默回落到系统字体让人以为「导入没反应」。
-        guard UIFont(name: postScript, size: 12) != nil else {
-            try? fileManager.removeItem(at: destination)
-            throw ImportError.notUsable(postScript)
-        }
-        #endif
-        UserDefaults.standard.set(fileName, forKey: appleMusic ? "appleMusic.fontFile" : SettingsManager.Keys.lyricsFontFile)
+        UserDefaults.standard.set(destination.lastPathComponent, forKey: key)
+        clearFiles(in: directory, keeping: destination)
         return (postScript, source.deletingPathExtension().lastPathComponent)
     }
 
@@ -198,11 +211,20 @@ public enum LyricFont {
         return true
     }
 
-    private static func clearFiles(in directory: URL) {
+    private static func clearFiles(in directory: URL, keeping destination: URL? = nil) {
         let fileManager = FileManager.default
         guard let items = try? fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
         else { return }
-        for item in items { try? fileManager.removeItem(at: item) }
+        for item in items where item.lastPathComponent != destination?.lastPathComponent {
+            CTFontManagerUnregisterFontsForURL(item as CFURL, .process, nil)
+            try? fileManager.removeItem(at: item)
+        }
+        // 若刚清掉的是两套歌词共用的注册来源，立即从另一份副本恢复。
+        let other = directory == appleDirectory ? Self.directory : appleDirectory
+        let key = other == appleDirectory ? "appleMusic.fontFile" : SettingsManager.Keys.lyricsFontFile
+        if let file = UserDefaults.standard.string(forKey: key) {
+            register(other.appendingPathComponent(file))
+        }
     }
 
     /// 把 PostScript 名里不适合当文件名的字符换掉。

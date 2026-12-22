@@ -3,7 +3,7 @@ import SwiftUI
 struct QQHomeView: View {
     @EnvironmentObject private var account: AccountStore
     @ObservedObject private var qqAuth = QQMusicAuth.shared
-    private let player = PlayerService.shared
+    private var player: PlayerService { PlayerService.shared }
 
     @State private var playlists: [QQMusicAuth.PlaylistSummary]
     @State private var charts: [QQMusicAuth.PlaylistSummary]
@@ -161,7 +161,7 @@ struct QQHomeView: View {
                     Shelf(title: "新歌首发", rowHeight: Theme.Layout.coverShelfHeight) {
                         ForEach(newSongs.prefix(16)) { track in
                             let play = { player.play(tracks: newSongs, source: .none, startAt: track) }
-                            Button(action: play) {
+                            RecommendationTrackCard(track: track, play: play) {
                                 VStack(alignment: .leading, spacing: 6) {
                                     CachedAsyncImage(url: URL(string: track.album.picUrl ?? ""), animated: false)
                                         .frame(width: Theme.Layout.cardSize, height: Theme.Layout.cardSize)
@@ -178,8 +178,6 @@ struct QQHomeView: View {
                                 .frame(width: Theme.Layout.cardSize, alignment: .leading)
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
-                            .modifier(TrackContextMenu(track: track, onPlay: play))
                         }
                     }
                 }
@@ -415,7 +413,7 @@ struct QQExploreView: View {
 struct QQAlbumDetailView: View {
     let album: QQMusicAuth.AlbumSummary
     @ObservedObject private var qqAuth = QQMusicAuth.shared
-    private let player = PlayerService.shared
+    private var player: PlayerService { PlayerService.shared }
     @State private var detail: QQMusicAuth.AlbumDetail?
     @State private var isLoading = true
     @State private var containerSize: CGSize = .zero
@@ -579,7 +577,7 @@ struct QQAlbumDetailView: View {
 struct QQArtistDetailView: View {
     let artist: QQMusicAuth.ArtistSummary
     @ObservedObject private var qqAuth = QQMusicAuth.shared
-    private let player = PlayerService.shared
+    private var player: PlayerService { PlayerService.shared }
     @State private var tab = 0
     @State private var detail: QQMusicAuth.ArtistDetail?
     @State private var isLoading = true

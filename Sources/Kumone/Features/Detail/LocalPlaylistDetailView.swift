@@ -1,5 +1,25 @@
 import SwiftUI
 
+struct LocalPlaylistDeletionMenu: ViewModifier {
+    let playlist: LocalPlaylist
+    @State private var confirming = false
+
+    func body(content: Content) -> some View {
+        content
+            .appContextMenu(playlist.name) {
+                Button("删除歌单", role: .destructive) { confirming = true }
+            }
+            .confirmationDialog("删除本地聚合歌单「\(playlist.name)」？", isPresented: $confirming, titleVisibility: .visible) {
+                Button("删除歌单", role: .destructive) {
+                    _ = LocalPlaylistStore.shared.deletePlaylist(id: playlist.id)
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("删除后也会通过 iCloud 从其他设备同步移除。")
+            }
+    }
+}
+
 struct LocalPlaylistsListView: View {
     @ObservedObject private var store = LocalPlaylistStore.shared
     @ObservedObject private var allLikedModel = AllPlatformLikedModel.shared
@@ -129,6 +149,7 @@ struct LocalPlaylistsListView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .modifier(LocalPlaylistDeletionMenu(playlist: lp))
                         Button {
                             toggleCreated(lp)
                         } label: {
@@ -209,7 +230,7 @@ struct LocalPlaylistDetailView: View {
     let playlistID: String
 
     @ObservedObject private var store = LocalPlaylistStore.shared
-    @ObservedObject private var player = PlayerService.shared
+    @EnvironmentObject private var player: PlayerService
     @ObservedObject private var settings = SettingsManager.shared
     @Environment(\.dismiss) private var dismiss
     #if os(iOS)
@@ -220,6 +241,7 @@ struct LocalPlaylistDetailView: View {
     @State private var showRenameAlert = false
     @State private var showDeleteConfirm = false
     @State private var showRemoveSheet = false
+    @State private var pendingEntryRemoval: LocalPlaylistEntry?
     @State private var draftName = ""
     @State private var draftDesc = ""
 
@@ -276,6 +298,13 @@ struct LocalPlaylistDetailView: View {
         } message: {
             Text("删除后也会通过 iCloud 从其他设备同步移除。")
         }
+        .alert(item: $pendingEntryRemoval) { entry in
+            Alert(title: Text("从歌单中删除？"),
+                  message: Text("仅从当前歌单移除《\(entry.track.name)》，保留本地下载。"),
+                  primaryButton: .destructive(Text("删除")) {
+                      store.removeEntry(id: entry.id, from: playlistID)
+                  }, secondaryButton: .cancel())
+        }
         .sheet(isPresented: $showRemoveSheet) {
             NavigationStack {
                 List {
@@ -320,7 +349,7 @@ struct LocalPlaylistDetailView: View {
     @ViewBuilder
     private func content(for playlist: LocalPlaylist) -> some View {
         let tracks = playlist.activeTracks
-        let filtered = entries.map(\.track)
+        let filtered = entries
         #if os(iOS)
         GeometryReader { geo in
             let isLandscape = HomeView.splitsLandscape(geo.size)
@@ -439,7 +468,7 @@ struct LocalPlaylistDetailView: View {
     }
 
     @ViewBuilder
-    private func trackRows(tracks: [Track], filtered: [Track]) -> some View {
+    private func trackRows(tracks: [Track], filtered: [LocalPlaylistEntry]) -> some View {
         VStack(spacing: 12) {
             #if os(macOS)
             if showSearch {
@@ -452,13 +481,14 @@ struct LocalPlaylistDetailView: View {
                 EmptyStateView(icon: "music.note.list", title: tracks.isEmpty ? "暂无歌曲" : "没有匹配的歌曲", subtitle: tracks.isEmpty ? "可在任意平台歌曲菜单中「收藏到歌单」加入" : nil)
                     .padding(.vertical, 32)
             } else {
-                TrackListView(tracks: filtered)
+                TrackListView(tracks: filtered.map(\.track), localEntries: filtered,
+                              onLocalRemoval: { pendingEntryRemoval = $0 })
                     .padding(.horizontal, Theme.Layout.contentInset - 10)
             }
         }
     }
 
-    private func classicScrollContent(playlist: LocalPlaylist, tracks: [Track], filtered: [Track]) -> some View {
+    private func classicScrollContent(playlist: LocalPlaylist, tracks: [Track], filtered: [LocalPlaylistEntry]) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .top, spacing: 16) {
@@ -500,6 +530,10 @@ struct LocalPlaylistDetailView: View {
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
                             .disabled(tracks.isEmpty)
+                            .dualPlaylistMenu {
+                                for e in playlist.entries { e.hydratePlaybackMetadata() }
+                                PlayerService.shared.play(tracks: tracks, source: .playlist(0), context: .playlist(id: 0, name: playlist.name))
+                            }
                             Button {
                                 for e in playlist.entries { e.hydratePlaybackMetadata() }
                                 player.playShuffled(tracks: tracks, source: .playlist(0), context: .playlist(id: 0, name: playlist.name))

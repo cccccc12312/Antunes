@@ -1,6 +1,12 @@
 import SwiftUI
 
 #if os(iOS)
+@MainActor
+var legacyPlayerOverlay: Bool {
+    if #available(iOS 26.0, *) { return false }
+    return UIDevice.current.userInterfaceIdiom == .phone
+}
+
 /// Shared geometry and interaction constants for the iPhone Now Playing
 /// presentation. Keeping these values together makes the relationship between
 /// the drag indicator and the track header explicit and regression-testable.
@@ -15,6 +21,7 @@ enum NowPlayingPresentationMetrics {
     static let indicatorHeight: CGFloat = 5
     static let indicatorHitWidth: CGFloat = 180
     static let indicatorHitHeight: CGFloat = 82
+    static let landscapeIndicatorHitHeight: CGFloat = 96
     static let controlsRevealHitHeight: CGFloat = 132
     static let controlsTransitionOffset: CGFloat = 30
     static let controlsTransitionScale: CGFloat = 0.97
@@ -154,7 +161,7 @@ struct IOSNowPlayingPresentation<Content: View>: View {
     var body: some View {
         GeometryReader { proxy in
             let landscape = proxy.size.width > proxy.size.height
-            let isInteractive = (landscape || proxy.size.width < 720) && mode != .classic
+            let isInteractive = landscape || (proxy.size.width < 720 && mode != .classic)
             let usesCustomDrag = isInteractive && !usesSystemInteractiveDismissal
 
             ZStack(alignment: .top) {
@@ -168,12 +175,48 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                 if isInteractive {
                     // 压在内容之上：歌词页的横向分页手势在下面，右滑才能稳定退出。
                     edgeSwipeBack.allowsHitTesting(true)
-                    dragIndicator(landscape: landscape)
+                    if !landscape { dragIndicator(landscape: false) }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // 仅横屏启用顶部两栏歌词高度（96pt）下拉退出；竖屏必须用 .none 彻底禁用，
+            // 否则挂在根视图上的 DragGesture 会与竖屏系统缩放下拉手势抢事件导致不灵敏。
+            .simultaneousGesture(
+                landscapeTopDismissGesture(enabled: landscape, usesCustomDrag: usesCustomDrag),
+                including: landscape ? .all : .none
+            )
+            // 横屏歌词保持整屏高度。把手单独覆盖在最上层，不参与双栏布局。
+            .overlay(alignment: .top) {
+                if landscape {
+                    dragIndicatorSurface(landscape: true)
+                        .allowsHitTesting(false)
+                        .accessibilityLabel("下拉关闭播放页")
+                        .accessibilityAction(named: Text("关闭播放页"), dismiss)
+                }
+            }
             .offset(y: usesCustomDrag ? dragOffset : 0)
         }
+    }
+
+    private func landscapeTopDismissGesture(enabled: Bool, usesCustomDrag: Bool) -> some Gesture {
+        DragGesture(minimumDistance: 10, coordinateSpace: .local)
+            .onChanged { value in
+                guard enabled, usesCustomDrag, isPresented,
+                      value.startLocation.y <= NowPlayingPresentationMetrics.landscapeIndicatorHitHeight else { return }
+                let dy = value.translation.height
+                guard dy > abs(value.translation.width) * 1.1 else { return }
+                updateDismissDrag(dy)
+            }
+            .onEnded { value in
+                guard enabled, isPresented,
+                      value.startLocation.y <= NowPlayingPresentationMetrics.landscapeIndicatorHitHeight else { return }
+                let dy = value.translation.height
+                guard dy > max(10, abs(value.translation.width) * 1.2) else {
+                    if usesCustomDrag { updateDismissDrag(0) }
+                    return
+                }
+                finishDismissDrag(dy, value.predictedEndTranslation.height)
+            }
     }
 
     @ViewBuilder
@@ -205,7 +248,7 @@ struct IOSNowPlayingPresentation<Content: View>: View {
         }
         .frame(
             width: NowPlayingPresentationMetrics.indicatorHitWidth,
-            height: landscape ? 18 : NowPlayingPresentationMetrics.indicatorHitHeight
+            height: landscape ? NowPlayingPresentationMetrics.landscapeIndicatorHitHeight : NowPlayingPresentationMetrics.indicatorHitHeight
         )
         .accessibilityIdentifier("nowPlayingDismissIndicator")
     }

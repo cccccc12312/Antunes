@@ -40,10 +40,17 @@ final class LockScreenArtworkStore {
     private let now: () -> Date
     private var inflight: [String: Task<URL?, Never>] = [:]
     private var generation = 0
+    private let previews = NSCache<NSURL, UIImage>()
+    private var previewTasks: [URL: Task<UIImage?, Never>] = [:]
+    private var nextCover: URL?
+    private var warmup: Task<Void, Never>?
+
 
     init(directory: URL = KumonePaths.lockScreenArtwork, now: @escaping () -> Date = Date.init) {
         self.directory = directory
         self.now = now
+        previews.countLimit = 4
+        previews.totalCostLimit = 12 * 1024 * 1024
     }
 
     /// A cover's generated artwork depends only on its (resized) URL, so tracks
@@ -113,14 +120,77 @@ final class LockScreenArtworkStore {
     /// published after the cache owner clears storage.
     func clear() {
         generation += 1
+        prepareNext(nil)
+        for task in previewTasks.values { task.cancel() }
+        previewTasks.removeAll()
+        previews.removeAllObjects()
         for task in inflight.values { task.cancel() }
         inflight.removeAll()
         try? FileManager.default.removeItem(at: directory)
     }
 
-    static func preview(for url: URL) async -> UIImage? {
-        guard let image = await ImageCache.shared.image(for: url),
-              let pixels = normalizedCGImage(from: image) else { return nil }
+    func cachedPreview(for url: URL) -> UIImage? {
+        previews.object(forKey: url as NSURL)
+    }
+
+    func cachedSquare(for url: URL) -> UIImage? {
+        guard let preview = cachedPreview(for: url) else { return nil }
+        return Self.square(from: preview)
+    }
+
+    // 3:4 全屏帧的封面在中央，系统普通播放器使用方形版本。
+    static func square(from preview: UIImage) -> UIImage? {
+        guard let frame = preview.cgImage else { return nil }
+        let side = min(frame.width, frame.height)
+        let rect = CGRect(x: (frame.width - side) / 2, y: (frame.height - side) / 2, width: side, height: side)
+        guard let image = frame.cropping(to: rect) else { return nil }
+        return UIImage(cgImage: image)
+    }
+
+    // 只预热当前系统播放器的下一张图，不在切歌时批量编码视频。
+    func prepareNext(_ url: URL?) {
+        guard nextCover != url else { return }
+        nextCover = url
+        warmup?.cancel()
+        warmup = nil
+        guard let url else { return }
+        warmup = Task(priority: .utility) { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            guard !Task.isCancelled, let self, self.nextCover == url else { return }
+            _ = await self.preview(for: url)
+        }
+    }
+
+    func preview(for url: URL) async -> UIImage? {
+        if let image = cachedPreview(for: url) { return image }
+        if let task = previewTasks[url] { return await task.value }
+        let started = generation
+        let task = Task<UIImage?, Never> { [weak self] in
+            // 图片缓存被淘汰但全屏视频仍在时，直接用本地首帧。
+            if ImageCache.shared.memoryImage(for: url) == nil,
+               let movie = self?.existingVideo(forKey: Self.cacheKey(for: url)) {
+                let reader = AVAssetImageGenerator(asset: AVURLAsset(url: movie))
+                reader.maximumSize = CGSize(width: 768, height: 1024)
+                if let frame = try? await reader.image(at: .zero) {
+                    return UIImage(cgImage: frame.image)
+                }
+            }
+            guard !Task.isCancelled, let image = await ImageCache.shared.image(for: url),
+                  !Task.isCancelled else { return nil }
+            return await Self.renderPreview(image)
+        }
+        previewTasks[url] = task
+        let result = await task.value
+        guard generation == started else { return nil }
+        previewTasks[url] = nil
+        if let result {
+            previews.setObject(result, forKey: url as NSURL, cost: 768 * 1024 * 4)
+        }
+        return result
+    }
+
+    private static func renderPreview(_ image: UIImage) async -> UIImage? {
+        guard let pixels = normalizedCGImage(from: image) else { return nil }
         let rendered = await Task.detached(priority: .userInitiated) { () -> CGImage? in
             let input = CIImage(cgImage: pixels)
             guard let output = fullScreenComposition(from: input, sourceSize: input.extent.size,

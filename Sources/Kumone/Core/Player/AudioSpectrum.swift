@@ -39,7 +39,7 @@ final class AudioSpectrum: ObservableObject {
     nonisolated static let backgroundBandCount = 6
     // A FLAC node and AVPlayer may briefly coexist. Never share FFT scratch
     // storage across their audio callbacks or feed the equalizer twice.
-    private weak var flowNode: AVAudioPlayerNode?
+    private weak var flowNode: AVAudioNode?
     private var nodeSpectrum: ArtworkSpectrumStore?
     private var nodeDeadline: OSAllocatedUnfairLock<Double>?
     private var activeArtwork: ArtworkSpectrumStore {
@@ -47,7 +47,7 @@ final class AudioSpectrum: ObservableObject {
         return store.artwork
     }
 
-    func attachFlow(to node: AVAudioPlayerNode) {
+    func attachFlow(to node: AVAudioNode) {
         if let previous = flowNode { detachFlow(from: previous) }
         let analyzer = ArtworkSpectrumStore()
         let deadline = OSAllocatedUnfairLock(initialState: 0.0)
@@ -56,6 +56,7 @@ final class AudioSpectrum: ObservableObject {
         flowNode = node
         nodeSpectrum = analyzer
         nodeDeadline = deadline
+        tapState = .tapped
     }
 
     nonisolated private static func flowTap(_ analyzer: ArtworkSpectrumStore,
@@ -68,7 +69,7 @@ final class AudioSpectrum: ObservableObject {
         }
     }
 
-    func detachFlow(from node: AVAudioPlayerNode) {
+    func detachFlow(from node: AVAudioNode) {
         guard flowNode === node else { return }
         node.removeTap(onBus: 0)
         flowNode = nil
