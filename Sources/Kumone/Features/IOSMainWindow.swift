@@ -196,7 +196,6 @@ private struct IOSPlaybackWindow: View {
             }
     }
 
-    @StateObject private var wallpaperPlayer = WallpaperMoviePlayer()
     // 壁纸要铺到各个板块页，所以 @AppStorage 提到这一层（page() 在这里铺底色）
     @AppStorage("libraryGlass") private var libraryGlassOn = false
     @AppStorage("libraryWallpaper") private var libraryWallpaper = Data()
@@ -590,7 +589,7 @@ private struct IOSPlaybackWindow: View {
                 : barHeight + (!horizontal && hasTrack && showsBottomBar
                     ? Theme.Layout.FloatingChrome.miniPlayerHeight + Theme.Layout.FloatingChrome.barSpacing : 0)
             let clearance = isReadingConversation
-                ? 0 : dualBar ? CGFloat(isLandscape ? 148 : 132)
+                ? 0 : dualBar ? CGFloat(isLandscape && size.width >= 600 ? 82 : 132)
                 : (verticalTabBar || hasTrack || showsBottomBar
                     ? chromeHeight + (isLandscape || verticalTabBar ? 0 : bottomOffset) + Theme.Layout.FloatingChrome.extraPadding
                     : Theme.Layout.scrollBreathingMargin)
@@ -600,31 +599,19 @@ private struct IOSPlaybackWindow: View {
                 // （见 `renderedTabs` 的注释），露出的也是页面同色而不是窗口白。
                 Color.clear
                     .background(pageBackground(activeTab))
-                if libraryGlassOn {
-                    LibraryWallpaperBackground(
-                        portrait: libraryWallpaper,
-                        landscape: libraryWallpaperLandscape,
-                        enabled: libraryWallpaperAllTabs || activeTab == .library || departingTab == .library,
-                        engine: wallpaperPlayer,
-                        active: true,
-                        play: !showSettings && !player.showNowPlaying
-                            && (libraryWallpaperAllTabs || activeTab == .library)
-                            && binding(for: activeTab).wrappedValue.isEmpty
-                    )
-                }
                 if settings.showHome {
-                    page(.home, width: size.width) { tabStack(.home, sharedBackdrop: true) { HomeView() } }
+                    page(.home, width: size.width) { tabStack(.home) { HomeView() } }
                 }
                 if settings.showExplore {
-                    page(.explore, width: size.width) { tabStack(.explore, sharedBackdrop: true) { ExploreView() } }
+                    page(.explore, width: size.width) { tabStack(.explore) { ExploreView() } }
                 }
                 if settings.showFM {
-                    page(.fm, width: size.width) { tabStack(.fm, sharedBackdrop: true) { FMView() } }
+                    page(.fm, width: size.width) { tabStack(.fm) { FMView() } }
                 }
                 if settings.showSearch {
-                    page(.search, width: size.width) { tabStack(.search, sharedBackdrop: true) { SearchView(query: "") } }
+                    page(.search, width: size.width) { tabStack(.search) { SearchView(query: "") } }
                 }
-                page(.library, width: size.width) { tabStack(.library, sharedBackdrop: true) { IOSLibraryView(showLogin: $showLogin) } }
+                page(.library, width: size.width) { tabStack(.library) { IOSLibraryView(showLogin: $showLogin) } }
             }
             // 顶栏靠这个判断要不要换成渐进模糊；这里只取几何方向，和底栏
             // 的 `horizontal`（还要求有正在播放的歌）解耦。
@@ -684,7 +671,6 @@ private struct IOSPlaybackWindow: View {
                 }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                .animation(size.width > 0 && player.activeQishuiScene == nil ? AppAnimation.standard : nil, value: player.miniPlayerTrack != nil)
                 // 键盘可覆盖两条底栏，但不改变它们的位置或横竖布局。
                 .ignoresSafeArea(.keyboard, edges: .bottom)
                 .ignoresSafeArea(.container, edges: isLandscape ? .bottom : [])
@@ -693,6 +679,7 @@ private struct IOSPlaybackWindow: View {
             // 铺一层当前 tab 的底色并 ignore 安全区，才能和页面里一致。
             .background(pageBackground(activeTab).ignoresSafeArea())
         }
+        .animation(player.activeQishuiScene == nil ? AppAnimation.standard : nil, value: player.miniPlayerTrack != nil)
     }
 
     /// The bottom row, laid out the way Android's `.bar-row` does it. The two
@@ -1085,47 +1072,31 @@ private struct IOSPlaybackWindow: View {
     @ViewBuilder
     private func tabStack<Content: View>(
         _ tab: IOSTab,
-        sharedBackdrop: Bool = false,
         @ViewBuilder _ content: () -> Content
     ) -> some View {
         NavigationStack(path: binding(for: tab)) {
             content()
                 .appDestinations()
                 .background {
-                    let showsTabWallpaper = libraryGlassOn && (libraryWallpaperAllTabs || tab == .library)
-                    if sharedBackdrop {
-                        if showsTabWallpaper {
-                            TransparentNavigationStackBacking(enabled: true)
-                                .allowsHitTesting(false)
-                        } else {
-                            ZStack {
-                                pageBackground(tab)
-                                TransparentNavigationStackBacking(enabled: false)
+                    // 在导航栈内把壁纸放在不透明底色上，否则底色会盖住壁纸。
+                    ZStack {
+                        pageBackground(tab)
+                        if libraryGlassOn && (libraryWallpaperAllTabs || tab == .library) {
+                            // NavigationStack has an opaque backing. Counter the page translation
+                            // inside its clipped viewport, keeping the wallpaper in window coordinates.
+                            GeometryReader { geo in
+                                LibraryWallpaperBackground(
+                                    portrait: libraryWallpaper, landscape: libraryWallpaperLandscape,
+                                    enabled: true
+                                )
+                                .offset(x: -geo.frame(in: .named("tabViewport")).minX)
+                                .transaction { $0.animation = nil }
                             }
-                            .ignoresSafeArea()
+                            .clipped()
+                            .allowsHitTesting(false)
                         }
-                    } else {
-                        // 在导航栈内把壁纸放在不透明底色上，否则底色会盖住壁纸。
-                        ZStack {
-                            pageBackground(tab)
-                            if showsTabWallpaper {
-                                // NavigationStack has an opaque backing. Counter the page translation
-                                // inside its clipped viewport, keeping the wallpaper in window coordinates.
-                                GeometryReader { geo in
-                                    LibraryWallpaperBackground(
-                                        portrait: libraryWallpaper, landscape: libraryWallpaperLandscape,
-                                        enabled: true, engine: wallpaperPlayer, active: activeTab == tab,
-                                        play: !showSettings && !player.showNowPlaying && binding(for: tab).wrappedValue.isEmpty
-                                    )
-                                    .offset(x: -geo.frame(in: .named("tabViewport")).minX)
-                                    .transaction { $0.animation = nil }
-                                }
-                                .clipped()
-                                .allowsHitTesting(false)
-                            }
-                        }
-                        .ignoresSafeArea()
                     }
+                    .ignoresSafeArea()
                 }
                 .progressiveTopBarInLandscape()
         }
@@ -1330,27 +1301,28 @@ private struct VerticalBottomDock: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded = false
     @State private var accounts = false
+    @State private var dismissAnchors = VerticalDockDismissAnchors()
     private let diameter = Theme.Layout.FloatingChrome.miniPlayerHeight
 
     var body: some View {
             let inset: CGFloat = size.width < 360 ? 10 : 18
+            let isLandscape = size.width > size.height && size.width >= 600
             let playerWidth = max(0, size.width - inset * 2 - diameter - 8)
-            // 圆钮与板块、账号菜单共用一个锚点。双排只把锚点移至主播放器行。
-            let triggerBottom = bottomPadding + (dual ? DualPlayerDock.firstRowCenter - diameter / 2 : 0)
+            // 圆钮与板块、账号菜单共用一个锚点。竖屏双排把锚点移至主播放器行；横屏单排与底栏齐平。
+            let triggerBottom = bottomPadding + (dual && !isLandscape ? DualPlayerDock.firstRowCenter - diameter / 2 : 0)
             let railBottom = triggerBottom + diameter + 8
             ZStack(alignment: .bottomTrailing) {
-                if expanded || accounts {
+                if accounts {
                     Color.clear.contentShape(Rectangle())
                         .onTapGesture {
                             AppTouchFeedback.perform()
-                            expanded = false
                             accounts = false
                         }
                         .accessibilityHidden(true)
                 }
 
                 if dual {
-                    DualPlayerDock()
+                    DualPlayerDock(landscape: isLandscape)
                         .nowPlayingTransitionSource(in: transitionNamespace)
                         .padding(.horizontal, inset)
                         .padding(.bottom, bottomPadding)
@@ -1370,12 +1342,14 @@ private struct VerticalBottomDock: View {
                 }
 
                 trigger
+                    .background(VerticalDockAnchorReporter { dismissAnchors.triggerView = $0 }.allowsHitTesting(false))
                     .padding(.trailing, inset)
                     .padding(.bottom, triggerBottom)
 
                 if expanded {
                     VerticalGlassRail(items: items, selection: $selection, onReselect: onReselect,
                                       available: size.height - railBottom - 12)
+                        .background(VerticalDockAnchorReporter { dismissAnchors.railView = $0 }.allowsHitTesting(false))
                         .accessibilityAction(.escape) { expanded = false }
                         .transition(reduceMotion ? .opacity : .scale(scale: 0.15, anchor: .bottom).combined(with: .opacity))
                         .padding(.trailing, inset - (Theme.Layout.FloatingChrome.tabBarHeight - diameter) / 2)
@@ -1392,6 +1366,12 @@ private struct VerticalBottomDock: View {
                 }
             }
             .frame(width: size.width, height: size.height, alignment: .bottomTrailing)
+            .background(
+                VerticalDockOutsideDismissHost(active: expanded, anchors: dismissAnchors) {
+                    expanded = false
+                }
+                .allowsHitTesting(false)
+            )
             .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86), value: expanded)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: accounts)
     }
@@ -1500,6 +1480,95 @@ private struct DockTriggerControl: UIViewRepresentable {
     func updateUIView(_ control: Control, context: Context) {
         control.onTap = onTap
         control.onHold = onHold
+    }
+}
+
+private final class VerticalDockDismissAnchors {
+    weak var railView: UIView?
+    weak var triggerView: UIView?
+}
+
+private struct VerticalDockAnchorReporter: UIViewRepresentable {
+    let assign: (UIView?) -> Void
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
+        assign(view)
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        assign(uiView)
+    }
+
+    static func dismantleUIView(_ uiView: UIView, coordinator: ()) {
+        // weak 持有会自动置空
+    }
+}
+
+/// 竖式底栏展开时监听窗口上的外部触控：不拦截、不消耗事件，
+/// 点击或滑动底栏外任意区域时直接收起竖栏，同时原样执行底层点击/滚动。
+private struct VerticalDockOutsideDismissHost: UIViewRepresentable {
+    let active: Bool
+    let anchors: VerticalDockDismissAnchors
+    let onDismiss: () -> Void
+
+    final class Host: UIView, UIGestureRecognizerDelegate {
+        var active = false
+        var anchors: VerticalDockDismissAnchors?
+        var onDismiss: (() -> Void)?
+        private lazy var probe = UITapGestureRecognizer()
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            probe.view?.removeGestureRecognizer(probe)
+            probe.cancelsTouchesInView = false
+            probe.delaysTouchesBegan = false
+            probe.delaysTouchesEnded = false
+            probe.delegate = self
+            window?.addGestureRecognizer(probe)
+        }
+
+        func removeProbe() {
+            probe.view?.removeGestureRecognizer(probe)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard active else { return false }
+            if let rail = anchors?.railView, rail.window != nil,
+               rail.bounds.contains(touch.location(in: rail)) {
+                return false
+            }
+            if let trigger = anchors?.triggerView, trigger.window != nil,
+               trigger.bounds.contains(touch.location(in: trigger)) {
+                return false
+            }
+            let dismiss = onDismiss
+            DispatchQueue.main.async { dismiss?() }
+            return false
+        }
+    }
+
+    func makeUIView(context: Context) -> Host {
+        let host = Host(frame: .zero)
+        host.backgroundColor = .clear
+        host.isUserInteractionEnabled = false
+        host.active = active
+        host.anchors = anchors
+        host.onDismiss = onDismiss
+        return host
+    }
+
+    func updateUIView(_ host: Host, context: Context) {
+        host.active = active
+        host.anchors = anchors
+        host.onDismiss = onDismiss
+    }
+
+    static func dismantleUIView(_ host: Host, coordinator: ()) {
+        host.removeProbe()
     }
 }
 
@@ -3106,105 +3175,29 @@ private struct LibraryRowSpacing: ViewModifier {
     }
 }
 
-/// 横竖屏分别使用自己的图片或视频。
-/// 仅图片保留阅读遮罩，视频按原色显示。
+/// 一整页的壁纸层：横屏只认横屏那张、竖屏只认竖屏那张（与安卓 var(--lib-wall-p)/var(--lib-wall-l) 一一对应），
+/// 上面压一层纱保证卡片上的字在花哨壁纸上也读得清。
 struct LibraryWallpaperBackground: View {
     let portrait: Data
     let landscape: Data
     let enabled: Bool
-    let engine: WallpaperMoviePlayer
-    let active: Bool
-    let play: Bool
-    var landscapeOverride: Bool? = nil
-    @AppStorage("libraryVideoPortrait") private var portraitMovie = ""
-    @AppStorage("libraryVideoLandscape") private var landscapeMovie = ""
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         GeometryReader { geo in
-            let landscapeMode = landscapeOverride ?? (geo.size.width > geo.size.height)
+            let landscapeMode = geo.size.width > geo.size.height
             let data = landscapeMode ? landscape : portrait
-            let movie = landscapeMode ? landscapeMovie : portraitMovie
-            let shade = colorScheme == .dark ? Color.black.opacity(0.34) : Color.white.opacity(0.26)
-            if enabled, active, let url = WallpaperMovies.url(movie) {
-                WallpaperMovieSurface(engine: engine, url: url, play: play)
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .clipped()
-            } else if enabled, let image = LibraryWallpaperCache.image(data) {
+            if enabled, let image = LibraryWallpaperCache.image(data) {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
                     .frame(width: geo.size.width, height: geo.size.height)
                     .clipped()
-                    .overlay(shade)
+                    .overlay(colorScheme == .dark ? Color.black.opacity(0.34) : Color.white.opacity(0.26))
             }
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
-    }
-}
-
-/// Clears the root NavigationStack's opaque UIKit backing so the single fixed
-/// wallpaper behind `customTabContent`'s ZStack stays visible and stationary
-/// across tab switches without disturbing pushed detail pages.
-private struct TransparentNavigationStackBacking: UIViewControllerRepresentable {
-    let enabled: Bool
-
-    func makeUIViewController(context: Context) -> BackingController {
-        let controller = BackingController()
-        controller.enabled = enabled
-        return controller
-    }
-
-    func updateUIViewController(_ controller: BackingController, context: Context) {
-        controller.enabled = enabled
-        controller.apply()
-    }
-
-    final class BackingController: UIViewController {
-        var enabled = false
-
-        override func viewDidLoad() {
-            super.viewDidLoad()
-            view.isUserInteractionEnabled = false
-            view.backgroundColor = .clear
-        }
-
-        override func didMove(toParent parent: UIViewController?) {
-            super.didMove(toParent: parent)
-            apply()
-        }
-
-        override func viewWillAppear(_ animated: Bool) {
-            super.viewWillAppear(animated)
-            apply()
-        }
-
-        override func viewDidLayoutSubviews() {
-            super.viewDidLayoutSubviews()
-            apply()
-        }
-
-        func apply() {
-            guard let nav = navigationController else { return }
-            let rootHost = nav.viewControllers.first
-            if enabled {
-                nav.view.backgroundColor = .clear
-                nav.view.isOpaque = false
-                rootHost?.view.backgroundColor = .clear
-                rootHost?.view.isOpaque = false
-                var current = view.superview
-                while let node = current {
-                    node.backgroundColor = .clear
-                    node.isOpaque = false
-                    if node === rootHost?.view || node === nav.view { break }
-                    current = node.superview
-                }
-            } else {
-                nav.view.backgroundColor = nil
-                rootHost?.view.backgroundColor = nil
-            }
-        }
     }
 }
 
@@ -3303,8 +3296,8 @@ private struct LyricProgressFill: View {
     }
 }
 
-/// 迷你播放器下方的歌词条：两排，整句按宽度折行；逐字进度走过上面那一排时
-/// 整条上滑一行，下一句顺势接上（和安卓端 `.lyric-bar` 是同一套行为）。
+/// 迷你播放器下方的歌词条：两排，当前句 + 下一句，整句单行显示、超长截断；
+/// 换句时整条上滑一行，下一句顺势接上。
 private struct LyricStripPill: View {
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var lyricsCursor = PlayerService.shared.lyricsCursor
@@ -3361,7 +3354,9 @@ private struct LyricStripPill: View {
                 .padding(.vertical, max(0, (64 - Self.rowHeight * 2) / 2))
                 // 只在歌/行数/宽度/字体变化时重排，不在每帧里量字。
                 .task(id: signature(width: maxWidth)) {
-                    rows = Self.plan(lines: player.lyrics?.lines ?? [], maxWidth: maxWidth, font: lyricFont)
+                    // 整句只占一排、超长截断，不再按胶囊宽度拆排：
+                    // 窄胶囊（板块展开时）拆出来的半句挤在两排里像折行被裁。
+                    rows = Self.plan(lines: player.lyrics?.lines ?? [], maxWidth: .greatestFiniteMagnitude, font: lyricFont)
                     cursorIndex = cursor
                 }
                 .onReceive(Self.cursorTicker) { _ in
@@ -3432,11 +3427,14 @@ private struct LyricStripPill: View {
                              // 三条停摆条件：不在播、底栏正在形变、播放页盖在上面。
                              // 停下时 `update` 会重绘一次，画面冻在当前进度，落位后接着走。
                              playing: player.isPlaying && !morphing && !player.showNowPlaying)
+            // 逐字行按自然宽度单行绘制，超长部分由外层胶囊裁掉，不折行。
+            .fixedSize(horizontal: true, vertical: false)
         } else {
             Text(row.text.isEmpty ? " " : row.text)
                 .font(Font(lyricFont))
                 .foregroundStyle(isCurrent ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
                 .lineLimit(1)
+                .truncationMode(.tail)
         }
     }
 

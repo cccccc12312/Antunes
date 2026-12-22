@@ -327,7 +327,12 @@ private struct NativeGlassTabBarRepresentable: UIViewControllerRepresentable {
 
         @discardableResult
         func sync(controller: UITabBarController, parent: NativeGlassTabBarRepresentable) -> Bool {
-            controller.overrideUserInterfaceStyle = parent.colorScheme == .dark ? .dark : .light
+            let style: UIUserInterfaceStyle = parent.colorScheme == .dark ? .dark : .light
+            // UITabBar 是独立的 UIKit 玻璃表面，只在底栏内部同步外观。
+            if controller.overrideUserInterfaceStyle != style { controller.overrideUserInterfaceStyle = style }
+            if controller.tabBar.overrideUserInterfaceStyle != style {
+                controller.tabBar.overrideUserInterfaceStyle = style
+            }
             controller.tabBar.tintColor = parent.accentColor
             controller.tabBar.unselectedItemTintColor = UIColor.label
 

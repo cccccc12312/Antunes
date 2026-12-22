@@ -23,20 +23,6 @@ struct MainWindow: View {
     @State private var selection: SidebarItem = .home
     #if os(iOS)
     @State private var previousNonSearchSection: SidebarItem = .home
-    @StateObject private var sidebarMovie = WallpaperMoviePlayer()
-    @State private var wideWindow = false
-    @AppStorage("libraryGlass") private var libraryGlass = false
-    @AppStorage("libraryWallpaperAllTabs") private var shareWallpaper = false
-
-    private var movieInDetail: Bool {
-        shareWallpaper && path.isEmpty && [.home, .explore, .fm, .search].contains(selection)
-    }
-
-    private var splitVideoBackground: some View {
-        LibraryWallpaperBackground(portrait: Data(), landscape: Data(), enabled: libraryGlass,
-                                   engine: sidebarMovie, active: true, play: !player.showNowPlaying,
-                                   landscapeOverride: wideWindow)
-    }
     #endif
     @State private var localPath: [Destination] = []
     @State private var showLogin = false
@@ -101,12 +87,10 @@ struct MainWindow: View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             SidebarView(selection: $selection, showLogin: $showLogin)
                 .navigationSplitViewColumnWidth(min: 200, ideal: Theme.Layout.sidebarWidth, max: 280)
-                .background { if libraryGlass && !movieInDetail { splitVideoBackground } }
         } detail: {
             measuredDetail
         }
         .navigationSplitViewStyle(.balanced)
-        .onGeometryChange(for: Bool.self) { $0.size.width > $0.size.height } action: { wideWindow = $0 }
         .overlayPreferenceValue(CoverFlowSurfacePreference.self, alignment: .trailing) { isCoverFlow in
             if settings.showMainWindowAmbientBackground && !isCoverFlow {
                 MainColumnAmbientOverlay(
@@ -360,9 +344,6 @@ struct MainWindow: View {
             rootView
                 .playerContentInset()
                 .appDestinations()
-                #if os(iOS)
-                .background { if libraryGlass && movieInDetail { splitVideoBackground } }
-                #endif
         }
         #if os(iOS)
         .onAppear { player.startsWithCurrentOfficial = followsCurrentOfficial }
