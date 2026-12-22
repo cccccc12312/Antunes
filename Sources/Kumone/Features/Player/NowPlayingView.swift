@@ -2673,12 +2673,18 @@ private struct CompactSecondaryControls: View {
         } label: {
             styledIcon { Image(systemName: icon) }
         }
+        // 不设 buttonStyle 时 iOS 26 给 Menu 默认玻璃胶囊背景并撑满
+        // styledIcon 的 maxWidth，播放方式按钮就成了宽胶囊、和同排圆钮不一致；
+        // Apple Music 模式的同款 Menu 一直带 .pressable，所以那边正常。
+        .buttonStyle(.pressable)
         .accessibilityLabel(Text(label))
         .accessibilityIdentifier("nowPlayingBottom-\(identifier)")
     }
 
     private func glassMenuLabel<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        // 同 secondaryMenu：里面的 Menu 不能吃系统默认玻璃胶囊背景。
         styledIcon { content().labelStyle(.iconOnly) }
+            .buttonStyle(.pressable)
     }
 }
 
