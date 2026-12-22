@@ -3296,8 +3296,8 @@ private struct LyricProgressFill: View {
     }
 }
 
-/// 迷你播放器下方的歌词条：两排，当前句 + 下一句，整句单行显示、超长截断；
-/// 换句时整条上滑一行，下一句顺势接上。
+/// 迷你播放器下方的歌词条：两排，整句按宽度折行；逐字进度走过上面那一排时
+/// 整条上滑一行，下一句顺势接上（和安卓端 `.lyric-bar` 是同一套行为）。
 private struct LyricStripPill: View {
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var lyricsCursor = PlayerService.shared.lyricsCursor
@@ -3354,9 +3354,7 @@ private struct LyricStripPill: View {
                 .padding(.vertical, max(0, (64 - Self.rowHeight * 2) / 2))
                 // 只在歌/行数/宽度/字体变化时重排，不在每帧里量字。
                 .task(id: signature(width: maxWidth)) {
-                    // 整句只占一排、超长截断，不再按胶囊宽度拆排：
-                    // 窄胶囊（板块展开时）拆出来的半句挤在两排里像折行被裁。
-                    rows = Self.plan(lines: player.lyrics?.lines ?? [], maxWidth: .greatestFiniteMagnitude, font: lyricFont)
+                    rows = Self.plan(lines: player.lyrics?.lines ?? [], maxWidth: maxWidth, font: lyricFont)
                     cursorIndex = cursor
                 }
                 .onReceive(Self.cursorTicker) { _ in
@@ -3427,14 +3425,11 @@ private struct LyricStripPill: View {
                              // 三条停摆条件：不在播、底栏正在形变、播放页盖在上面。
                              // 停下时 `update` 会重绘一次，画面冻在当前进度，落位后接着走。
                              playing: player.isPlaying && !morphing && !player.showNowPlaying)
-            // 逐字行按自然宽度单行绘制，超长部分由外层胶囊裁掉，不折行。
-            .fixedSize(horizontal: true, vertical: false)
         } else {
             Text(row.text.isEmpty ? " " : row.text)
                 .font(Font(lyricFont))
                 .foregroundStyle(isCurrent ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
                 .lineLimit(1)
-                .truncationMode(.tail)
         }
     }
 
