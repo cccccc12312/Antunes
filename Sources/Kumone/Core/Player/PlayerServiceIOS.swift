@@ -2311,6 +2311,7 @@ final class PlayerService: ObservableObject {
         ToastCenter.shared.show(String(localized: "《\(track.name)》无法播放\(reason.map { "：\($0)" } ?? "")"))
         engine.replaceCurrentItem(with: nil)
         releaseCurrentPlaybackResources()
+        AudioSpectrum.shared.markIdle()
         guard isPlaying else { return }
         if consecutiveFailures < 5 {
             advancingAfterFailure = true
@@ -3517,6 +3518,8 @@ private extension PlayerService {
             && deck.config == AutoMixConfiguration.user
     }
 
+    private static let mixTeardownQueue = DispatchQueue(label: "com.antunes.mix.teardown", qos: .utility)
+
     func cancelMix() {
         guard let deck = incomingMix else { return }
         incomingMix = nil
@@ -3526,9 +3529,14 @@ private extension PlayerService {
             if engine.rate != 0 { engine.rate = 1 }
             applyOutputVolume(volume)
         }
-        deck.player.cancelPendingPrerolls()
-        deck.player.pause()
-        deck.player.replaceCurrentItem(with: nil)
+        let playerToTearDown = deck.player
+        playerToTearDown.volume = 0
+        playerToTearDown.cancelPendingPrerolls()
+        playerToTearDown.pause()
+        // 挂有 MTAudioProcessingTap 时在主线程同步 replaceCurrentItem(with: nil) 可能等待音频渲染线程退出而卡死主线程。
+        Self.mixTeardownQueue.async {
+            playerToTearDown.replaceCurrentItem(with: nil)
+        }
         deck.flac?.stop()
         deck.flac = nil
         if let lease = deck.lease {
@@ -3671,17 +3679,18 @@ private extension PlayerService {
         } else {
             deck.url = url
             let asset = AVURLAsset(url: url)
+            // 先解析音轨再挂载 audioMix，最后再 replaceCurrentItem，与正常播放路径一致，避免在活跃 item 上修改 audioMix 引起管线卡死。
+            deck.audioTrack = await loadAudioTrack(from: asset, timeout: 2)
+            guard validMix(deck) else { return }
             let item = AVPlayerItem(asset: asset)
             item.preferredForwardBufferDuration = max(20, (deck.config?.fixedDuration ?? 0) + 5)
             item.audioTimePitchAlgorithm = .timeDomain
-            deck.player.replaceCurrentItem(with: item)
-            deck.audioTrack = await loadAudioTrack(from: asset, timeout: 2)
-            guard validMix(deck) else { return }
             if let audio = deck.audioTrack,
                let prepared = AudioSpectrum.shared.prepareAudioMix(for: audio) {
                 item.audioMix = prepared.audioMix
                 deck.preparedSpectrum = prepared
             }
+            deck.player.replaceCurrentItem(with: item)
             for _ in 0..<200 {
                 guard validMix(deck), item.status != .failed else { return }
                 if item.status == .readyToPlay { break }
@@ -3752,12 +3761,14 @@ private extension PlayerService {
                 applyOutputVolume(volume * gain.outgoing)
                 deck.setIncomingVolume(volume * gain.incoming)
                 if flacPlayer == nil && deck.flac == nil {
-                    engine.rate = AutoMixTempoEnvelope.playbackRate(at: p, startRate: 1, endRate: endRate)
-                } else if flacPlayer == nil && abs(engine.rate - 1) > 0.001 {
+                    let targetRate = AutoMixTempoEnvelope.playbackRate(at: p, startRate: 1, endRate: endRate)
+                    if abs(engine.rate - targetRate) > 0.002 { engine.rate = targetRate }
+                } else if flacPlayer == nil && abs(engine.rate - 1) > 0.002 {
                     engine.rate = 1
                 }
                 if deck.flac == nil {
-                    deck.player.rate = AutoMixTempoEnvelope.playbackRate(at: p, startRate: plan.incomingStartPlaybackRate, endRate: 1)
+                    let targetRate = AutoMixTempoEnvelope.playbackRate(at: p, startRate: plan.incomingStartPlaybackRate, endRate: 1)
+                    if abs(deck.player.rate - targetRate) > 0.002 { deck.player.rate = targetRate }
                 }
                 if p >= 0.999 {
                     applyOutputVolume(0)
@@ -3850,7 +3861,6 @@ private extension PlayerService {
             deck.flac = nil
             engine = AVPlayer()
             attachPlaybackClock()
-            AudioSpectrum.shared.markUntappable()
             incomingFLAC.onEnded = { [weak self] in self?.handleItemEnded() }
             incomingFLAC.onReadyToPlay = { [weak self] in
                 guard let self, self.resolveGeneration == generation else { return }
@@ -3923,8 +3933,11 @@ private extension PlayerService {
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 120_000_000)
             if let outgoingTimeObserver { outgoingEngine.removeTimeObserver(outgoingTimeObserver) }
+            outgoingEngine.volume = 0
             outgoingEngine.pause()
-            outgoingEngine.replaceCurrentItem(with: nil)
+            Self.mixTeardownQueue.async {
+                outgoingEngine.replaceCurrentItem(with: nil)
+            }
             outgoingFLAC?.stop()
             outgoingResourceLoader?.cancel()
             if let outgoingCacheLease { self?.releaseAudioCacheLease(outgoingCacheLease) }

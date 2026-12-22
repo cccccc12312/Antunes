@@ -197,6 +197,7 @@ final class GraphicEqualizerDSP: @unchecked Sendable {
     private var smoothingFramesRemaining = 0
     private var lastRevision = UInt32.max
     private var hasFilterHistory = false
+    private var coefficientsDirty = true
 
     func configure(format: AudioStreamBasicDescription) {
         let nextSampleRate = format.mSampleRate > 0 ? format.mSampleRate : 44_100
@@ -215,6 +216,7 @@ final class GraphicEqualizerDSP: @unchecked Sendable {
         currentPreampDB = targetPreampDB
         smoothingFramesRemaining = 0
         rebuildCoefficients()
+        coefficientsDirty = false
     }
 
     func reset() {
@@ -235,7 +237,10 @@ final class GraphicEqualizerDSP: @unchecked Sendable {
             return
         }
 
-        rebuildCoefficients()
+        if coefficientsDirty {
+            rebuildCoefficients()
+            coefficientsDirty = false
+        }
         let preamp = powf(10, currentPreampDB / 20)
         let buffers = UnsafeMutableAudioBufferListPointer(bufferList)
         if isInterleaved {
@@ -278,6 +283,7 @@ final class GraphicEqualizerDSP: @unchecked Sendable {
             targetPreampDB = preamp.isFinite ? min(preamp, 0) : 0
         }
         smoothingFramesRemaining = max(1, Int(sampleRate * Self.smoothingSeconds))
+        coefficientsDirty = true
     }
 
     private func advanceSmoothing(frames: Int) {
@@ -295,6 +301,7 @@ final class GraphicEqualizerDSP: @unchecked Sendable {
             }
             currentPreampDB = targetPreampDB
         }
+        coefficientsDirty = true
     }
 
     private func rebuildCoefficients() {
