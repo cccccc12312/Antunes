@@ -532,15 +532,8 @@ struct SearchView: View {
             model.selectHotPlatform(fallback)
         }
     }
-    #if os(iOS)
-    @State private var recentSearches: [String] = []
-    @State private var confirmClearHistory = false
-    @State private var pendingHistory: Task<Void, Never>?
-    private var historyKey: String? {
-        account.offlineScope.map { "searchHistory.\($0)" }
-    }
-    #endif
 
+   
     init(query: String) {
         _model = StateObject(wrappedValue: SearchViewModel(query: query, platform: AccountStore.shared.activePlatform))
         _searchText = State(initialValue: query)
