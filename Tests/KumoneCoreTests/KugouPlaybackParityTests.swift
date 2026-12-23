@@ -7,6 +7,17 @@ struct KugouPlaybackParityTests {
     private let full = "https://cdn.example/full"
     private let backup = "https://cdn.example/backup"
 
+    @Test func savedAlbumsUseTheMusicLibraryIDInsteadOfTheAccountListID() {
+        let album: [String: Any] = ["listid": 73, "source": 2, "musiclib_id": "2048", "name": "Album"]
+        #expect(KugouMusicAPI.savedAlbumID(album) == "2048")
+        #expect(KugouMusicAPI.mapPlaylist(album, accountUserID: "42") == nil)
+        #expect(KugouMusicAPI.savedAlbumID(["musiclib_id": 2048]) == "2048")
+        #expect(KugouMusicAPI.savedAlbumID(["source": 2, "listid": 73]) == nil)
+        let list: [String: Any] = ["listid": 73, "source": 1, "musiclib_id": 0, "name": "Playlist"]
+        #expect(KugouMusicAPI.mapPlaylist(list, accountUserID: "42")?.isOwned == true)
+        #expect(KugouMusicAPI.savedAlbumID(list) == nil)
+    }
+
     @Test func signedInResponsePrefersTheRootURLAndAllowsNestedFallback() {
         let response: [String: Any] = ["status": "1", "error_code": 0, "url": [full], "data": ["play_url": backup]]
         #expect(KugouMusicAPI.isAuthorizedPlayback(response))

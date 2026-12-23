@@ -19,7 +19,6 @@ public class MainActivity extends Activity {
     private final MobileUpdater mobileUpdater = new MobileUpdater(this);
     android.widget.FrameLayout rootContainer;
     WebView web;
-    private VideoWallpaper videoWallpaper;
     WebView qqEmbeddedWeb;
     MusicApi api;
     PlaybackSources playbackSources;
@@ -43,6 +42,13 @@ public class MainActivity extends Activity {
     private String customSourcePickerRequest;
     private String lyricFontRequest;
     private boolean appleLyricFont;
+    private final Object lyricFontLock=new Object();
+    private String pendingFontToken;
+    private boolean pendingFontApple;
+    private File lyricFontFile(boolean apple){
+        return new File(getFilesDir(),apple?"apple-lyric-font.bin":"lyric-font.bin");
+    }
+    private File pendingFontFile(){return new File(getFilesDir(),"lyric-font.pending");}
     final BroadcastReceiver playback=new BroadcastReceiver(){public void onReceive(Context c,Intent i){emitState();}};
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);
@@ -66,7 +72,6 @@ public class MainActivity extends Activity {
         try{getWindow().setNavigationBarContrastEnforced(false);}catch(Throwable ignored){}
         rootContainer=new android.widget.FrameLayout(this);
         setContentView(rootContainer);
-        videoWallpaper = new VideoWallpaper(this);
         rootContainer.setOnApplyWindowInsetsListener((v,wi)->{applySafeAreaInsets(wi);return wi;});
         initMainWebView();
         if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.TIRAMISU){
@@ -112,6 +117,7 @@ public class MainActivity extends Activity {
                     Intent pick=new Intent(Intent.ACTION_GET_CONTENT);
                     pick.addCategory(Intent.CATEGORY_OPENABLE);
                     pick.setType("image/*");
+                    pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,params.getMode()==FileChooserParams.MODE_OPEN_MULTIPLE);
                     startActivityForResult(Intent.createChooser(pick,"选择图片"),WEB_FILE_CHOOSER_REQUEST);
                 }catch(Exception e){
                     webFileChooserCallback=null;
@@ -210,7 +216,19 @@ public class MainActivity extends Activity {
         }
         float density=getResources().getDisplayMetrics().density;
         if(density<=0f)density=1f;
-        web.evaluateJavascript("document.documentElement.style.setProperty('--safe-top','"+(top/density)+"px');document.documentElement.style.setProperty('--safe-bottom','"+(bottom/density)+"px');",null);
+        String corners="";
+        if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.S){
+            android.view.RoundedCorner left=insets.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_LEFT);
+            android.view.RoundedCorner right=insets.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_RIGHT);
+            if(left==null && right==null){
+                corners="document.documentElement.style.removeProperty('--screen-top-left');"
+                    +"document.documentElement.style.removeProperty('--screen-top-right');";
+            }else{
+                corners="document.documentElement.style.setProperty('--screen-top-left','"+(left==null?0:left.getRadius()/density)+"px');"
+                    +"document.documentElement.style.setProperty('--screen-top-right','"+(right==null?0:right.getRadius()/density)+"px');";
+            }
+        }
+        web.evaluateJavascript("document.documentElement.style.setProperty('--safe-top','"+(top/density)+"px');document.documentElement.style.setProperty('--safe-bottom','"+(bottom/density)+"px');"+corners,null);
     }
     private WebResourceResponse empty(int status){return new WebResourceResponse("text/plain","UTF-8",status,status==404?"Not Found":"Forbidden",Map.of(),new ByteArrayInputStream(new byte[0]));}
     private WebResourceResponse serveMotionCover(String name,WebResourceRequest req){
@@ -364,9 +382,6 @@ public class MainActivity extends Activity {
     }
     final Runnable tick=new Runnable(){public void run(){if(destroyed)return;emitState(true);ui.postDelayed(this,500);}};
     class Bridge{
-        @JavascriptInterface public void wallpaperSlot(String slot, boolean foreground) {
-            ui.post(() -> { if (!destroyed) videoWallpaper.show(slot, foreground); });
-        }
         private String carTransfer;
         private StringBuilder carData;
         private synchronized void carLibraryPart(JSONObject part) throws JSONException {
@@ -426,10 +441,7 @@ public class MainActivity extends Activity {
             network.execute(()->{try{
                 JSONObject a=new JSONObject(raw);Object result=new JSONObject();
                 switch(operation){
-                    case "status":result=api.status().put("dualSupported",true).put("androidAuto",CarBrowserService.enabled(MainActivity.this))
-                        .put("wallpaperVideos",videoWallpaper.slots());break;
-                    case "pickVideoWallpaper":ui.post(()->videoWallpaper.pick(id,a.optString("slot")));return;
-                    case "clearVideoWallpaper":ui.post(()->videoWallpaper.clear(id,a.optString("slot")));return;
+                    case "status":result=api.status().put("dualSupported",true).put("androidAuto",CarBrowserService.enabled(MainActivity.this));break;
                     case "androidAuto":
                         result=CarBrowserService.setEnabled(MainActivity.this,a.getBoolean("enabled"));
                         break;
@@ -493,13 +505,26 @@ public class MainActivity extends Activity {
                     return;
                 case "lyricFontLoad":{
                     org.json.JSONObject payload=new org.json.JSONObject();
-                    java.io.File file=new java.io.File(getFilesDir(),a.optBoolean("appleMusic")?"apple-lyric-font.bin":"lyric-font.bin");
+                    File file=lyricFontFile(a.optBoolean("appleMusic"));
                     payload.put("data",file.isFile()?android.util.Base64.encodeToString(java.nio.file.Files.readAllBytes(file.toPath()),android.util.Base64.NO_WRAP):"");
                     result=payload;
                     break;
                 }
+                case "finishLyricFont":{
+                    synchronized(lyricFontLock){
+                        if(!a.getString("token").equals(pendingFontToken))throw new IOException("字体选择已过期，请重试");
+                        File candidate=pendingFontFile();
+                        if(a.optBoolean("commit")){
+                            // WebView 已解码成功，同目录原子替换，写入失败保留原字体。
+                            java.nio.file.Files.move(candidate.toPath(),lyricFontFile(pendingFontApple).toPath(),
+                                java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                        }else candidate.delete();
+                        pendingFontToken=null;
+                    }
+                    break;
+                }
                 case "lyricFontClear":{
-                    java.io.File file=new java.io.File(getFilesDir(),a.optBoolean("appleMusic")?"apple-lyric-font.bin":"lyric-font.bin");
+                    File file=lyricFontFile(a.optBoolean("appleMusic"));
                     org.json.JSONObject payload=new org.json.JSONObject();
                     payload.put("cleared",file.delete()||!file.exists());
                     result=payload;
@@ -954,7 +979,7 @@ public class MainActivity extends Activity {
                         }
                         break;
                     }
-                    case "theme":ui.post(()->{if(destroyed||web==null)return;boolean dark=a.optBoolean("dark");getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION|(dark?0:View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR));videoWallpaper.theme(dark);});break;
+                    case "theme":ui.post(()->{if(destroyed||web==null)return;boolean dark=a.optBoolean("dark");getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION|(dark?0:View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR));});break;
                     case "moveToBack":ui.post(()->moveTaskToBack(true));break;
                     // 关于页的版本号：跟着 build.gradle 的 versionName 走，不再写死在 JS 里。
                     case "appVersion":
@@ -1003,14 +1028,19 @@ public class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int code,int result,Intent data){
         super.onActivityResult(code,result,data);
-        if(code==VideoWallpaper.REQUEST){videoWallpaper.picked(result,data);return;}
         if(code==WEB_FILE_CHOOSER_REQUEST){
             if(webFileChooserCallback!=null){
                 android.net.Uri[] picked=null;
                 if(result==RESULT_OK&&data!=null){
-                    android.net.Uri one=data.getData();
-                    if(one!=null)picked=new android.net.Uri[]{one};
-                    else if(data.getClipData()!=null&&data.getClipData().getItemCount()>0)picked=new android.net.Uri[]{data.getClipData().getItemAt(0).getUri()};
+                    android.content.ClipData images=data.getClipData();
+                    if(images!=null&&images.getItemCount()>0){
+                        java.util.ArrayList<android.net.Uri> urls=new java.util.ArrayList<>();
+                        for(int i=0;i<images.getItemCount();i++){
+                            android.net.Uri uri=images.getItemAt(i).getUri();
+                            if(uri!=null)urls.add(uri);
+                        }
+                        picked=urls.toArray(new android.net.Uri[0]);
+                    }else if(data.getData()!=null)picked=new android.net.Uri[]{data.getData()};
                 }
                 webFileChooserCallback.onReceiveValue(picked);
                 webFileChooserCallback=null;
@@ -1038,11 +1068,19 @@ public class MainActivity extends Activity {
                     int b0=bytes[0]&0xff,b1=bytes[1]&0xff,b2=bytes[2]&0xff,b3=bytes[3]&0xff;
                     boolean ttf=(b0==0&&b1==1&&b2==0&&b3==0)||(b0=='O'&&b1=='T'&&b2=='T'&&b3=='O');
                     if(!ttf)throw new IOException("只支持 .ttf / .otf 字体文件");
-                    try(OutputStream out=new FileOutputStream(new java.io.File(getFilesDir(),appleMusic?"apple-lyric-font.bin":"lyric-font.bin"))){
-                        out.write(bytes);
-                    }
-                    org.json.JSONObject payload=new org.json.JSONObject();
+                    JSONObject payload=new JSONObject();
                     payload.put("name",name);
+                    payload.put("data",android.util.Base64.encodeToString(bytes,android.util.Base64.NO_WRAP));
+                    synchronized(lyricFontLock){
+                        pendingFontToken=null;
+                        try(FileOutputStream out=new FileOutputStream(pendingFontFile())){
+                            out.write(bytes);
+                            out.getFD().sync();
+                        }
+                        pendingFontApple=appleMusic;
+                        pendingFontToken=UUID.randomUUID().toString();
+                        payload.put("token",pendingFontToken);
+                    }
                     reply(request,payload,null);
                 }catch(Throwable e){reply(request,null,e.getMessage()==null?"字体导入失败":e.getMessage());}
             });
@@ -1693,19 +1731,16 @@ public class MainActivity extends Activity {
         handleSystemBack();
     }
     @Override protected void onPause(){
-        if(videoWallpaper!=null)videoWallpaper.resumed(false);
         super.onPause();
     }
     @Override protected void onResume(){
         super.onResume();
-        if(videoWallpaper!=null)videoWallpaper.resumed(true);
         mobileUpdater.resume();
         if(qishuiPassport!=null)qishuiPassport.onHostResume();
         evaluate("window.dispatchEvent(new Event('app-foreground'))");
     }
     @Override protected void onDestroy(){
         destroyed=true;
-        if(videoWallpaper!=null)videoWallpaper.destroy();
         mobileUpdater.close();
         if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.TIRAMISU&&backInvokedCallback!=null){
             try{getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback((android.window.OnBackInvokedCallback)backInvokedCallback);}catch(Exception ignored){}

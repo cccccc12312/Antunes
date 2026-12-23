@@ -16,7 +16,20 @@ const tabStack = section(window, 'private func tabStack', 'private func pageBack
 assert.ok(/NavigationStack[\s\S]*?content\(\)[\s\S]*?\.background \{[\s\S]*?pageBackground\(tab\)[\s\S]*?LibraryWallpaperBackground\(/.test(tabStack),
     'Wallpaper must be layered over the root page fill inside NavigationStack');
 assert.match(tabStack, /if libraryGlassOn && \(libraryWallpaperAllTabs \|\| tab == \.library\)[\s\S]*?portrait: libraryWallpaper,\s*landscape: libraryWallpaperLandscape,\s*enabled: true/);
-assert.match(window, /let data = landscapeMode \? landscape : portrait/);
+const wallpaper = read('Features/Pages/WallpaperCropView.swift');
+assert.match(window, /wallpapers.resolved\(WallpaperSlot\(dark: colorScheme == \.dark, landscape: landscapeMode\)\)/);
+assert.match(window, /wallpapers.active\[slot\] \?\? \(landscapeMode \? landscape : portrait\)/);
+assert.match(wallpaper, /WallpaperSlot\(dark: !dark, landscape: landscape\)/);
+assert.match(wallpaper, /active\[slot\] != nil \? slot : slot.alternate/);
+assert.match(wallpaper, /choice = \.assign[\s\S]*choice = \.delete/);
+// Present Photos from the stable appearance form, never on editor entry.
+assert.match(read('Features/Pages/SettingsView.swift'), /if category == \.appearance\s*\{\s*settingsForm\.modifier\(WallpaperPresenter\(\)\)/);
+assert.match(wallpaper, /\.photosPicker\(isPresented: \$presentation\.picking, selection: \$presentation\.picks/);
+assert.match(wallpaper, /guard !picking, !picks\.isEmpty, !importing else \{ return \}/);
+for (const key of ['picking', 'picks']) {
+    assert.ok(wallpaper.includes('.onChange(of: presentation.' + key + ') { _ in presentation.finishPicking() }'));
+}
+assert.doesNotMatch(wallpaper, /showPicker = source == nil/);
 const library = section(window, 'private func libraryList', '/// `listRowSpacing`');
 assert.ok(/if #available\(iOS 26.0, \*\), libraryGlassOn \{\s*glassLibrary\(columns: columns\)\s*\} else \{\s*List/.test(library),
     'Glass grouping must be outside List so links never share a List row');

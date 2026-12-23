@@ -9,6 +9,7 @@ struct FMView: View {
     @Environment(\.openLogin) private var openLogin
     @Environment(\.colorScheme) private var colorScheme
     #if os(iOS)
+    @ObservedObject private var wallpapers = ThemeWallpapers.shared
     @AppStorage("libraryGlass") private var libraryGlassOn = false
     @AppStorage("libraryWallpaperAllTabs") private var libraryWallpaperAllTabs = false
     @AppStorage("libraryWallpaper") private var libraryWallpaper = Data()
@@ -90,9 +91,9 @@ struct FMView: View {
     #if os(iOS)
     private var showsSharedWallpaper: Bool {
         guard libraryGlassOn, libraryWallpaperAllTabs else { return false }
-        let active = isLandscape
-            ? (libraryWallpaperLandscape.isEmpty ? libraryWallpaper : libraryWallpaperLandscape)
-            : (libraryWallpaper.isEmpty ? libraryWallpaperLandscape : libraryWallpaper)
+        let slot = wallpapers.resolved(WallpaperSlot(dark: colorScheme == .dark, landscape: isLandscape))
+        let active = wallpapers.active[slot]
+            ?? (isLandscape ? libraryWallpaperLandscape : libraryWallpaper)
         return !active.isEmpty
     }
     #endif

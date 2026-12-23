@@ -6,30 +6,48 @@ import Combine
     struct SettingsSheet: View {
     @AppStorage("customGlass") private var customGlass = false
     var titleDisplayMode: NavigationBarItem.TitleDisplayMode = .automatic
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.openDestination) private var openDestination
     @SceneStorage("settings.navigation.v1") private var savedPath = Data()
 
-    @State private var livePath: [SettingsView.SettingsPage]?
+    var body: some View {
+        SettingsNavigation(titleDisplayMode: titleDisplayMode, savedPath: $savedPath)
+    }
+}
 
-    // 每个窗口独立保存设置导航。直接从绑定恢复，避免打开时先闪过首页。
-    private var path: Binding<[SettingsView.SettingsPage]> {
-        Binding(get: {
-            livePath ?? (try? JSONDecoder().decode([SettingsView.SettingsPage].self, from: savedPath)) ?? []
-        }, set: { pages in
-            livePath = pages
-            // 搜索定位只执行一次，下一次打开时按实际滚动位置恢复，避免重新展开已收起的分组。
-            let restored = pages.map { page -> SettingsView.SettingsPage in
-                if case .category(let category, _) = page { return .category(category, nil) }
-                return page
-            }
-            let data = (try? JSONEncoder().encode(restored)) ?? Data()
-            if savedPath != data { savedPath = data }
-        })
+// 每次打开抽屉只恢复一次。导航过程只读写内存路径，窗口快照不反向驱动正在进行的转场。
+private final class SettingsNavigationState: ObservableObject {
+    @Published var path: [SettingsView.SettingsPage]
+
+    init(snapshot: Data) {
+        path = (try? JSONDecoder().decode([SettingsView.SettingsPage].self, from: snapshot)) ?? []
+    }
+
+    func snapshot() -> Data? {
+        // 搜索定位仅首次生效。重新打开时由各分类原有的滚动位置恢复逻辑接管。
+        let pages = path.map { page -> SettingsView.SettingsPage in
+            if case .category(let category, _) = page { return .category(category, nil) }
+            return page
+        }
+        return try? JSONEncoder().encode(pages)
+    }
+}
+
+@MainActor
+private struct SettingsNavigation: View {
+    @AppStorage("customGlass") private var customGlass = false
+    let titleDisplayMode: NavigationBarItem.TitleDisplayMode
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openDestination) private var openDestination
+    @Binding private var savedPath: Data
+    @StateObject private var navigation: SettingsNavigationState
+
+    init(titleDisplayMode: NavigationBarItem.TitleDisplayMode, savedPath: Binding<Data>) {
+        self.titleDisplayMode = titleDisplayMode
+        _savedPath = savedPath
+        _navigation = StateObject(wrappedValue: SettingsNavigationState(snapshot: savedPath.wrappedValue))
     }
 
     var body: some View {
-        NavigationStack(path: path) {
+        NavigationStack(path: $navigation.path) {
             SettingsHome()
                 .navigationTitle("设置")
                 .navigationBarTitleDisplayMode(titleDisplayMode)
@@ -60,6 +78,10 @@ import Combine
                             openDestination(.downloaded)
                         }
                         .background(SettingsScrollPosition(key: "settings.storage.scrollY"))
+                    case .autoMix:
+                        MobileMixSettings()
+                    case .bottomActions:
+                        PlayerBottomActionsSettingsView()
                     case .soundEffects:
                         SoundEffectsPage()
                             .background(SettingsScrollPosition(key: "settings.SoundEffectsPage.scrollY"))
@@ -68,6 +90,10 @@ import Combine
                             .background(SettingsScrollPosition(key: "settings.AboutView.scrollY"))
                     }
                 }
+        }
+        .onChange(of: navigation.path) { _ in
+            guard let data = navigation.snapshot(), data != savedPath else { return }
+            savedPath = data
         }
         // 设置抽屉也是「场景」之一：横屏同样去掉系统顶栏底色，只留自建渐进模糊。
         .progressiveTopBarInLandscape()
@@ -137,8 +163,8 @@ fileprivate enum SettingsCategory: String, CaseIterable, Codable {
         ]
         case .appearance: return [
             ("主题", "浅色 深色 跟随系统"),
-            ("我的页玻璃", "液态玻璃"),
-            ("自定义壁纸", "图片 横屏壁纸 竖屏壁纸 壁纸用于其他板块页"),
+            ("全局玻璃以及壁纸", "液态玻璃 我的页玻璃"),
+            ("壁纸", "壁纸库 浅色壁纸 深色壁纸 自定义壁纸 图片 横屏壁纸 竖屏壁纸 壁纸用于其他板块页"),
             ("自建玻璃", "Anyu 磨砂强度 透明度"),
             ("平台主题色", ""),
             ("主界面环境色", "背景色强度"),
@@ -339,17 +365,6 @@ struct SettingsView: View {
     }
     #endif
     @State private var playbackSourcesInfoPresented = false
-    #if os(iOS)
-    @State private var wallpaperMenu = false
-    @State private var wallpaperTarget: WallpaperTarget?
-
-    private var wallpaperSummary: String {
-        let v = libraryWallpaper.isEmpty ? "竖屏未设置" : "竖屏已设置"
-        let h = libraryWallpaperLandscape.isEmpty ? "横屏未设置" : "横屏已设置"
-        return "\(v) · \(h)"
-    }
-    #endif
-
     @ObservedObject private var playbackSources = PlaybackSources.shared
     @ObservedObject private var customSources = CustomSourceStore.shared
     private var playbackSourceMode: Binding<String> {
@@ -403,12 +418,6 @@ struct SettingsView: View {
     @AppStorage(CustomGlassStrength.key) private var customGlassStrength = CustomGlassStrength.original
     #endif
     @AppStorage("libraryGlass") private var libraryGlassOn = false
-    #if os(iOS)
-    // 图片与视频按方向分别选择，只有图片沿用原来的 JPEG 存储。
-    @AppStorage("libraryWallpaper") private var libraryWallpaper = Data()
-    @AppStorage("libraryWallpaperLandscape") private var libraryWallpaperLandscape = Data()
-    @AppStorage("libraryWallpaperAllTabs") private var libraryWallpaperAllTabs = false
-    #endif
     @AppStorage("lyricBarAlignment") private var lyricBarAlignment = "center"
     @AppStorage("tabOrder") private var tabOrder = "home,explore,fm,search,library"
     @AppStorage("startTab") private var startTab = "library"
@@ -517,6 +526,8 @@ struct SettingsView: View {
         case about
         #if os(iOS)
         case soundEffects
+        case autoMix
+        case bottomActions
         case category(SettingsCategory, String?)
         #endif
         #if os(macOS)
@@ -550,7 +561,13 @@ struct SettingsView: View {
         #else
         // Navigation lives in `SettingsSheet`, which observes no settings.
         ScrollViewReader { proxy in
-            settingsForm.task {
+            Group {
+                if category == .appearance {
+                    settingsForm.modifier(WallpaperPresenter())
+                } else {
+                    settingsForm
+                }
+            }.task {
                 guard !located, let searchTarget else { return }
                 if category == .sections {
                     let groups = ["底栏风格": "homeTabs",
@@ -560,7 +577,7 @@ struct SettingsView: View {
                 }
                 await Task.yield()
                 guard !Task.isCancelled else { return }
-                let target = searchTarget == "自定义壁纸" && !libraryGlassOn ? "我的页玻璃" : searchTarget
+                let target = searchTarget == "壁纸" && !libraryGlassOn ? "全局玻璃以及壁纸" : searchTarget
                 proxy.scrollTo(target, anchor: .center)
                 located = true
             }
@@ -675,7 +692,7 @@ struct SettingsView: View {
         false
         #endif
     }
-    private var matchesLibraryGlassRow: Bool { matchesSearch("我的页玻璃", "“我的”页玻璃", "液态玻璃", "磨砂", "外观") }
+    private var matchesLibraryGlassRow: Bool { matchesSearch("全局玻璃以及壁纸", "我的页玻璃", "“我的”页玻璃", "液态玻璃", "磨砂", "外观") }
     private var matchesWallpaperRow: Bool { matchesSearch("壁纸", "“我的”页壁纸", "竖屏壁纸", "横屏壁纸", "壁纸用于其他板块页", "外观") }
     private var matchesAmbientRow: Bool { matchesSearch("平台主题色", "主界面环境色", "背景色强度", "环境色", "外观") }
     private var matchesBottomBarLyricsRow: Bool { matchesSearch("底栏歌词", "底栏歌词对齐", "歌词进度填充", "填充强度", "播放进度", "外观") }
@@ -1382,7 +1399,7 @@ struct SettingsView: View {
             .id("睡眠定时")
             }
             if matchesSearch("播放与音效", "播放") || matchesAutoMixRow {
-            NavigationLink("自动混音") { MobileMixSettings() }
+            NavigationLink(value: SettingsPage.autoMix) { Text("自动混音") }
             .id("自动混音")
             }
             if matchesSearch("播放与音效", "播放") || matchesResolveWatchdogRow {
@@ -1557,6 +1574,28 @@ struct SettingsView: View {
     }
     #endif
 
+    @ViewBuilder private var bottomActionsLink: some View {
+        #if os(iOS)
+        NavigationLink(value: SettingsPage.bottomActions) { bottomActionsLabel }
+        #else
+        NavigationLink { PlayerBottomActionsSettingsView() } label: { bottomActionsLabel }
+        #endif
+    }
+
+    private var bottomActionsLabel: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("底部常用功能管理")
+                Text("仅作用于默认播放器，Apple Music播放器保持原生布局")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text("\(settings.playerBottomActions.count) 个")
+                .foregroundStyle(.secondary)
+        }
+    }
+
     @ViewBuilder private var playerSection: some View {
         Section("播放器") {
             if matchesSearch("播放器") || matchesMotionCoverRow {
@@ -1606,23 +1645,9 @@ struct SettingsView: View {
             .id("Apple Music播放器")
             }
             if matchesSearch("播放器") || matchesBottomActionsRow {
-            NavigationLink {
-                PlayerBottomActionsSettingsView()
-            } label: {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("底部常用功能管理")
-                        Text("仅作用于默认播放器，Apple Music播放器保持原生布局")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Text("\(settings.playerBottomActions.count) 个")
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .accessibilityIdentifier("playerBottomActionsSettingsLink")
-            .id("底部常用功能管理")
+            bottomActionsLink
+                .accessibilityIdentifier("playerBottomActionsSettingsLink")
+                .id("底部常用功能管理")
             }
         }
         #if os(iOS)
@@ -1647,51 +1672,13 @@ struct SettingsView: View {
             if matchesLibraryGlassRow {
             Toggle(isOn: $libraryGlassOn) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("“我的”页玻璃")
+                    Text("全局玻璃以及壁纸")
                     Text(customGlass ? "使用自建磨砂玻璃" : "自动按设备选：iOS 26+ 液态玻璃，其余磨砂")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
-            .id("我的页玻璃")
-            }
-            if libraryGlassOn && matchesWallpaperRow {
-                Button { wallpaperMenu = true } label: {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("“我的”页壁纸").foregroundStyle(.primary)
-                            Text(wallpaperSummary).font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-                    }
-                }
-                .confirmationDialog("“我的”页壁纸", isPresented: $wallpaperMenu, titleVisibility: .visible) {
-                    Button("选择竖屏图片") { wallpaperTarget = .portrait }
-                    Button("选择横屏图片") { wallpaperTarget = .landscape }
-                    if !libraryWallpaper.isEmpty {
-                        Button("清除竖屏壁纸", role: .destructive) { libraryWallpaper = Data() }
-                    }
-                    if !libraryWallpaperLandscape.isEmpty {
-                        Button("清除横屏壁纸", role: .destructive) { libraryWallpaperLandscape = Data() }
-                    }
-                    Button("取消", role: .cancel) {}
-                }
-                .sheet(item: $wallpaperTarget) { target in
-                    WallpaperCropView(target: target) { data in
-                        guard let data else { return }
-                        if target == .portrait { libraryWallpaper = data } else { libraryWallpaperLandscape = data }
-                    }
-                }
-                .id("自定义壁纸")
-                if !libraryWallpaper.isEmpty || !libraryWallpaperLandscape.isEmpty {
-                    Toggle(isOn: $libraryWallpaperAllTabs) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("壁纸用于其他板块页")
-                            Text("关闭时只在“我的”页显示").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
+            .id("全局玻璃以及壁纸")
             }
             if matchesCustomGlassRow {
                 Toggle(isOn: $customGlass) {
@@ -1818,6 +1805,11 @@ struct SettingsView: View {
             .id("全局字体大小")
             }
         }
+        #if os(iOS)
+        if libraryGlassOn && matchesWallpaperRow {
+            WallpaperSettingsSection().id("壁纸")
+        }
+        #endif
     }
 
     @ViewBuilder private var accountSections: some View {

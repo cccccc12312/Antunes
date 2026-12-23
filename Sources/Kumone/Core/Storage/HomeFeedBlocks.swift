@@ -78,6 +78,24 @@ enum HomeFeedBlock: String, CaseIterable, Identifiable, Hashable {
     static func serialized(_ blocks: Set<HomeFeedBlock>, order: [HomeFeedBlock]) -> String {
         order.filter(blocks.contains).map(\.rawValue).joined(separator: ",")
     }
+
+    /// 按用户设置的开关与顺序返回当前启用的平台列表（至少包含一个平台）。
+    static func enabledPlatforms(
+        blocks rawBlocks: String?,
+        order rawOrder: String,
+        active: MusicPlatform
+    ) -> [MusicPlatform] {
+        let enabled = sanitized(rawBlocks, active: active)
+        return order(rawOrder).filter(enabled.contains).map(\.platform)
+    }
+
+    static func currentEnabledPlatforms(active: MusicPlatform) -> [MusicPlatform] {
+        enabledPlatforms(
+            blocks: UserDefaults.standard.string(forKey: blocksKey),
+            order: UserDefaults.standard.string(forKey: orderKey) ?? defaultOrder,
+            active: active
+        )
+    }
 }
 
 enum HomeFeedGrouping: String, CaseIterable, Identifiable {

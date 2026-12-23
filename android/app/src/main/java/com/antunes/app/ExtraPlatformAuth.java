@@ -2966,6 +2966,20 @@ final class ExtraPlatformAuth {
             body.put("token", tokenStr);
             JSONObject resp = kugouRequest(KG_GATEWAY, "/v7/get_all_list", pr, false, creds, body, "cloudlist.service.kugou.com");
             JSONArray lists = parseKugouPlaylists(resp, uidStr);
+            JSONArray albums = new JSONArray();
+            Set<String> albumIds = new HashSet<>();
+            JSONArray rows = findFirstArray(resp, "info", "lists", "special_list");
+            for (int i = 0; rows != null && i < rows.length(); i++) {
+                JSONObject row = rows.optJSONObject(i);
+                if (row == null) continue;
+                String id = kugouSavedAlbumId(row);
+                if (id.isEmpty() || !albumIds.add(id)) continue;
+                albums.put(new JSONObject().put("id", id).put("platform", "kugou")
+                    .put("name", firstNonEmpty(row.optString("album_name"), row.optString("name"), row.optString("listname")))
+                    .put("artist", new JSONObject().put("name", firstNonEmpty(row.optString("singername"), row.optString("author_name"), row.optString("singer_name"))))
+                    .put("coverUrl", upgradeCoverUrl(firstNonEmpty(row.optString("pic"), row.optString("list_pic"), row.optString("cover"), row.optString("imgurl")))));
+            }
+            out.put("albums", albums);
             JSONArray created = new JSONArray();
             JSONArray collected = new JSONArray();
             for (int i = 0; i < lists.length(); i++) {
@@ -4967,6 +4981,14 @@ final class ExtraPlatformAuth {
         return parseKugouPlaylists(root, "");
     }
 
+    private static String kugouSavedAlbumId(JSONObject row) {
+        for (String key : new String[]{"musiclib_id", "album_id", "albumid"}) {
+            String value = row.optString(key);
+            if (value.matches("[1-9][0-9]*")) return value;
+        }
+        return "";
+    }
+
     private JSONArray parseKugouPlaylists(JSONObject root, String currentUserId) {
         JSONArray out = new JSONArray();
         JSONArray list = findFirstArray(root, "info", "lists", "special_list");
@@ -4974,6 +4996,7 @@ final class ExtraPlatformAuth {
         for (int i = 0; i < list.length(); i++) {
             JSONObject row = list.optJSONObject(i);
             if (row == null) continue;
+            if (!currentUserId.isEmpty() && (row.optInt("source") == 2 || !kugouSavedAlbumId(row).isEmpty())) continue;
             String id = firstNonEmpty(row.optString("global_collection_id"), row.optString("specialid"), row.optString("listid"));
             String listId = row.optString("listid", "");
             String name = firstNonEmpty(row.optString("specialname"), row.optString("name"));

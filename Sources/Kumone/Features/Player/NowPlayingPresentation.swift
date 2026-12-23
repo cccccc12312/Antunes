@@ -162,7 +162,7 @@ struct IOSNowPlayingPresentation<Content: View>: View {
         GeometryReader { proxy in
             let landscape = proxy.size.width > proxy.size.height
             let isInteractive = landscape || (proxy.size.width < 720 && mode != .classic)
-            let usesCustomDrag = isInteractive && !usesSystemInteractiveDismissal
+            let usesCustomDrag = isInteractive && (landscape || !usesSystemInteractiveDismissal)
 
             ZStack(alignment: .top) {
                 content
@@ -179,12 +179,8 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // 仅横屏启用顶部两栏歌词高度（96pt）下拉退出；竖屏必须用 .none 彻底禁用，
-            // 否则挂在根视图上的 DragGesture 会与竖屏系统缩放下拉手势抢事件导致不灵敏。
-            .simultaneousGesture(
-                landscapeTopDismissGesture(enabled: landscape, usesCustomDrag: usesCustomDrag),
-                including: landscape ? .all : .none
-            )
+            .interactiveDismissDisabled(landscape && usesSystemInteractiveDismissal)
+            .onChange(of: landscape) { _ in dragOffset = 0 }
             // 横屏歌词保持整屏高度。把手单独覆盖在最上层，不参与双栏布局。
             .overlay(alignment: .top) {
                 if landscape {
@@ -192,6 +188,14 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                         .allowsHitTesting(false)
                         .accessibilityLabel("下拉关闭播放页")
                         .accessibilityAction(named: Text("关闭播放页"), dismiss)
+                }
+            }
+            // 先按完整屏幕裁切，再整体下移，避免裁到安全区内侧或随下拉距离改变边界。
+            .mask {
+                if landscape {
+                    landscapeTopMask(proxy)
+                } else {
+                    Rectangle().ignoresSafeArea()
                 }
             }
             .offset(y: usesCustomDrag ? dragOffset : 0)
@@ -217,6 +221,27 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                 }
                 finishDismissDrag(dy, value.predictedEndTranslation.height)
             }
+    }
+
+    @ViewBuilder
+    private func landscapeTopMask(_ proxy: GeometryProxy) -> some View {
+        let insets = proxy.safeAreaInsets
+        let height = proxy.size.height + insets.top + insets.bottom
+        let phone = UIDevice.current.userInterfaceIdiom == .phone
+        let estimate = phone ? min(62, height * 0.14) : 18
+        // 旧系统没有公开的屏幕半径。下拉时逐步露出圆角，归位时不裁掉直屏机型的内容。
+        let radius = min(estimate, max(0, dragOffset))
+        Group {
+            if #available(iOS 26.0, *) {
+                ConcentricRectangle(uniformTopCorners: .concentric(minimum: .fixed(radius)),
+                                    uniformBottomCorners: .fixed(0))
+            } else {
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .padding(.bottom, -estimate)
+            }
+        }
+        .padding(EdgeInsets(top: -insets.top, leading: -insets.leading,
+                            bottom: -insets.bottom, trailing: -insets.trailing))
     }
 
     @ViewBuilder

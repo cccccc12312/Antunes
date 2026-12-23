@@ -62,46 +62,85 @@ struct MobileMixSettings: View {
     @AppStorage("mix.streams") var streams = true
     @AppStorage("mix.fallback") var fallback = "crossfade"
     var body: some View {
-        Form {
-            Section {
-                Toggle("自动混音", isOn: $enabled)
-                    .onChange(of: enabled) { _ in PlayerService.shared.mixPreloadSettingChanged() }
-                if enabled {
-                    Picker("模式", selection: $mode) {
-                        Text("智能混音").tag("smart")
-                        Text("固定淡化").tag("fixed")
-                    }
-                    Stepper(seconds <= 0 ? "淡化时长 关闭（无缝衔接）" : "淡化时长 \(Int(seconds)) 秒", value: $seconds, in: 0...12)
-                    Picker("淡化曲线", selection: $curve) {
-                        Text("等功率").tag("equalPower")
-                        Text("平滑").tag("smooth")
-                        Text("线性").tag("linear")
+        Group {
+            if #available(iOS 17.0, *) {
+                Form {
+                    Section { basicControls } footer: { explanation }
+                    if enabled && mode == "smart" {
+                        Section("智能衔接") { smartControls }
                     }
                 }
-            } footer: {
-                Text("剩余 45 秒时自动缓冲下一首，上一首尾部淡出、下一首头部淡入，无感切歌；淡化时长设为 0 时只做无缝衔接。拖动进度条同样生效。若下一首没有可用音源，则尝试下下首。智能混音的在线分析可能额外消耗流量。单曲循环和定时结束当前歌曲时不混音。")
-            }
-            if enabled && mode == "smart" {
-                Section("智能衔接") {
-                    Picker("过渡小节", selection: $bars) {
-                        ForEach([4,8,16], id: \.self) { Text(String($0)).tag($0) }
+            } else {
+                // iOS 16 单独使用普通滚动布局，避免导航转场时 Form 的动态行和长页脚参与自适应测量。
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        legacyGroup { basicControls }
+                        explanation
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if enabled && mode == "smart" {
+                            Text("智能衔接").font(.headline).padding(.top, 8)
+                            legacyGroup { smartControls }
+                        }
                     }
-                    Picker("尾奏裁切小节", selection: $cut) {
-                        ForEach([0,2,4,8], id: \.self) { Text(String($0)).tag($0) }
-                    }
-                    Toggle("节拍匹配", isOn: $tempo)
-                    if tempo { Stepper("最大变速 \(Int(maxRate))%", value: $maxRate, in: 1...8) }
-                    Toggle("跳过安静前奏", isOn: $skip)
-                    Toggle("分析在线播放曲目", isOn: $streams)
-                    Stepper("最低置信度 \(Int((confidence*100).rounded()))%", value: $confidence, in: 0.2...0.8, step: 0.02)
-                    Picker("分析失败时", selection: $fallback) {
-                        Text("固定淡化").tag("crossfade")
-                        Text("短淡化").tag("shortCrossfade")
-                        Text("正常切歌").tag("normal")
-                    }
+                    .padding()
                 }
+                .background(Color(uiColor: .systemGroupedBackground))
             }
-        }.navigationTitle("自动混音")
+        }
+        .navigationTitle("自动混音")
+    }
+
+    private func legacyGroup<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            content()
+        }
+        .pickerStyle(.menu)
+        .toggleStyle(.switch)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var explanation: some View {
+        Text("剩余 45 秒时自动缓冲下一首，拖动进度条同样生效。若下一首没有可用音源，则尝试下下首。开启混音后，在线分析可能额外消耗流量。单曲循环和定时结束当前歌曲时不混音。")
+    }
+
+    @ViewBuilder private var basicControls: some View {
+        Toggle("自动混音", isOn: $enabled)
+            .onChange(of: enabled) { _ in PlayerService.shared.mixPreloadSettingChanged() }
+        if enabled {
+            Picker("模式", selection: $mode) {
+                Text("智能混音").tag("smart")
+                Text("固定淡化").tag("fixed")
+            }
+            Stepper(seconds <= 0 ? "淡化时长 关闭（无缝衔接）" : "淡化时长 \(Int(seconds)) 秒", value: $seconds, in: 0...12)
+            Picker("淡化曲线", selection: $curve) {
+                Text("等功率").tag("equalPower")
+                Text("平滑").tag("smooth")
+                Text("线性").tag("linear")
+            }
+        }
+    }
+
+    @ViewBuilder private var smartControls: some View {
+        Picker("过渡小节", selection: $bars) {
+            ForEach([4,8,16], id: \.self) { Text(String($0)).tag($0) }
+        }
+        Picker("尾奏裁切小节", selection: $cut) {
+            ForEach([0,2,4,8], id: \.self) { Text(String($0)).tag($0) }
+        }
+        Toggle("节拍匹配", isOn: $tempo)
+        if tempo { Stepper("最大变速 \(Int(maxRate))%", value: $maxRate, in: 1...8) }
+        Toggle("跳过安静前奏", isOn: $skip)
+        Toggle("分析在线播放曲目", isOn: $streams)
+        Stepper("最低置信度 \(Int((confidence*100).rounded()))%", value: $confidence, in: 0.2...0.8, step: 0.02)
+        Picker("分析失败时", selection: $fallback) {
+            Text("固定淡化").tag("crossfade")
+            Text("短淡化").tag("shortCrossfade")
+            Text("正常切歌").tag("normal")
+        }
     }
 }
 #endif

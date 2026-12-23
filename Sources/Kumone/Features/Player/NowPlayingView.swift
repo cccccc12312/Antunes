@@ -1116,7 +1116,7 @@ struct NowPlayingView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .simultaneousGesture(
                 minimalDismissGesture,
-                including: showLyricsOnMobile ? .none : .all
+                including: showLyricsOnMobile ? .subviews : .all
             )
             .padding(.bottom, 20)
 
@@ -2213,9 +2213,12 @@ struct LandscapePlayerColumns<Metadata: View, Actions: View, Lyrics: View>: View
 
     @EnvironmentObject private var player: PlayerService
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dismissNowPlayingDragAction) private var dismissDrag
     @State private var panel = LandscapePanel.lyrics
     @EnvironmentObject private var settings: SettingsManager
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @GestureState private var dismissTouchActive = false
+    @State private var ownsDismissDrag = false
     @GestureState private var draggingLyrics = false
     @State private var controlsHidden = false
     @State private var activity = 0
@@ -2287,6 +2290,38 @@ struct LandscapePlayerColumns<Metadata: View, Actions: View, Lyrics: View>: View
                 }
             }
             .frame(width: right, height: size.height)
+            // 位于歌词和按钮之间。全局坐标不会随播放器偏移，左栏进度环不参与。
+            .overlay(alignment: .topTrailing) {
+                if let dismissDrag {
+                    Color.clear
+                        .frame(width: min(right, max(0, size.width / 2 - margin)),
+                               height: NowPlayingPresentationMetrics.landscapeIndicatorHitHeight)
+                        .contentShape(Rectangle())
+                        .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .global)
+                            .updating($dismissTouchActive) { _, active, _ in active = true }
+                            .onChanged { value in
+                                let delta = value.translation
+                                // 只在接管前判断方向。折返时横向偏移可能超过剩余下拉距离。
+                                if !ownsDismissDrag {
+                                    guard delta.height > abs(delta.width) else { return }
+                                    ownsDismissDrag = true
+                                }
+                                dismissDrag.onChanged(max(0, delta.height))
+                            }
+                            .onEnded { value in
+                                guard ownsDismissDrag else { return }
+                                ownsDismissDrag = false
+                                dismissDrag.onEnded(max(0, value.translation.height), value.predictedEndTranslation.height)
+                            })
+                        .onChange(of: dismissTouchActive) { active in
+                            // 系统取消时 DragGesture 不会调用 onEnded。
+                            guard !active, ownsDismissDrag else { return }
+                            ownsDismissDrag = false
+                            dismissDrag.onEnded(0, 0)
+                        }
+                        .accessibilityHidden(true)
+                }
+            }
             .overlay(alignment: controlsOnLeading ? .topLeading : .topTrailing) {
                 landscapeButtons(
                     actions($panel, spacing)

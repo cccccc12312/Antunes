@@ -1369,9 +1369,18 @@ final class QQMusicAuth: ObservableObject {
               let data = try? JSONSerialization.data(withJSONObject: body)
         else { return nil }
         var req = URLRequest(url: url, timeoutInterval: 12)
-        req.httpMethod = "POST"
-        req.httpBody = data
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        // 搜索服务对 JSON POST 返回业务码 2001。仅公开搜索参数放入 data，登录信息仍走请求头。
+        if let search = body["req"] as? [String: Any],
+           search["method"] as? String == "DoSearchForQQMusicDesktop" {
+            guard let payload = String(data: data, encoding: .utf8)?
+                .addingPercentEncoding(withAllowedCharacters: .alphanumerics),
+                  let searchURL = URL(string: url.absoluteString + "?data=" + payload) else { return nil }
+            req.url = searchURL
+        } else {
+            req.httpMethod = "POST"
+            req.httpBody = data
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
         req.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
         req.setValue(Self.apiUserAgent, forHTTPHeaderField: "User-Agent")
         req.setValue(cookieOverride ?? (effectiveCookieHeader), forHTTPHeaderField: "Cookie")
@@ -1402,7 +1411,7 @@ final class QQMusicAuth: ObservableObject {
         let artwork = QQAlbumArtwork(s)
         let albumMid = artwork.mid
         let cover = artwork.cover
-        let dt = (s["interval"] as? Int ?? 0) * 1000
+        let dt = QQSearchMetadata.seconds(s) * 1000
         let trackJSON: [String: Any] = [
             "id": id,
             "name": name,
@@ -1848,6 +1857,29 @@ final class QQMusicAuth: ObservableObject {
         return Array(detail.tracks.shuffled().prefix(20))
     }
 
+    // 完整搜索偶尔返回 2001。搜索建议仅含单曲、歌手、专辑，沿用各自的 MID。
+    private func searchSuggestions(_ query: String, kind: String) async -> [[String: Any]]? {
+        guard !Task.isCancelled,
+              let key = query.addingPercentEncoding(withAllowedCharacters: .alphanumerics),
+              let url = URL(string: "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?format=json&key=" + key)
+        else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 8)
+        request.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let result = root["data"] as? [String: Any],
+              let section = result[kind] as? [String: Any],
+              let rows = section["itemlist"] as? [[String: Any]] else { return nil }
+        return rows.map { row in
+            var item = row
+            let singer = row["singer"] as? String ?? ""
+            item["singerName"] = kind == "singer" ? Self.stringValue(row["name"]) : singer
+            item["id"] = Int(Self.stringValue(row["id"]))
+            if kind == "song" { item["singer"] = singer.split(separator: "/").map { ["name": String($0)] } }
+            return item
+        }
+    }
+
     private func searchSongRows(query: String, limit: Int, cookieOverride: String? = nil) async -> [[String: Any]]? {
         let res = await postMusicu([
             "comm": ["ct": 19, "cv": 1859, "uin": 0],
@@ -1857,13 +1889,43 @@ final class QQMusicAuth: ObservableObject {
                 "param": ["query": query, "search_type": 0, "num_per_page": min(max(limit, 10), 50), "page_num": 1, "grp": 1, "remoteplace": "txt.newclient.top"],
             ],
         ], cookieOverride: cookieOverride)
-        guard let req = res?["req"] as? [String: Any],
+        let list: [[String: Any]]
+        if let req = res?["req"] as? [String: Any],
               let data = req["data"] as? [String: Any],
               let body = data["body"] as? [String: Any],
               let songObj = body["song"] as? [String: Any],
-              let list = songObj["list"] as? [[String: Any]]
-        else { return nil }
+              let rows = songObj["list"] as? [[String: Any]], !rows.isEmpty {
+            list = rows
+        } else if let suggestions = await searchSuggestions(query, kind: "song") {
+            list = suggestions
+        } else { return nil }
         return list
+    }
+
+    private func completeSearchSongs(_ rows: [[String: Any]]) async -> [[String: Any]] {
+        let mids = rows.filter(QQSearchMetadata.needsDetail).map(QQSearchMetadata.mid).filter { !$0.isEmpty }
+        var details: [String: [String: Any]] = [:]
+        for start in stride(from: 0, to: mids.count, by: 5) {
+            guard !Task.isCancelled else { return [] }
+            let batch = mids.dropFirst(start).prefix(5)
+            var payload: [String: Any] = ["comm": ["ct": 19, "cv": 1859, "uin": 0]]
+            for (index, mid) in batch.enumerated() {
+                payload["d\(index)"] = ["module": "music.pf_song_detail_svr",
+                    "method": "get_song_detail_yqq", "param": ["song_mid": mid]] as [String: Any]
+            }
+            guard let response = await Self.postMusicuRaw(payload, cookieHeader: "") else { break }
+            for (index, mid) in batch.enumerated() {
+                guard let entry = response["d\(index)"] as? [String: Any],
+                      let data = entry["data"] as? [String: Any],
+                      let info = data["track_info"] as? [String: Any],
+                      QQSearchMetadata.mid(info) == mid else { continue }
+                details[mid] = info
+            }
+        }
+        return rows.map { row in
+            guard let info = details[QQSearchMetadata.mid(row)] else { return row }
+            return QQSearchMetadata.merging(row, detail: info)
+        }
     }
 
     func searchSongs(query: String, limit: Int = 30) async -> [Track] {
@@ -1881,7 +1943,8 @@ final class QQMusicAuth: ObservableObject {
 
     func matchingSongs(query: String, limit: Int) async throws -> [Track] {
         guard let rows = await searchSongRows(query: query, limit: limit) else { throw URLError(.badServerResponse) }
-        return rows.enumerated().compactMap { decodeQQTrack($0.element, fallbackIndex: $0.offset) }
+        let complete = await completeSearchSongs(rows)
+        return complete.enumerated().compactMap { decodeQQTrack($0.element, fallbackIndex: $0.offset) }
     }
 
     func hotSearchWords(limit: Int = 20) async -> (words: [String], covers: [String: String]) {
@@ -2018,12 +2081,16 @@ final class QQMusicAuth: ObservableObject {
                 "param": ["query": query, "search_type": 1, "num_per_page": min(max(limit, 10), 40), "page_num": 1, "grp": 1, "remoteplace": "txt.newclient.top"],
             ],
         ])
-        guard let req = res?["req"] as? [String: Any],
+        let list: [[String: Any]]
+        if let req = res?["req"] as? [String: Any],
               let data = req["data"] as? [String: Any],
               let body = data["body"] as? [String: Any],
               let sg = body["singer"] as? [String: Any],
-              let list = sg["list"] as? [[String: Any]]
-        else { return [] }
+              let rows = sg["list"] as? [[String: Any]], !rows.isEmpty {
+            list = rows
+        } else if let suggestions = await searchSuggestions(query, kind: "singer") {
+            list = suggestions
+        } else { return [] }
         return list.compactMap { item in
             let mid = (item["singerMID"] as? String ?? item["mid"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !mid.isEmpty else { return nil }
@@ -2043,12 +2110,16 @@ final class QQMusicAuth: ObservableObject {
                 "param": ["query": query, "search_type": 2, "num_per_page": min(max(limit, 10), 40), "page_num": 1, "grp": 1, "remoteplace": "txt.newclient.top"],
             ],
         ])
-        guard let req = res?["req"] as? [String: Any],
+        let list: [[String: Any]]
+        if let req = res?["req"] as? [String: Any],
               let data = req["data"] as? [String: Any],
               let body = data["body"] as? [String: Any],
               let alb = body["album"] as? [String: Any],
-              let list = alb["list"] as? [[String: Any]]
-        else { return [] }
+              let rows = alb["list"] as? [[String: Any]], !rows.isEmpty {
+            list = rows
+        } else if let suggestions = await searchSuggestions(query, kind: "album") {
+            list = suggestions
+        } else { return [] }
         return list.compactMap { item in
             let artwork = QQAlbumArtwork(item, albumResult: true)
             let mid = artwork.mid

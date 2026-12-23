@@ -30,7 +30,7 @@ struct DailySongsView: View {
     }
 
     #if os(iOS)
-    var coverPreference = CollectionCoverPreference()
+    private var coverPreference = CollectionCoverPreference()
     #endif
 
     var body: some View {

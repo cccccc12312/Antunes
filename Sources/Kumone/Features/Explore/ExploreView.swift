@@ -105,12 +105,31 @@ final class ExploreViewModel: ObservableObject {
 
 struct ExploreView: View {
     @EnvironmentObject private var account: AccountStore
+    @AppStorage(HomeFeedBlock.blocksKey) private var homeFeedBlocks = ""
+    @AppStorage(HomeFeedBlock.orderKey) private var homeFeedOrder = HomeFeedBlock.defaultOrder
     @State private var selectedPlatform: MusicPlatform?
 
+    private var enabledPlatforms: [MusicPlatform] {
+        HomeFeedBlock.enabledPlatforms(
+            blocks: homeFeedBlocks,
+            order: homeFeedOrder,
+            active: account.activePlatform
+        )
+    }
+
     var body: some View {
-        let platform = selectedPlatform ?? account.activePlatform
+        let platforms = enabledPlatforms
+        let platform: MusicPlatform = {
+            if let selectedPlatform, platforms.contains(selectedPlatform) {
+                return selectedPlatform
+            }
+            if platforms.contains(account.activePlatform) {
+                return account.activePlatform
+            }
+            return platforms.first ?? account.activePlatform
+        }()
         VStack(spacing: 0) {
-            DiscoveryPlatformTabs(platforms: MusicPlatform.allCases, selected: platform, label: "精选与探索平台") {
+            DiscoveryPlatformTabs(platforms: platforms, selected: platform, label: "精选与探索平台") {
                 selectedPlatform = $0
             }
             Group {

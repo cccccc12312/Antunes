@@ -221,26 +221,26 @@ private struct IOSPlaybackWindow: View {
             } else {
                 // 旧系统全屏 cover 拖动时可能移除下层主页。让主页一直留在原位，
                 // 只移动独立覆盖层，按完整窗口高度退出，避免改变底层布局。
-                appContent
-                    .allowsHitTesting(!player.showNowPlaying)
-                    .accessibilityHidden(player.showNowPlaying)
-                    .overlay {
-                        GeometryReader { geometry in
-                            ZStack {
-                                if player.showNowPlaying {
-                                    nowPlayingPresentation(usesSystemInteractiveDismissal: false)
-                                        .environment(\.colorScheme, .dark)
-                                        .transition(reduceTabMotion ? .opacity : .offset(
-                                            y: geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom
-                                        ))
-                                }
+                ZStack {
+                    appContent
+                        .allowsHitTesting(!player.showNowPlaying)
+                        .accessibilityHidden(player.showNowPlaying)
+                    GeometryReader { geometry in
+                        ZStack {
+                            if player.showNowPlaying {
+                                nowPlayingPresentation(usesSystemInteractiveDismissal: false)
+                                    .environment(\.colorScheme, .dark)
+                                    .transition(reduceTabMotion ? .opacity : .offset(
+                                        y: geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom
+                                    ))
                             }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .animation(reduceTabMotion ? nil : NowPlayingPresentationMetrics.presentationAnimation,
-                                       value: player.showNowPlaying)
                         }
-                        .allowsHitTesting(player.showNowPlaying)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .animation(reduceTabMotion ? nil : NowPlayingPresentationMetrics.presentationAnimation,
+                                   value: player.showNowPlaying)
                     }
+                    .allowsHitTesting(player.showNowPlaying)
+                }
             }
         } else {
             systemNowPlayingRoot(usesSystemInteractiveDismissal: true)
@@ -289,8 +289,7 @@ private struct IOSPlaybackWindow: View {
 
     /// 播放页盖层的不透明兜底底色，取主界面同色。
     ///
-    /// 颜色显式按应用外观解析：播放页自己挂了 `.preferredColorScheme(.dark)`，
-    /// 若交给系统在这个环境里动态解析，浅色主题下也会被解析成黑色。
+    /// 旧系统的播放页可能使用深色环境，盖层底色单独按应用外观解析。
     private var nowPlayingCoverBackdrop: Color {
         #if os(iOS)
         let style: UIUserInterfaceStyle
@@ -671,6 +670,7 @@ private struct IOSPlaybackWindow: View {
                 }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                .modifier(IOS26DockColorSync(colorScheme: resolvedColorScheme))
                 // 键盘可覆盖两条底栏，但不改变它们的位置或横竖布局。
                 .ignoresSafeArea(.keyboard, edges: .bottom)
                 .ignoresSafeArea(.container, edges: isLandscape ? .bottom : [])
@@ -1205,6 +1205,22 @@ private struct PlayerGlassMerger: ViewModifier {
     func body(content: Content) -> some View {
         if enabled, #available(iOS 26.0, *) {
             GlassEffectContainer(spacing: 12) { content }
+        } else {
+            content
+        }
+    }
+}
+
+/// 仅针对 iOS 26.x：把底栏与迷你播放控制器统一到同一个深浅色环境，
+/// 避免两片相邻玻璃在同模式下出现一深一浅；不影响全局其他玻璃，也不触碰 iOS 27+。
+private struct IOS26DockColorSync: ViewModifier {
+    let colorScheme: ColorScheme
+
+    private static let isIOS26 = ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 26
+
+    func body(content: Content) -> some View {
+        if Self.isIOS26 {
+            content.environment(\.colorScheme, colorScheme)
         } else {
             content
         }
@@ -3181,19 +3197,25 @@ struct LibraryWallpaperBackground: View {
     let portrait: Data
     let landscape: Data
     let enabled: Bool
+    @ObservedObject private var wallpapers = ThemeWallpapers.shared
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         GeometryReader { geo in
             let landscapeMode = geo.size.width > geo.size.height
-            let data = landscapeMode ? landscape : portrait
+            let slot = wallpapers.resolved(WallpaperSlot(dark: colorScheme == .dark, landscape: landscapeMode))
+            let data = wallpapers.active[slot] ?? (landscapeMode ? landscape : portrait)
             if enabled, let image = LibraryWallpaperCache.image(data) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
+                Image(uiImage: image).resizable().scaledToFill()
                     .frame(width: geo.size.width, height: geo.size.height)
                     .clipped()
-                    .overlay(colorScheme == .dark ? Color.black.opacity(0.34) : Color.white.opacity(0.26))
+                    .overlay {
+                        if colorScheme == .light {
+                            Color.white.opacity(0.26)
+                        } else {
+                            Color.black.opacity(0.34)
+                        }
+                    }
             }
         }
         .ignoresSafeArea()

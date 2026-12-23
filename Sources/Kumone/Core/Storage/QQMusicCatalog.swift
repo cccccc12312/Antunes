@@ -37,6 +37,35 @@ struct QQAlbumArtwork {
     }
 }
 
+// 搜索建议里的 MID 标识歌曲，不能拿来拼专辑封面，也不能按歌名匹配不同版本。
+enum QQSearchMetadata {
+    static func mid(_ row: [String: Any]) -> String {
+        (row["mid"] as? String ?? row["songmid"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func seconds(_ row: [String: Any]) -> Int {
+        (row["interval"] as? NSNumber)?.intValue ?? Int(row["interval"] as? String ?? "") ?? 0
+    }
+
+    static func needsDetail(_ row: [String: Any]) -> Bool {
+        seconds(row) <= 0 || QQAlbumArtwork(row).cover.isEmpty
+    }
+
+    static func merging(_ row: [String: Any], detail: [String: Any]) -> [String: Any] {
+        guard !mid(row).isEmpty, mid(row) == mid(detail) else { return row }
+        var result = row
+        if seconds(row) <= 0, seconds(detail) > 0 { result["interval"] = seconds(detail) }
+        if QQAlbumArtwork(row).cover.isEmpty, !QQAlbumArtwork(detail).cover.isEmpty {
+            result["album"] = detail["album"]
+            result["albumPic"] = QQAlbumArtwork(detail).cover
+        }
+        for key in ["file", "singer", "id"] where detail[key] != nil && !(detail[key] is NSNull) {
+            result[key] = detail[key]
+        }
+        return result
+    }
+}
+
 extension QQMusicAuth {
     struct PlaylistSummary: Identifiable, Equatable, Hashable, Codable {
         let id: String

@@ -2045,17 +2045,21 @@ final class QQMusicAuth {
     private JSONObject postMusicu(JSONObject payload, String savedCookie) {
         HttpURLConnection con = null;
         try {
-            con = (HttpURLConnection) new URL("https://u.y.qq.com/cgi-bin/musicu.fcg").openConnection();
-            con.setRequestMethod("POST");
-            con.setDoOutput(true);
+            JSONObject request = payload.optJSONObject("req");
+            boolean search = request != null && "DoSearchForQQMusicDesktop".equals(request.optString("method"));
+            String url = "https://u.y.qq.com/cgi-bin/musicu.fcg";
+            if (search) url += "?data=" + URLEncoder.encode(payload.toString(), "UTF-8").replace("+", "%20");
+            con = (HttpURLConnection) new URL(url).openConnection();
+            con.setRequestMethod(search ? "GET" : "POST");
+            con.setDoOutput(!search);
             con.setConnectTimeout(10000);
             con.setReadTimeout(12000);
-            con.setRequestProperty("Content-Type", "application/json");
+            if (!search) con.setRequestProperty("Content-Type", "application/json");
             con.setRequestProperty("Referer", "https://y.qq.com/");
             con.setRequestProperty("User-Agent", API_UA);
             String cookieHeader = savedCookie != null ? savedCookie : effectiveCookieHeader();
             con.setRequestProperty("Cookie", cookieHeader);
-            try (OutputStream out = con.getOutputStream()) {
+            if (!search) try (OutputStream out = con.getOutputStream()) {
                 out.write(payload.toString().getBytes(StandardCharsets.UTF_8));
             }
             if (con.getResponseCode() == 200) {
@@ -2394,6 +2398,44 @@ final class QQMusicAuth {
         return new JSONObject().put("data", out);
     }
 
+    // 搜索建议不带专辑和时长。用原曲 MID 批量补齐，保留搜索顺序和失败项。
+    private static void completeSearchSongs(JSONArray rows) throws JSONException {
+        List<JSONObject> missing = new ArrayList<>();
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject row = rows.optJSONObject(i);
+            if (row == null || row.optString("mid", row.optString("songmid")).isEmpty()) continue;
+            JSONObject album = row.optJSONObject("album");
+            String albumMid = album == null ? row.optString("albummid") : album.optString("mid");
+            if (row.optInt("interval") <= 0 || albumMid.isEmpty() || "0".equals(albumMid)) missing.add(row);
+        }
+        for (int start = 0; start < missing.size(); start += 5) {
+            if (Thread.currentThread().isInterrupted()) return;
+            int count = Math.min(5, missing.size() - start);
+            JSONObject payload = new JSONObject().put("comm", new JSONObject().put("ct", 19).put("cv", 1859).put("uin", 0));
+            for (int i = 0; i < count; i++) {
+                JSONObject row = missing.get(start + i);
+                payload.put("d" + i, new JSONObject().put("module", "music.pf_song_detail_svr")
+                    .put("method", "get_song_detail_yqq")
+                    .put("param", new JSONObject().put("song_mid", row.optString("mid", row.optString("songmid")))));
+            }
+            JSONObject response = postMusicuRaw(payload, "", API_UA);
+            if (response == null) break;
+            for (int i = 0; i < count; i++) {
+                JSONObject entry = response.optJSONObject("d" + i);
+                JSONObject data = entry == null ? null : entry.optJSONObject("data");
+                JSONObject info = data == null ? null : data.optJSONObject("track_info");
+                JSONObject row = missing.get(start + i);
+                if (info == null || !row.optString("mid", row.optString("songmid")).equals(info.optString("mid"))) continue;
+                if (row.optInt("interval") <= 0 && info.optInt("interval") > 0) row.put("interval", info.optInt("interval"));
+                JSONObject album = info.optJSONObject("album");
+                if (album != null && !album.optString("mid").isEmpty()) row.put("album", album);
+                for (String key : new String[]{"file", "singer", "id"}) {
+                    if (!info.isNull(key)) row.put(key, info.opt(key));
+                }
+            }
+        }
+    }
+
     JSONObject search(String query, int antunesType, int limit) throws Exception {
         return search(query, antunesType, limit, null);
     }
@@ -2468,17 +2510,40 @@ final class QQMusicAuth {
                     .put("remoteplace", "txt.newclient.top")));
         JSONObject res = postMusicu(payload,account==null?null:buildCookieHeader(account.credentials()));
         JSONObject reqObj = res != null ? res.optJSONObject("req") : null;
-        if (reqObj != null && reqObj.optInt("code", 0) == 2001) {
-            throw new IOException("QQ 音乐搜索需先登录 QQ 音乐账号");
-        }
         JSONObject body = reqObj != null && reqObj.optJSONObject("data") != null
             ? reqObj.optJSONObject("data").optJSONObject("body") : null;
+        String kind = searchType == 0 ? "song" : searchType == 1 ? "singer" : "album";
+        JSONObject group = body == null ? null : body.optJSONObject(kind);
+        JSONArray fullList = group == null ? null : group.optJSONArray("list");
+        if (searchType != 3 && (fullList == null || fullList.length() == 0)) {
+            JSONObject root = httpGetJson("https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?format=json&key="
+                + URLEncoder.encode(query, "UTF-8").replace("+", "%20"), "", "https://y.qq.com/");
+            JSONObject data = root == null ? null : root.optJSONObject("data");
+            JSONObject section = data == null ? null : data.optJSONObject(kind);
+            JSONArray rows = section == null ? null : section.optJSONArray("itemlist");
+            if (rows != null) {
+                for (int i = 0; i < rows.length(); i++) {
+                    JSONObject row = rows.optJSONObject(i);
+                    if (row == null) continue;
+                    String singer = row.optString("singer");
+                    row.put("singerName", searchType == 1 ? row.optString("name") : singer);
+                    if (searchType == 0) {
+                        JSONArray artists = new JSONArray();
+                        for (String name : singer.split("/")) artists.put(new JSONObject().put("name", name));
+                        row.put("singer", artists);
+                    }
+                }
+                body = new JSONObject().put(kind, new JSONObject().put("list", rows));
+            }
+        }
+        if (body == null) throw new IOException("QQ 音乐搜索暂不可用，请稍后重试");
         JSONObject result = new JSONObject();
 
         if (antunesType == 1) {
             JSONArray songs = new JSONArray();
             JSONArray raw = body != null && body.optJSONObject("song") != null ? body.optJSONObject("song").optJSONArray("list") : null;
             if (raw != null) {
+                completeSearchSongs(raw);
                 for (int i = 0; i < raw.length(); i++) {
                     JSONObject s = raw.optJSONObject(i);
                     if (s != null) songs.put(QQMusicCatalog.normalizeQQSong(s, i));

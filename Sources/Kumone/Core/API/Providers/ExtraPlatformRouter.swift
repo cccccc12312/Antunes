@@ -272,13 +272,12 @@ final class ExtraPlatformRouter {
         case .kugou:
             let lists = try await KugouMusicAPI.shared.userPlaylists()
             try MusicProviderContext.shared.check(ticket)
-            let uid = KugouMusicAuth.shared.userId
             for item in lists {
                 let isLiked = item.name == "我喜欢" || item.specialType == 5
                 // 「默认收藏」是酷狗登录后自带的收藏夹，不是用户自建，归到「收藏的歌单」。
                 let isDefaultCollection = item.name.trimmingCharacters(in: .whitespacesAndNewlines) == "默认收藏"
                 let isOwned = !isDefaultCollection
-                    && (isLiked || item.isOwned == true || (item.ownerID != nil && item.ownerID == uid) || item.isSubscribed != true)
+                    && (isLiked || item.isOwned == true)
                 result.append(try registerPlaylist(item, owned: isOwned, liked: isLiked))
             }
         case .qishui:
@@ -382,6 +381,10 @@ final class ExtraPlatformRouter {
         guard let provider = activePlatform else { return [] }
         let ticket = MusicProviderContext.shared.ticket
         switch provider {
+        case .kugou:
+            let items = try await KugouMusicAPI.shared.collectedAlbums()
+            try MusicProviderContext.shared.check(ticket)
+            return try items.map(registerAlbum)
         case .bodian:
             let items = try await BodianMusicAPI.shared.collectedAlbums()
             try MusicProviderContext.shared.check(ticket)

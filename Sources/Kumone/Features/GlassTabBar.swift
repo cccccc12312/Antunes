@@ -85,8 +85,13 @@ private struct NativeGlassTabBarRepresentable: UIViewControllerRepresentable {
         Coordinator(parent: self)
     }
 
+    private static let isIOS26 = ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 26
+
     func makeUIViewController(context: Context) -> ContainerController {
         let container = ContainerController()
+        if Self.isIOS26 {
+            container.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light
+        }
         container.tabController.delegate = context.coordinator
         if verticalPress != nil {
             let hold = UILongPressGestureRecognizer(target: context.coordinator,
@@ -105,6 +110,13 @@ private struct NativeGlassTabBarRepresentable: UIViewControllerRepresentable {
 
     func updateUIViewController(_ container: ContainerController, context: Context) {
         context.coordinator.parent = self
+        if Self.isIOS26 {
+            let style: UIUserInterfaceStyle = colorScheme == .dark ? .dark : .light
+            if container.overrideUserInterfaceStyle != style {
+                container.overrideUserInterfaceStyle = style
+                container.tabController.tabBar.setNeedsLayout()
+            }
+        }
         let rebuilt = context.coordinator.sync(controller: container.tabController, parent: self)
         if rebuilt {
             container.invalidateBarMeasurement()

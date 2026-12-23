@@ -312,7 +312,7 @@ struct AllPlatformLikedView: View {
     @AppStorage("allLikedInCreated") private var allLikedInCreated = false
     @AppStorage("libraryShowsCreatedPlaylists") private var libraryShowsCreatedPlaylists = true
     #if os(iOS)
-    var coverPreference = CollectionCoverPreference()
+    private var coverPreference = CollectionCoverPreference()
     #endif
 
     private var effectiveKey: String {
