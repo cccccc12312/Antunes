@@ -12,29 +12,8 @@ workflows:
           cd "$CM_BUILD_DIR"
           BASE="$(sed -n 's/^[[:space:]]*MARKETING_VERSION[[:space:]]*=[[:space:]]*\([0-9][0-9.]*\).*/\1/p' ios/Config/Shared.xcconfig | head -n 1)"
           test -n "$BASE"
-          PATCH="$(BASE="$BASE" python3 - <<'PY'
-          import json, os, re, urllib.request
-          base = os.environ["BASE"]
-          pattern = re.compile(r"^v" + re.escape(base) + r"\.(\d+)$")
-          highest = 0
-          page = 1
-          while True:
-              url = f"https://api.github.com/repos/shiren23333/Antunes/releases?per_page=100&page={page}"
-              request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "codemagic-antunes"})
-              with urllib.request.urlopen(request, timeout=30) as response:
-                  releases = json.load(response)
-              if not releases:
-                  break
-              for release in releases:
-                  match = pattern.match(release.get("tag_name", ""))
-                  if match:
-                      highest = max(highest, int(match.group(1)))
-              if len(releases) < 100:
-                  break
-              page += 1
-          print(highest + 1)
-          PY
-          )"
+          PATCH="$(git ls-remote --tags https://github.com/shiren23333/Antunes.git "refs/tags/v$BASE.*" | sed -n "s|.*refs/tags/v$BASE\.\([0-9][0-9]*\)$|\1|p" | sort -n | tail -n 1)"
+          PATCH="$(( ${PATCH:-0} + 1 ))"
           VERSION="$BASE.$PATCH"
           BUILD="$((1100 + BUILD_NUMBER))"
           echo "Version: $VERSION  Build: $BUILD  Commit: $CM_COMMIT"
