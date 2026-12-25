@@ -235,17 +235,17 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                       value.startLocation.y <= NowPlayingPresentationMetrics.landscapeIndicatorHitHeight else { return }
                 let dy = value.translation.height
                 guard dy > abs(value.translation.width) * 1.1 else { return }
-                updateDismissDrag(dy)
+                dragState.update(dy)
             }
             .onEnded { value in
                 guard enabled, isPresented,
                       value.startLocation.y <= NowPlayingPresentationMetrics.landscapeIndicatorHitHeight else { return }
                 let dy = value.translation.height
                 guard dy > max(10, abs(value.translation.width) * 1.2) else {
-                    if usesCustomDrag { updateDismissDrag(0) }
+                    if usesCustomDrag { dragState.update(0) }
                     return
                 }
-                finishDismissDrag(dy, value.predictedEndTranslation.height)
+                dragState.finish(dy, value.predictedEndTranslation.height)
             }
     }
 
