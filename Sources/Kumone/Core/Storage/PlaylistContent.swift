@@ -14,6 +14,8 @@ final class PlaylistContent: ObservableObject {
         didSet { refreshOrderedTracks() }
     }
     private var manualOrder: [Int] = []
+    private var reorderSyncTask: Task<Void, Never>?
+    private var preReorderTracks: [Track]?
     private(set) var orderedTracks: [Track] = []
     @Published var privileges: [Int: TrackPrivilege] = [:]
     @Published var isLoading = true
@@ -55,13 +57,11 @@ final class PlaylistContent: ObservableObject {
             loadedStorageScope = storageScope(scope)
             detail = saved.detail
             privileges = saved.privileges
-            // iOS shows the header immediately. Rows wait for disk-only warming
-            // once the view knows which thumbnail size its layout uses.
-            if !preparesArtwork {
-                tracks = saved.detail.tracks
-                refreshOrderedTracks()
-                isLoading = false
-            }
+            // Populate cached tracks immediately on frame 0 so pushing a cached
+            // playlist never flashes an empty body or loading spinner.
+            tracks = saved.detail.tracks
+            refreshOrderedTracks()
+            isLoading = false
         }
     }
 
@@ -244,7 +244,9 @@ final class PlaylistContent: ObservableObject {
         if merged != privileges { privileges = merged }
     }
 
-    private func storageScope(_ scope: String) -> String {
+    static func resolvedStorageScope(accountScope scope: String,
+                                     sourcePlatform: MusicPlatform?,
+                                     savedOwnerScope: String? = nil) -> String {
         if let savedOwnerScope { return savedOwnerScope }
         guard let sourcePlatform else { return scope }
         let owner: String
@@ -257,16 +259,26 @@ final class PlaylistContent: ObservableObject {
         return "recommend:\(sourcePlatform.rawValue):\(owner)"
     }
 
+    private func storageScope(_ scope: String) -> String {
+        Self.resolvedStorageScope(accountScope: scope, sourcePlatform: sourcePlatform, savedOwnerScope: savedOwnerScope)
+    }
+
     private func manualOrderKey(scope: String) -> String { "playlistOrder.\(storageScope(scope)).\(playlistID)" }
 
     private func loadManualOrder(scope: String?) {
-        manualOrder = scope.flatMap { UserDefaults.standard.array(forKey: manualOrderKey(scope: $0)) as? [Int] } ?? []
-        sortOrder = manualOrder.isEmpty ? .addedNewestFirst : .manual
+        // 歌单排序改为与官方双向同步，不再用旧的本地残留顺序覆盖官方顺序。
+        if let scope { UserDefaults.standard.removeObject(forKey: manualOrderKey(scope: scope)) }
+        manualOrder = []
+        if sortOrder == .manual { sortOrder = .addedNewestFirst }
     }
 
     private func refreshOrderedTracks() {
         guard sortOrder == .manual else {
             orderedTracks = sortOrder.sorted(tracks)
+            return
+        }
+        guard !manualOrder.isEmpty else {
+            orderedTracks = tracks
             return
         }
         let rank = Dictionary(manualOrder.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: min)
@@ -279,14 +291,43 @@ final class PlaylistContent: ObservableObject {
     func moveTrack(_ id: Int, relativeTo target: Int, after: Bool) {
         guard id != target, !isLoading, !isLoadingMore, let scope = loadedScope, scope == accountScope(),
               let from = orderedTracks.firstIndex(where: { $0.id == id }) else { return }
-        var order = orderedTracks.map(\.id)
-        order.remove(at: from)
-        guard let index = order.firstIndex(of: target) else { return }
-        order.insert(id, at: index + (after ? 1 : 0))
-        guard order != orderedTracks.map(\.id) else { return }
-        manualOrder = order
-        UserDefaults.standard.set(order, forKey: manualOrderKey(scope: scope))
-        sortOrder = .manual
+        if preReorderTracks == nil { preReorderTracks = tracks }
+        var nextTracks = orderedTracks
+        let moved = nextTracks.remove(at: from)
+        guard let index = nextTracks.firstIndex(where: { $0.id == target }) else { return }
+        nextTracks.insert(moved, at: index + (after ? 1 : 0))
+        let newIDs = nextTracks.map(\.id)
+        guard newIDs != orderedTracks.map(\.id) else { return }
+
+        manualOrder = []
+        UserDefaults.standard.removeObject(forKey: manualOrderKey(scope: scope))
+        tracks = nextTracks
+        detail?.tracks = nextTracks
+        detail?.trackIds = newIDs.map { TrackIDRef(id: $0) }
+        sortOrder = .addedNewestFirst
+
+        let targetPlaylistID = playlistID
+        let storage = storageScope(scope)
+        reorderSyncTask?.cancel()
+        reorderSyncTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard !Task.isCancelled, let self else { return }
+            do {
+                try await MusicAPI.reorderPlaylistTracks(playlistID: targetPlaylistID, trackIDs: newIDs)
+                self.preReorderTracks = nil
+                if let d = self.detail {
+                    try? await self.snapshots?.updateTrackOrder(PlaylistSnapshot(detail: d, privileges: self.privileges), scope: storage)
+                }
+            } catch {
+                if let rollback = self.preReorderTracks {
+                    self.tracks = rollback
+                    self.detail?.tracks = rollback
+                    self.detail?.trackIds = rollback.map { TrackIDRef(id: $0.id) }
+                    self.preReorderTracks = nil
+                }
+                self.errorMessage = "歌单排序同步失败：\(error.localizedDescription)"
+            }
+        }
     }
 
     func applyAddition(_ additions: [Track]) {

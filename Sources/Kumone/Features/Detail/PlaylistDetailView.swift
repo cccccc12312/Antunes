@@ -179,12 +179,22 @@ struct PlaylistDetailView: View {
     }
 
     #if os(iOS)
+    private var showsGradientStyle: Bool {
+        CollectionGradientStyle(
+            rawValue: coverPreference.style(landscape: containerSize.width > containerSize.height)
+        ) != nil
+    }
+
     private func revealSearch(_ proxy: ScrollViewProxy) {
-        withAnimation(AppAnimation.standard) {
+        if showsGradientStyle {
             showSearch = true
-            proxy.scrollTo("playlistTop", anchor: .top)
+        } else {
+            withAnimation(AppAnimation.standard) {
+                showSearch = true
+                proxy.scrollTo("playlistTop", anchor: .top)
+            }
+            searchFocused = true
         }
-        searchFocused = true
     }
     #endif
 
@@ -305,6 +315,9 @@ struct PlaylistDetailView: View {
                 gradientContent(detail, width: containerSize.width, style: gradientStyle,
                                 landscapeLeftWidth: isLandscape ? leftColumnWidth(containerSize.width) : nil,
                                 search: supportsPlaylistSearch ? { toggleGradientSearch(searchProxy) } : nil)
+            } else if gradientStyle != nil, model.detail == nil {
+                Color.clear
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if isLandscape {
                 landscapeContents(width: containerSize.width)
             } else {
@@ -318,11 +331,22 @@ struct PlaylistDetailView: View {
             if !isLandscape || !showsGradient {
                 searchToolbar(searchProxy, usesGradient: gradientStyle != nil)
             }
-            if !(showsGradient && isLandscape && gradientStyle == .coverFlow) {
+            if showsGradient {
+                if !isLandscape || gradientStyle != .coverFlow {
+                    ToolbarItem(placement: .principal) {
+                        Text("搜索歌单内歌曲")
+                            .font(.headline)
+                            .lineLimit(1)
+                            .opacity(isSearchActive ? 1 : 0)
+                            .animation(.easeOut(duration: 0.18), value: isSearchActive)
+                    }
+                }
+            } else {
                 ToolbarItem(placement: .principal) {
                     Text(isSearchActive
                          ? String(localized: "搜索歌单内歌曲")
                          : (model.detail?.name ?? ""))
+                        .id(isSearchActive ? "search" : "title")
                         .font(.headline)
                         .lineLimit(1)
                         .opacity(headerStuck || isSearchActive ? 1 : 0)
@@ -332,7 +356,7 @@ struct PlaylistDetailView: View {
         }
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(showsGradient ? .hidden : .automatic, for: .navigationBar)
+        .toolbarBackground(gradientStyle != nil ? .hidden : .automatic, for: .navigationBar)
         .progressiveTopBarInLandscape()
         .background(Platform.windowBackgroundColor.ignoresSafeArea())
         .scrollDismissesKeyboard(.interactively)
@@ -383,10 +407,14 @@ struct PlaylistDetailView: View {
                 }
                 .accessibilityIdentifier("likedSongsMenu")
             }
-        } else if supportsPlaylistSearch && !isSearchActive {
+        } else if supportsPlaylistSearch && (showsGradientStyle || !isSearchActive) {
             GlassToolbarItem(placement: .navigationBarTrailing) {
                 Button {
-                    revealSearch(proxy)
+                    if showsGradientStyle {
+                        toggleGradientSearch(proxy)
+                    } else {
+                        revealSearch(proxy)
+                    }
                 } label: {
                     Label("在歌单内查找", systemImage: "magnifyingglass")
                 }
@@ -399,9 +427,9 @@ struct PlaylistDetailView: View {
         if isSearchActive {
             model.filter = ""
             searchFocused = false
-            withAnimation(AppAnimation.standard) { showSearch = false }
+            showSearch = false
         } else {
-            revealSearch(proxy)
+            showSearch = true
         }
     }
 
@@ -496,7 +524,10 @@ struct PlaylistDetailView: View {
             play: { player.play(tracks: playable, source: .playlist(playlistID), context: .playlist(id: playlistID, name: detail.name)) },
             favorite: !isOwnPlaylist && canUseCurrentAccount && account.isLoggedIn ? { toggleSubscribe(detail) } : nil,
             shuffle: { playShuffled(detail) },
-            search: search
+            search: search,
+            floatingSearchText: supportsPlaylistSearch ? $model.filter : nil,
+            floatingSearchActive: supportsPlaylistSearch ? $showSearch : nil,
+            floatingSearchPlaceholder: "搜索歌单内歌曲"
         ) {
             if isSelecting {
                 selectionBar(detail)
@@ -651,7 +682,10 @@ struct PlaylistDetailView: View {
             let filteredTracks = model.filteredTracks
             VStack(alignment: .leading, spacing: isCompact ? 16 : 20) {
                 #if os(iOS)
-                if isSearchActive {
+                let showsGradient = CollectionGradientStyle(
+                    rawValue: coverPreference.style(landscape: containerSize.width > containerSize.height)
+                ) != nil
+                if isSearchActive && !showsGradient {
                     ListSearchBar(text: $model.filter, isFocused: $searchFocused) {
                         model.filter = ""
                         searchFocused = false

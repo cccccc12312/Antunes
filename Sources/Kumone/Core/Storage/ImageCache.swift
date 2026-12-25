@@ -9,6 +9,9 @@ actor ImageCache {
     typealias CachedImageHandler = @MainActor @Sendable (PlatformImage) -> Void
 
     private nonisolated(unsafe) let memory = NSCache<NSString, PlatformImage>()
+    /// 强力规范键缓存：按图片规范路径（忽略尺寸参数、协议与 CDN 节点差异）索引，
+    /// 保证在任意列表卡片展示过的封面进入歌单/专辑/歌手页时第 0 帧 100% 同步命中。
+    private nonisolated(unsafe) let canonicalMemory = NSCache<NSString, PlatformImage>()
     // Cache only candidate names. Image eviction and priority still follow memory.
     private final class PreviewKeys {
         let keys: [NSString]
@@ -39,6 +42,8 @@ actor ImageCache {
         #endif
         previewKeys.countLimit = 384
         memory.totalCostLimit = 64 * 1024 * 1024
+        canonicalMemory.countLimit = 400
+        canonicalMemory.totalCostLimit = 48 * 1024 * 1024
     }
 
     private static func loadOfflineArtwork(for url: URL) async -> Data? {
@@ -50,6 +55,71 @@ actor ImageCache {
     /// can render the final artwork and palette on frame 1 without flashing.
     nonisolated func memoryImage(for url: URL) -> PlatformImage? {
         memory.object(forKey: url.absoluteString as NSString)
+    }
+
+    /// 按图片规范路径生成跨尺寸/跨 CDN 节点的强力缓存键。
+    nonisolated static func canonicalKey(for url: URL) -> NSString? {
+        if url.isFileURL { return url.path as NSString }
+        let last = url.lastPathComponent
+        if url.host?.lowercased() == "y.gtimg.cn",
+           let range = last.range(of: "M000") {
+            return ("qq:" + String(last[range.lowerBound...]).lowercased()) as NSString
+        }
+        let path = url.path.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !path.isEmpty, path != "/" else { return nil }
+        return path as NSString
+    }
+
+    private nonisolated func rememberCanonical(_ image: PlatformImage, for url: URL) {
+        guard let ckey = Self.canonicalKey(for: url) else { return }
+        if let existing = canonicalMemory.object(forKey: ckey),
+           existing.size.width * existing.size.height > image.size.width * image.size.height {
+            return
+        }
+        canonicalMemory.setObject(image, forKey: ckey, cost: Int(image.size.width * image.size.height * 4))
+    }
+
+    /// Synchronous cache lookup (exact memory -> canonical path memory -> variant memory -> disk)
+    /// eliminating frame-0 white-screen/missing-cover flash on global playlist/album/artist entry.
+    nonisolated func memoryImageOrVariant(for url: URL) -> PlatformImage? {
+        if let exact = memory.object(forKey: url.absoluteString as NSString) {
+            return exact
+        }
+        if let ckey = Self.canonicalKey(for: url),
+           let hit = canonicalMemory.object(forKey: ckey) {
+            return hit
+        }
+        var candidates: [URL] = []
+        let qq = Self.qqAlbumVariants(for: url)
+        if !qq.isEmpty {
+            candidates = qq
+        } else if var components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            let otherItems = components.queryItems?.filter { $0.name != "param" } ?? []
+            for size in [nil] + Self.knownSizes.map(Optional.some) {
+                components.queryItems = otherItems + (size.map { [URLQueryItem(name: "param", value: "\($0)y\($0)")] } ?? [])
+                if components.queryItems?.isEmpty == true { components.queryItems = nil }
+                if let candidate = components.url, candidate != url {
+                    candidates.append(candidate)
+                }
+            }
+        }
+        for candidate in candidates {
+            if let hit = memory.object(forKey: candidate.absoluteString as NSString) {
+                return hit
+            }
+        }
+        // Fallback to synchronous local disk read for exact URL or cached thumbnail variant.
+        for candidate in [url] + candidates {
+            let fileURL = directory.appendingPathComponent(Self.cacheKey(for: candidate))
+            if let data = try? Data(contentsOf: fileURL),
+               let img = Self.decode(data, for: candidate) {
+                memory.setObject(img, forKey: candidate.absoluteString as NSString,
+                                 cost: Int(img.size.width * img.size.height * 4))
+                rememberCanonical(img, for: candidate)
+                return img
+            }
+        }
+        return nil
     }
 
     /// Surface local pixels before waiting for a larger version. The returned
@@ -121,6 +191,9 @@ actor ImageCache {
 
     private func remember(_ image: PlatformImage, for key: NSString) {
         memory.setObject(image, forKey: key, cost: Int(image.size.width * image.size.height * 4))
+        if let url = URL(string: key as String) {
+            rememberCanonical(image, for: url)
+        }
     }
 
     private func diskImage(for key: String, requestedURL: URL) -> PlatformImage? {
@@ -234,6 +307,7 @@ actor ImageCache {
     func clear() throws {
         generation += 1
         memory.removeAllObjects()
+        canonicalMemory.removeAllObjects()
         previewKeys.removeAllObjects()
         if FileManager.default.fileExists(atPath: directory.path) {
             let info = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])

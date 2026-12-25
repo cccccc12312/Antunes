@@ -412,6 +412,7 @@ final class QQMusicAuth: ObservableObject {
         defaults.set(activeUin, forKey: Self.activeUinKey)
         publishState()
         Theme.isQQActive = isLoggedIn
+        if isLoggedIn { HomeFeedBlock.enablePlatformForNewAccount(.qq) }
         Task { @MainActor in
             let scope = AccountStore.shared.offlineScope
             DownloadManager.shared.activate(accountScope: scope)
@@ -1369,9 +1370,18 @@ final class QQMusicAuth: ObservableObject {
               let data = try? JSONSerialization.data(withJSONObject: body)
         else { return nil }
         var req = URLRequest(url: url, timeoutInterval: 12)
-        req.httpMethod = "POST"
-        req.httpBody = data
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        // 搜索服务对 JSON POST 返回业务码 2001。仅公开搜索参数放入 data，登录信息仍走请求头。
+        if let search = body["req"] as? [String: Any],
+           search["method"] as? String == "DoSearchForQQMusicDesktop" {
+            guard let payload = String(data: data, encoding: .utf8)?
+                .addingPercentEncoding(withAllowedCharacters: .alphanumerics),
+                  let searchURL = URL(string: url.absoluteString + "?data=" + payload) else { return nil }
+            req.url = searchURL
+        } else {
+            req.httpMethod = "POST"
+            req.httpBody = data
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
         req.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
         req.setValue(Self.apiUserAgent, forHTTPHeaderField: "User-Agent")
         req.setValue(cookieOverride ?? (effectiveCookieHeader), forHTTPHeaderField: "Cookie")
@@ -1388,7 +1398,7 @@ final class QQMusicAuth: ObservableObject {
         let mid = (s["mid"] as? String ?? s["songmid"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !mid.isEmpty else { return nil }
         let mediaMid = Self.mediaIdentifier(s, fallback: mid)
-        let rawId = (s["id"] as? Int) ?? (s["songid"] as? Int) ?? 0
+        let rawId = Self.intValue(s["id"] ?? s["songid"])
         let id = rawId > 0 ? rawId : (abs(mid.hashValue) % 1_000_000_000 + 1_000_000_000)
         let name = s["name"] as? String ?? s["songname"] as? String ?? "未知歌曲"
         let singers = (s["singer"] as? [[String: Any]] ?? []).map { sg -> [String: Any] in
@@ -1402,7 +1412,7 @@ final class QQMusicAuth: ObservableObject {
         let artwork = QQAlbumArtwork(s)
         let albumMid = artwork.mid
         let cover = artwork.cover
-        let dt = (s["interval"] as? Int ?? 0) * 1000
+        let dt = QQSearchMetadata.seconds(s) * 1000
         let trackJSON: [String: Any] = [
             "id": id,
             "name": name,
@@ -1848,6 +1858,29 @@ final class QQMusicAuth: ObservableObject {
         return Array(detail.tracks.shuffled().prefix(20))
     }
 
+    // 完整搜索偶尔返回 2001。搜索建议仅含单曲、歌手、专辑，沿用各自的 MID。
+    private func searchSuggestions(_ query: String, kind: String) async -> [[String: Any]]? {
+        guard !Task.isCancelled,
+              let key = query.addingPercentEncoding(withAllowedCharacters: .alphanumerics),
+              let url = URL(string: "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?format=json&key=" + key)
+        else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 8)
+        request.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let result = root["data"] as? [String: Any],
+              let section = result[kind] as? [String: Any],
+              let rows = section["itemlist"] as? [[String: Any]] else { return nil }
+        return rows.map { row in
+            var item = row
+            let singer = row["singer"] as? String ?? ""
+            item["singerName"] = kind == "singer" ? Self.stringValue(row["name"]) : singer
+            item["id"] = Int(Self.stringValue(row["id"]))
+            if kind == "song" { item["singer"] = singer.split(separator: "/").map { ["name": String($0)] } }
+            return item
+        }
+    }
+
     private func searchSongRows(query: String, limit: Int, cookieOverride: String? = nil) async -> [[String: Any]]? {
         let res = await postMusicu([
             "comm": ["ct": 19, "cv": 1859, "uin": 0],
@@ -1857,13 +1890,43 @@ final class QQMusicAuth: ObservableObject {
                 "param": ["query": query, "search_type": 0, "num_per_page": min(max(limit, 10), 50), "page_num": 1, "grp": 1, "remoteplace": "txt.newclient.top"],
             ],
         ], cookieOverride: cookieOverride)
-        guard let req = res?["req"] as? [String: Any],
+        let list: [[String: Any]]
+        if let req = res?["req"] as? [String: Any],
               let data = req["data"] as? [String: Any],
               let body = data["body"] as? [String: Any],
               let songObj = body["song"] as? [String: Any],
-              let list = songObj["list"] as? [[String: Any]]
-        else { return nil }
+              let rows = songObj["list"] as? [[String: Any]], !rows.isEmpty {
+            list = rows
+        } else if let suggestions = await searchSuggestions(query, kind: "song") {
+            list = suggestions
+        } else { return nil }
         return list
+    }
+
+    private func completeSearchSongs(_ rows: [[String: Any]]) async -> [[String: Any]] {
+        let mids = rows.filter(QQSearchMetadata.needsDetail).map(QQSearchMetadata.mid).filter { !$0.isEmpty }
+        var details: [String: [String: Any]] = [:]
+        for start in stride(from: 0, to: mids.count, by: 5) {
+            guard !Task.isCancelled else { return [] }
+            let batch = mids.dropFirst(start).prefix(5)
+            var payload: [String: Any] = ["comm": ["ct": 19, "cv": 1859, "uin": 0]]
+            for (index, mid) in batch.enumerated() {
+                payload["d\(index)"] = ["module": "music.pf_song_detail_svr",
+                    "method": "get_song_detail_yqq", "param": ["song_mid": mid]] as [String: Any]
+            }
+            guard let response = await Self.postMusicuRaw(payload, cookieHeader: "") else { break }
+            for (index, mid) in batch.enumerated() {
+                guard let entry = response["d\(index)"] as? [String: Any],
+                      let data = entry["data"] as? [String: Any],
+                      let info = data["track_info"] as? [String: Any],
+                      QQSearchMetadata.mid(info) == mid else { continue }
+                details[mid] = info
+            }
+        }
+        return rows.map { row in
+            guard let info = details[QQSearchMetadata.mid(row)] else { return row }
+            return QQSearchMetadata.merging(row, detail: info)
+        }
     }
 
     func searchSongs(query: String, limit: Int = 30) async -> [Track] {
@@ -1881,7 +1944,8 @@ final class QQMusicAuth: ObservableObject {
 
     func matchingSongs(query: String, limit: Int) async throws -> [Track] {
         guard let rows = await searchSongRows(query: query, limit: limit) else { throw URLError(.badServerResponse) }
-        return rows.enumerated().compactMap { decodeQQTrack($0.element, fallbackIndex: $0.offset) }
+        let complete = await completeSearchSongs(rows)
+        return complete.enumerated().compactMap { decodeQQTrack($0.element, fallbackIndex: $0.offset) }
     }
 
     func hotSearchWords(limit: Int = 20) async -> (words: [String], covers: [String: String]) {
@@ -2018,12 +2082,16 @@ final class QQMusicAuth: ObservableObject {
                 "param": ["query": query, "search_type": 1, "num_per_page": min(max(limit, 10), 40), "page_num": 1, "grp": 1, "remoteplace": "txt.newclient.top"],
             ],
         ])
-        guard let req = res?["req"] as? [String: Any],
+        let list: [[String: Any]]
+        if let req = res?["req"] as? [String: Any],
               let data = req["data"] as? [String: Any],
               let body = data["body"] as? [String: Any],
               let sg = body["singer"] as? [String: Any],
-              let list = sg["list"] as? [[String: Any]]
-        else { return [] }
+              let rows = sg["list"] as? [[String: Any]], !rows.isEmpty {
+            list = rows
+        } else if let suggestions = await searchSuggestions(query, kind: "singer") {
+            list = suggestions
+        } else { return [] }
         return list.compactMap { item in
             let mid = (item["singerMID"] as? String ?? item["mid"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !mid.isEmpty else { return nil }
@@ -2043,12 +2111,16 @@ final class QQMusicAuth: ObservableObject {
                 "param": ["query": query, "search_type": 2, "num_per_page": min(max(limit, 10), 40), "page_num": 1, "grp": 1, "remoteplace": "txt.newclient.top"],
             ],
         ])
-        guard let req = res?["req"] as? [String: Any],
+        let list: [[String: Any]]
+        if let req = res?["req"] as? [String: Any],
               let data = req["data"] as? [String: Any],
               let body = data["body"] as? [String: Any],
               let alb = body["album"] as? [String: Any],
-              let list = alb["list"] as? [[String: Any]]
-        else { return [] }
+              let rows = alb["list"] as? [[String: Any]], !rows.isEmpty {
+            list = rows
+        } else if let suggestions = await searchSuggestions(query, kind: "album") {
+            list = suggestions
+        } else { return [] }
         return list.compactMap { item in
             let artwork = QQAlbumArtwork(item, albumResult: true)
             let mid = artwork.mid
@@ -2113,30 +2185,88 @@ final class QQMusicAuth: ObservableObject {
                 "param": ["singerMid": smid, "order": 0, "number": 40, "begin": 0],
             ],
         ])
-        let sList = (((res?["songs"] as? [String: Any])?["data"] as? [String: Any])?["songList"] as? [[String: Any]]) ?? []
+        let sData = (res?["songs"] as? [String: Any])?["data"] as? [String: Any]
+        let sList = (sData?["songList"] as? [[String: Any]]) ?? []
+        let totalSongs = sData?["totalNum"].map(Self.intValue) ?? 0
         guard !sList.isEmpty else { return nil }
         var singerName = ""
         var tracks: [Track] = []
+        var seenSongIDs: Set<Int> = []
         for (idx, item) in sList.enumerated() {
             guard let info = item["songInfo"] as? [String: Any] else { continue }
             if singerName.isEmpty, let sgs = info["singer"] as? [[String: Any]] {
                 singerName = sgs.first(where: { ($0["mid"] as? String) == smid })?["name"] as? String
                     ?? sgs.first?["name"] as? String ?? ""
             }
-            if let t = decodeQQTrack(info, fallbackIndex: idx) { tracks.append(t) }
+            if let t = decodeQQTrack(info, fallbackIndex: idx), seenSongIDs.insert(t.id).inserted { tracks.append(t) }
+        }
+        // QQ 音乐 GetSingerSongList 单页上限为 30 首，若首屏不足 50 首自动补拉下一页。
+        var songBegin = sList.count
+        while tracks.count < 50 && (totalSongs <= 0 || songBegin < totalSongs) {
+            let nextRes = await postMusicu([
+                "comm": ["ct": 24, "cv": 0],
+                "songs": [
+                    "module": "musichall.song_list_server",
+                    "method": "GetSingerSongList",
+                    "param": ["singerMid": smid, "order": 1, "number": 30, "begin": songBegin],
+                ],
+            ])
+            let nextList = (((nextRes?["songs"] as? [String: Any])?["data"] as? [String: Any])?["songList"] as? [[String: Any]]) ?? []
+            if nextList.isEmpty { break }
+            var added = 0
+            for (idx, item) in nextList.enumerated() {
+                guard let info = item["songInfo"] as? [String: Any] else { continue }
+                if let t = decodeQQTrack(info, fallbackIndex: songBegin + idx), seenSongIDs.insert(t.id).inserted {
+                    tracks.append(t)
+                    added += 1
+                }
+            }
+            if added == 0 { break }
+            songBegin += nextList.count
         }
         if singerName.isEmpty { singerName = "未知歌手" }
-        let aList = (((res?["albums"] as? [String: Any])?["data"] as? [String: Any])?["albumList"] as? [[String: Any]]) ?? []
-        let albums: [AlbumSummary] = aList.compactMap { a in
-            let amid = (a["albumMid"] as? String ?? a["mid"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !amid.isEmpty else { return nil }
-            return AlbumSummary(
-                id: amid,
-                mid: amid,
-                name: a["albumName"] as? String ?? a["name"] as? String ?? "未知专辑",
-                artistName: singerName,
-                coverURL: "https://y.gtimg.cn/music/photo_new/T002R800x800M000\(amid).jpg"
-            )
+        var albums: [AlbumSummary] = []
+        var seenAlbumMids: Set<String> = []
+        func appendAlbums(from list: [[String: Any]]) -> Int {
+            var added = 0
+            for a in list {
+                let amid = (a["albumMid"] as? String ?? a["mid"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !amid.isEmpty, seenAlbumMids.insert(amid).inserted else { continue }
+                let rawDate = (a["publishDate"] as? String ?? a["pubTime"] as? String ?? a["publicTime"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let year = rawDate.count >= 4 && rawDate.prefix(4).allSatisfy(\.isNumber) ? String(rawDate.prefix(4)) : ""
+                albums.append(AlbumSummary(
+                    id: amid,
+                    mid: amid,
+                    name: a["albumName"] as? String ?? a["name"] as? String ?? "未知专辑",
+                    artistName: singerName,
+                    coverURL: "https://y.gtimg.cn/music/photo_new/T002R800x800M000\(amid).jpg",
+                    publishYear: year
+                ))
+                added += 1
+            }
+            return added
+        }
+        let firstAlbumData = (res?["albums"] as? [String: Any])?["data"] as? [String: Any]
+        let firstAList = (firstAlbumData?["albumList"] as? [[String: Any]]) ?? []
+        let totalAlbums = firstAlbumData?["total"].map(Self.intValue) ?? 0
+        _ = appendAlbums(from: firstAList)
+        var begin = firstAList.count
+        var page = 1
+        while !firstAList.isEmpty && page < 25 && (totalAlbums <= 0 || albums.count < totalAlbums) {
+            let pageRes = await postMusicu([
+                "comm": ["ct": 24, "cv": 0],
+                "albums": [
+                    "module": "music.musichallAlbum.AlbumListServer",
+                    "method": "GetAlbumList",
+                    "param": ["singerMid": smid, "order": 0, "number": 50, "begin": begin],
+                ],
+            ])
+            let pList = (((pageRes?["albums"] as? [String: Any])?["data"] as? [String: Any])?["albumList"] as? [[String: Any]]) ?? []
+            if pList.isEmpty { break }
+            let added = appendAlbums(from: pList)
+            if added == 0 { break }
+            begin += pList.count
+            page += 1
         }
         let summary = ArtistSummary(
             id: smid,
@@ -2144,7 +2274,32 @@ final class QQMusicAuth: ObservableObject {
             name: singerName,
             coverURL: "https://y.gtimg.cn/music/photo_new/T001R800x800M000\(smid).jpg"
         )
-        return ArtistDetail(artist: summary, hotSongs: tracks, albums: albums)
+        return ArtistDetail(artist: summary, hotSongs: tracks, albums: albums, totalSongCount: max(totalSongs, tracks.count))
+    }
+
+    /// 分页拉取 QQ 音乐歌手热门歌曲（用于歌手页「查看全部」）。
+    func fetchArtistSongs(singerMid: String, begin: Int, number: Int = 100) async -> (songs: [Track], hasMore: Bool) {
+        let smid = singerMid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !smid.isEmpty else { return ([], false) }
+        let res = await postMusicu([
+            "comm": ["ct": 24, "cv": 0],
+            "songs": [
+                "module": "musichall.song_list_server",
+                "method": "GetSingerSongList",
+                "param": ["singerMid": smid, "order": 1, "number": number, "begin": max(0, begin)],
+            ],
+        ])
+        let data = (res?["songs"] as? [String: Any])?["data"] as? [String: Any]
+        let sList = (data?["songList"] as? [[String: Any]]) ?? []
+        let total = data?["totalNum"].map(Self.intValue) ?? 0
+        var tracks: [Track] = []
+        for (idx, item) in sList.enumerated() {
+            guard let info = item["songInfo"] as? [String: Any] else { continue }
+            if let t = decodeQQTrack(info, fallbackIndex: begin + idx) { tracks.append(t) }
+        }
+        // QQ 音乐 GetSingerSongList 单页上限通常为 30 首，不能用 sList.count >= number(100) 误判无更多。
+        let hasMore = !sList.isEmpty && (total <= 0 ? sList.count >= 20 : begin + sList.count < total)
+        return (tracks, hasMore)
     }
 
     func fetchCollections() async -> (albums: [AlbumSummary], artists: [ArtistSummary]) {
@@ -2722,6 +2877,7 @@ final class QQMusicAuth: ObservableObject {
             "ct": 11,
             "cv": 14090008,
             "v": 14090008,
+            "chid": "10003505",
             "tmeAppID": "qqmusic",
             "format": "json",
             "inCharset": "utf-8",
@@ -2862,27 +3018,15 @@ final class QQMusicAuth: ObservableObject {
             }
             return playlistID != dirid ? playlistID : 0
         }()
-        let vSongInfo = validSongs.map { ["songId": $0, "songType": 0] }
-        let payload: [String: Any] = [
-            "comm": androidComm(),
-            "req_0": [
-                "module": "music.musicasset.PlaylistDetailWrite",
-                "method": adding ? "AddSonglist" : "DelSonglist",
-                "param": [
-                    "dirId": dirid,
-                    "tid": tid,
-                    "bFmtUtf8": true,
-                    "v_songInfo": vSongInfo,
-                ],
-            ],
-        ]
-        guard let res = await postMusicu(payload),
-              let req0 = res["req_0"] as? [String: Any],
-              (req0["code"] as? Int ?? -1) == 0,
-              ((req0["data"] as? [String: Any])?["retCode"] as? Int ?? 0) == 0
-        else {
-            throw NSError(domain: "QQMusicAuth", code: -1, userInfo: [NSLocalizedDescriptionKey: adding ? "添加到 QQ 音乐歌单失败" : "从 QQ 音乐歌单移除失败"])
-        }
+        let activeCookies = records.first(where: { $0.uin == activeUin })?.cookies ?? [:]
+        try await writePlaylistSongs(
+            dirid: dirid,
+            tid: tid,
+            songIDs: validSongs,
+            adding: adding,
+            uin: activeUin,
+            cookies: activeCookies
+        )
         let pidStr = tid > 0 ? String(tid) : String(playlistID)
         if adding {
             invalidatePlaylistDetailCache(id: pidStr)
@@ -3026,31 +3170,163 @@ final class QQMusicAuth: ObservableObject {
         guard isLoggedIn, dirid > 0, !songIDs.isEmpty else {
             throw NSError(domain: "QQMusicAuth", code: -1, userInfo: [NSLocalizedDescriptionKey: "歌单或歌曲无效"])
         }
-        let vSongInfo: [[String: Any]] = songIDs.filter { $0 > 0 }.map { ["songId": $0, "songType": 0] }
-        let payload: [String: Any] = [
-            "comm": androidComm(),
-            "req_0": [
-                "module": "music.musicasset.PlaylistDetailWrite",
-                "method": add ? "AddSonglist" : "DelSonglist",
-                "param": [
-                    "dirId": dirid,
-                    "tid": tid,
-                    "bFmtUtf8": true,
-                    "v_songInfo": vSongInfo,
-                ],
-            ],
-        ]
-        guard let res = await postMusicu(payload),
-              let req0 = res["req_0"] as? [String: Any],
-              (req0["code"] as? Int ?? -1) == 0
-        else {
-            throw NSError(domain: "QQMusicAuth", code: -1, userInfo: [NSLocalizedDescriptionKey: add ? "添加到 QQ 音乐歌单失败" : "从 QQ 音乐歌单移除失败"])
+        let validSongs = songIDs.filter { $0 > 0 }
+        guard !validSongs.isEmpty else {
+            throw NSError(domain: "QQMusicAuth", code: -1, userInfo: [NSLocalizedDescriptionKey: "未找到可操作的歌曲"])
         }
+        let activeCookies = records.first(where: { $0.uin == activeUin })?.cookies ?? [:]
+        try await writePlaylistSongs(
+            dirid: dirid,
+            tid: Int(tid),
+            songIDs: validSongs,
+            adding: add,
+            uin: activeUin,
+            cookies: activeCookies
+        )
         if dirid == 201 {
-            for sid in songIDs {
+            for sid in validSongs {
                 if add { likedTrackIDs.insert(sid) } else { likedTrackIDs.remove(sid) }
             }
         }
+    }
+
+    private func writePlaylistSongs(dirid: Int,
+                                    tid: Int,
+                                    songIDs: [Int],
+                                    adding: Bool,
+                                    uin: String,
+                                    cookies: [String: String]) async throws {
+        let vSongInfo = songIDs.map { ["songId": $0, "songType": 0] }
+        let param: [String: Any] = [
+            "dirId": dirid,
+            "tid": tid,
+            "bFmtUtf8": true,
+            "v_songInfo": vSongInfo,
+        ]
+        let payload: [String: Any] = [
+            "comm": androidComm(uin: uin, cookies: cookies),
+            "req_0": [
+                "module": "music.musicasset.PlaylistDetailWrite",
+                "method": adding ? "AddSonglist" : "DelSonglist",
+                "param": param,
+            ],
+        ]
+        let appCookie = Self.appCookieHeader(uin: uin, cookies: cookies)
+        let webCookie = Self.buildCookieHeader(cookies)
+        let attempts: [(cookie: String?, ua: String)] = [
+            (appCookie.isEmpty ? nil : appCookie, "QQMusic 14090008(android 10)"),
+            (webCookie.isEmpty ? nil : webCookie, Self.apiUserAgent),
+        ]
+        var lastMessage: String?
+        for attempt in attempts {
+            let root: [String: Any]?
+            if let ck = attempt.cookie {
+                root = await Self.postMusicuRaw(payload, cookieHeader: ck, userAgent: attempt.ua)
+            } else {
+                root = await postMusicu(payload)
+            }
+            guard let root, let req0 = root["req_0"] as? [String: Any] else { continue }
+            let reqCode = req0["code"].map(Self.intValue) ?? -1
+            let data = req0["data"] as? [String: Any]
+            let retCode = data.map { Self.intValue($0["retCode"]) } ?? 0
+            if reqCode == 0 && retCode == 0 {
+                return
+            }
+            let msg = [
+                data?["msg"] as? String,
+                data?["errMsg"] as? String,
+                req0["msg"] as? String,
+            ].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
+            if let msg { lastMessage = msg }
+        }
+        let fallback = adding ? "添加到 QQ 音乐歌单失败" : "从 QQ 音乐歌单移除失败"
+        throw NSError(domain: "QQMusicAuth", code: -1, userInfo: [NSLocalizedDescriptionKey: lastMessage ?? fallback])
+    }
+
+    /// 同步 QQ 音乐自建歌单内歌曲顺序到官方服务器。
+    func reorderPlaylistTracks(dirid: Int, tid: String, songIDs: [Int]) async throws {
+        guard isLoggedIn, !activeUin.isEmpty else {
+            throw NSError(domain: "QQMusicAuth", code: -1, userInfo: [NSLocalizedDescriptionKey: "请先登录 QQ 音乐"])
+        }
+        let validSongs = songIDs.filter { $0 > 0 }
+        guard !validSongs.isEmpty else { return }
+        var resolvedDirId = dirid
+        if resolvedDirId <= 0 {
+            if let liked = likedPlaylist, liked.id == tid {
+                resolvedDirId = liked.dirid > 0 ? liked.dirid : 201
+            } else if let created = createdPlaylists.first(where: { $0.id == tid }), created.dirid > 0 {
+                resolvedDirId = created.dirid
+            }
+        }
+        guard resolvedDirId > 0 else {
+            throw NSError(domain: "QQMusicAuth", code: -1, userInfo: [NSLocalizedDescriptionKey: "未获取到有效的歌单 dirId，请先刷新歌单后重试"])
+        }
+        let tidInt = Int(tid) ?? 0
+        let activeCookies = records.first(where: { $0.uin == activeUin })?.cookies ?? [:]
+        let vSongInfo = validSongs.map { ["songId": $0, "songType": 0] }
+        let vSongPair = validSongs.enumerated().map { ["songId": $0.element, "songType": 0, "order": $0.offset + 1] }
+        let appCookie = Self.appCookieHeader(uin: activeUin, cookies: activeCookies)
+        let webCookie = Self.buildCookieHeader(activeCookies)
+        let attempts: [(cookie: String?, ua: String)] = [
+            (appCookie.isEmpty ? nil : appCookie, "QQMusic 14090008(android 10)"),
+            (webCookie.isEmpty ? nil : webCookie, Self.apiUserAgent),
+        ]
+        let variants: [(method: String, param: [String: Any])] = [
+            ("SeqSonglist", [
+                "dirId": resolvedDirId,
+                "tid": tidInt == resolvedDirId ? 0 : tidInt,
+                "bFmtUtf8": true,
+                "v_songInfo": vSongInfo,
+            ]),
+            ("SeqSonglist", [
+                "dirId": resolvedDirId,
+                "tid": tidInt == resolvedDirId ? 0 : tidInt,
+                "bFmtUtf8": true,
+                "v_songPair": vSongPair,
+            ]),
+            ("OrderSonglist", [
+                "dirId": resolvedDirId,
+                "tid": tidInt == resolvedDirId ? 0 : tidInt,
+                "bFmtUtf8": true,
+                "v_songInfo": vSongInfo,
+            ]),
+        ]
+        var lastMessage: String?
+        var lastCodes: String?
+        for variant in variants {
+            let payload: [String: Any] = [
+                "comm": androidComm(uin: activeUin, cookies: activeCookies),
+                "req_0": [
+                    "module": "music.musicasset.PlaylistDetailWrite",
+                    "method": variant.method,
+                    "param": variant.param,
+                ],
+            ]
+            for attempt in attempts {
+                let root: [String: Any]?
+                if let ck = attempt.cookie {
+                    root = await Self.postMusicuRaw(payload, cookieHeader: ck, userAgent: attempt.ua)
+                } else {
+                    root = await postMusicu(payload)
+                }
+                guard let root, let req0 = root["req_0"] as? [String: Any] else { continue }
+                let reqCode = req0["code"].map(Self.intValue) ?? -1
+                let data = req0["data"] as? [String: Any]
+                let retCode = data.map { Self.intValue($0["retCode"]) } ?? 0
+                if reqCode == 0 && retCode == 0 {
+                    return
+                }
+                lastCodes = "\(variant.method) code=\(reqCode), ret=\(retCode), dirId=\(resolvedDirId)"
+                let msg = [
+                    data?["msg"] as? String,
+                    data?["errMsg"] as? String,
+                    req0["msg"] as? String,
+                ].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
+                if let msg { lastMessage = msg }
+            }
+        }
+        let detail = lastMessage ?? (lastCodes.map { "QQ 音乐接口拒绝（\($0)）" } ?? "QQ 音乐歌单排序同步失败")
+        throw NSError(domain: "QQMusicAuth", code: -1, userInfo: [NSLocalizedDescriptionKey: detail])
     }
 
     /// Writes to another saved QQ account's playlist without switching the active session.
@@ -3067,27 +3343,40 @@ final class QQMusicAuth: ObservableObject {
         guard dirid > 0 || tid > 0 else {
             throw NSError(domain: "QQMusicAuth", code: -1, userInfo: [NSLocalizedDescriptionKey: "未找到该 QQ 音乐歌单目录编号"])
         }
-        let cookieHeader = Self.buildCookieHeader(credentials)
         let resolvedUin = uin.isEmpty ? Self.extractUin(from: credentials) : uin
-        let vSongInfo = validSongs.map { ["songId": $0, "songType": 0] }
-        let payload: [String: Any] = [
-            "comm": androidComm(uin: resolvedUin, cookies: credentials),
-            "req_0": [
-                "module": "music.musicasset.PlaylistDetailWrite",
-                "method": adding ? "AddSonglist" : "DelSonglist",
-                "param": [
-                    "dirId": dirid,
-                    "tid": tid == dirid ? 0 : tid,
-                    "bFmtUtf8": true,
-                    "v_songInfo": vSongInfo,
-                ],
-            ],
-        ]
-        guard let res = await postMusicu(payload, cookieOverride: cookieHeader.isEmpty ? nil : cookieHeader),
-              let req0 = res["req_0"] as? [String: Any],
-              (req0["code"] as? Int ?? -1) == 0 else {
-            throw NSError(domain: "QQMusicAuth", code: -1, userInfo: [NSLocalizedDescriptionKey: adding ? "添加到 QQ 音乐歌单失败" : "从 QQ 音乐歌单移除失败"])
+        var resolvedDirID = dirid
+        if resolvedDirID <= 0, tid > 0 {
+            let tidStr = String(tid)
+            if let base = await Self.postAppMusicu(
+                module: "music.musicasset.PlaylistBaseRead",
+                method: "GetPlaylistByUin",
+                param: ["uin": resolvedUin],
+                uin: resolvedUin,
+                cookies: credentials
+            ), let rawRows = base["v_playlist"] as? [[String: Any]] {
+                let rows = Self.playlistRows(from: rawRows)
+                if let match = rows.first(where: { $0.id == tidStr && $0.dirid > 0 }) {
+                    resolvedDirID = match.dirid
+                }
+            }
+            if resolvedDirID <= 0 {
+                let rows = await createdPlaylists(credentials: credentials, uin: resolvedUin)
+                if let match = rows.first(where: { $0.id == tidStr && $0.dirid > 0 }) {
+                    resolvedDirID = match.dirid
+                }
+            }
         }
+        guard resolvedDirID > 0 else {
+            throw NSError(domain: "QQMusicAuth", code: -1, userInfo: [NSLocalizedDescriptionKey: "未找到该 QQ 音乐歌单目录编号"])
+        }
+        try await writePlaylistSongs(
+            dirid: resolvedDirID,
+            tid: tid == resolvedDirID ? 0 : tid,
+            songIDs: validSongs,
+            adding: adding,
+            uin: resolvedUin,
+            cookies: credentials
+        )
     }
 
     func toggleLike(trackID: Int) async throws {

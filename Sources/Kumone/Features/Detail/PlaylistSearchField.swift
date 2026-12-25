@@ -63,12 +63,25 @@ private struct AnyuSearchField: View {
 private struct AppSearchField: ViewModifier {
     @Binding var text: String
     let placeholder: String
+    var autoFocus: Bool = false
     @AppStorage("customGlass") private var customGlass = false
     @State private var editing = false
+    @State private var searchPresented = false
 
     func body(content: Content) -> some View {
         if !customGlass {
-            content.searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: Text(LocalizedStringKey(placeholder)))
+            if #available(iOS 17.0, *) {
+                content
+                    .searchable(text: $text, isPresented: $searchPresented, placement: .navigationBarDrawer(displayMode: .always), prompt: Text(LocalizedStringKey(placeholder)))
+                    .onAppear {
+                        guard autoFocus, text.isEmpty else { return }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                            searchPresented = true
+                        }
+                    }
+            } else {
+                content.searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: Text(LocalizedStringKey(placeholder)))
+            }
         } else {
             content.safeAreaInset(edge: .top, spacing: 0) {
                 HStack(spacing: 8) {
@@ -82,13 +95,19 @@ private struct AppSearchField: ViewModifier {
                 }
                 .padding(.horizontal, 16).padding(.vertical, 6)
             }
+            .onAppear {
+                guard autoFocus, text.isEmpty else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                    editing = true
+                }
+            }
         }
     }
 }
 
 extension View {
-    func appSearchable(text: Binding<String>, prompt: String) -> some View {
-        modifier(AppSearchField(text: text, placeholder: prompt))
+    func appSearchable(text: Binding<String>, prompt: String, autoFocus: Bool = false) -> some View {
+        modifier(AppSearchField(text: text, placeholder: prompt, autoFocus: autoFocus))
     }
 }
 

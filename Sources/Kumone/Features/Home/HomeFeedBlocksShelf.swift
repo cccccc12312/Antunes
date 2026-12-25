@@ -105,17 +105,29 @@ struct HomeFeedBlocksShelf: View {
         Group {
             if grouping == .horizontal,
                let active = ordered.first(where: { $0 == selectedPlatform }) ?? ordered.first {
-                VStack(spacing: 0) {
-                    DiscoveryPlatformTabs(platforms: ordered.map(\.platform), selected: active.platform, label: "推荐平台") {
-                        selectedPlatform = HomeFeedBlock(rawValue: $0.rawValue)
+                let isIOS26 = ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 26
+                let tabs = DiscoveryPlatformTabs(platforms: ordered.map(\.platform), selected: active.platform, label: "推荐平台") {
+                    selectedPlatform = HomeFeedBlock(rawValue: $0.rawValue)
+                }
+                let scroll = ScrollView {
+                    VStack(spacing: 0) {
+                        embeddedHome(active.platform)
+                        PlayerClearanceSpacer()
                     }
-                    ScrollView {
-                        VStack(spacing: 0) {
-                            embeddedHome(active.platform)
-                            PlayerClearanceSpacer()
-                        }
+                }
+                .id(active)
+                if isIOS26 {
+                    // 仅限 iOS 26.x：用 safeAreaInset 保持 ScrollView 贴合导航栏；iOS 27+ 保持原样不动。
+                    scroll
+                        .safeAreaInset(edge: .top, spacing: 0) { tabs }
+                        #if os(iOS)
+                        .navigationBarTitleDisplayMode(.large)
+                        #endif
+                } else {
+                    VStack(spacing: 0) {
+                        tabs
+                        scroll
                     }
-                    .id(active)
                 }
             } else {
                 ScrollView {

@@ -55,6 +55,67 @@ struct ListSearchBar: View {
         .frame(height: 52)
     }
 }
+
+/// 悬浮在歌单 / 歌手 / 专辑页顶部的搜索条：纯 SwiftUI 实现并常驻在 overlay 内，
+/// 切换显示时只驱动 opacity 与 y 位移，避免 UISearchBar/Liquid Glass 挂载卡顿与末尾缩放跳动。
+struct FloatingCollectionSearchBar: View {
+    @Binding var text: String
+    var isActive: Bool
+    var placeholder = String(localized: "搜索歌曲")
+    var identifier = "likedSongsSearch"
+    let onCancel: () -> Void
+
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.secondary)
+            TextField(placeholder, text: $text)
+                .textFieldStyle(.plain)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .submitLabel(.search)
+                .focused($isFocused)
+                .accessibilityIdentifier(identifier)
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                    isFocused = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清空搜索")
+            }
+            Button("取消") {
+                isFocused = false
+                onCancel()
+            }
+            .font(.subheadline.weight(.medium))
+            .buttonStyle(.plain)
+            .padding(.horizontal, 8)
+            .frame(minHeight: 34)
+            .contentShape(Capsule())
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 8)
+        .frame(height: 44)
+        .compatGlass(interactive: false, in: Capsule())
+        .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
+        .onChange(of: isActive) { active in
+            isFocused = active
+        }
+        .onDisappear {
+            isFocused = false
+        }
+    }
+}
 #endif
 
 #if os(macOS)

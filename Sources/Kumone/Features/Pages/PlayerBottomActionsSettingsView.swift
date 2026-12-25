@@ -8,6 +8,18 @@ struct PlayerBottomActionsSettingsView: View {
     var body: some View {
         Form {
             Section {
+                Toggle(isOn: $settings.playerBottomLiquidButtons) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("液态按钮")
+                        Text("关闭后回到之前的扁平化背景")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityIdentifier("playerBottomLiquidButtonsToggle")
+            }
+
+            Section {
                 ForEach(Array(actions.enumerated()), id: \.element) { index, action in
                     HStack(spacing: 12) {
                         Image(systemName: action.systemImage)

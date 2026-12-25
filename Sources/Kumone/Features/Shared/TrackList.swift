@@ -536,12 +536,14 @@ private struct GlassContextMenu<Actions: View>: ViewModifier {
             content
         } else if customGlass {
             let trigger = menuTrigger(content)
-            if #available(iOS 26.0, *), songMenu {
-                // 系统 sheet 在透明背景之外仍有液态玻璃边框，单曲操作使用独立透明容器。
+            if #available(iOS 18.0, *) {
+                // 使用独立透明容器并清除系统 dimming 层，仅弹出操作列表本身，上方与周围不留黑色遮罩。
                 trigger.fullScreenCover(isPresented: $showing, onDismiss: finishMenu) {
                     GeometryReader { geometry in
                         ZStack(alignment: .bottom) {
-                            Color.black.opacity(0.22).ignoresSafeArea()
+                            Color.clear
+                                .contentShape(Rectangle())
+                                .ignoresSafeArea()
                                 .onTapGesture { showing = false }
                                 .accessibilityHidden(true)
                             panel
@@ -550,13 +552,14 @@ private struct GlassContextMenu<Actions: View>: ViewModifier {
                                                          geometry.size.height - 24)))
                                 .background {
                                     AnyuGlassSurface(shape: RoundedRectangle(cornerRadius: 28, style: .continuous),
-                                                     minimumStrength: 0.82)
+                                                     minimumStrength: songMenu ? 0.82 : 0.72)
                                 }
                                 .padding(12)
                                 .accessibilityAction(.escape) { showing = false }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     }
+                    .background(ClearPresentationBackdrop())
                     .presentationBackground(.clear)
                 }
             } else {
@@ -572,6 +575,7 @@ private struct GlassContextMenu<Actions: View>: ViewModifier {
                     }
                     .presentationDetents([.height(menuHeight), .large])
                     .presentationDragIndicator(.hidden)
+                    .modifier(UndimmedSheetBackdrop())
                 }
             }
         } else if opensOnTap {
@@ -1406,7 +1410,8 @@ struct AddToPlaylistSheet: View {
     private var centeredPanel: some View {
         GeometryReader { geometry in
             ZStack {
-                Color.black.opacity(0.18)
+                Color.clear
+                    .contentShape(Rectangle())
                     .ignoresSafeArea()
                     .onTapGesture {
                         guard !isBusy else { return }
@@ -1428,6 +1433,7 @@ struct AddToPlaylistSheet: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .background(ClearPresentationBackdrop())
     }
     #endif
 
@@ -1807,6 +1813,56 @@ private struct PlaylistCreateGlass: ViewModifier {
             content.appGlassEffect(.regular.tint(.blue).interactive(), in: shape, tint: .blue)
         } else {
             content.appMaterial(Color.blue, in: shape, tint: .blue)
+        }
+    }
+}
+
+/// 清除 UIKit `fullScreenCover` 呈现容器自带的全屏半透明黑色 dimming 遮罩，
+/// 仅保留弹窗列表本身的自建玻璃背景。
+private struct ClearPresentationBackdrop: UIViewRepresentable {
+    func makeUIView(context: Context) -> ClearView { ClearView() }
+    func updateUIView(_ uiView: ClearView, context: Context) { uiView.clearBackdrop() }
+
+    final class ClearView: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            clearBackdrop()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            clearBackdrop()
+        }
+
+        func clearBackdrop() {
+            backgroundColor = .clear
+            var host: UIResponder? = next
+            while let current = host {
+                if let vc = current as? UIViewController {
+                    vc.view.backgroundColor = .clear
+                    if let container = vc.presentationController?.containerView {
+                        container.backgroundColor = .clear
+                        for sub in container.subviews where sub !== vc.view {
+                            if String(describing: type(of: sub)).contains("Dimming")
+                                || sub.backgroundColor != nil {
+                                sub.backgroundColor = .clear
+                            }
+                        }
+                    }
+                    break
+                }
+                host = current.next
+            }
+        }
+    }
+}
+
+private struct UndimmedSheetBackdrop: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 16.4, *) {
+            content.presentationBackgroundInteraction(.enabled)
+        } else {
+            content
         }
     }
 }

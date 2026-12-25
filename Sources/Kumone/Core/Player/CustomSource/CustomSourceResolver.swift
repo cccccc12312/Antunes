@@ -367,8 +367,8 @@ enum CustomSourceResolver {
             await MainActor.run { CustomSourceStore.shared.clearPlaybackFailure(id: sourceID) }
             guard let url = LXScriptRuntime.url(address), url.host != nil,
                   ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { continue }
-            guard let probed = try? await audioFile(at: url, durationMS: track.durationMS),
-                  let resolved = probeCandidate(url: url, token: token, track: track, sourceID: sourceID,
+            let probed = try? await audioFile(at: url, durationMS: track.durationMS)
+            guard let resolved = probeCandidate(url: url, token: token, track: track, sourceID: sourceID,
                                                 sourceName: sourceName, platform: platform,
                                                 audioResult: probed, allowUnprobedFallback: true) else { continue }
             rows.append(resolved)

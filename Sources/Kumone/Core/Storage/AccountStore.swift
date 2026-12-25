@@ -533,6 +533,7 @@ final class AccountStore: ObservableObject {
         QQMusicAuth.shared.deactivateForSwitch()
         ExtraPlatformAuthStore.shared.deactivateForSwitch()
         Theme.activePlatform = .netease
+        HomeFeedBlock.enablePlatformForNewAccount(.netease)
         MusicProviderContext.shared.bump()
         bootstrapGeneration += 1
         PlayerService.shared.suspendForAccountChange()

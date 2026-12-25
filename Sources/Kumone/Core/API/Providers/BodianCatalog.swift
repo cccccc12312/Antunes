@@ -161,10 +161,19 @@ extension BodianMusicAPI {
         }
     }
 
-    func aiPlaylist(index: Int, passRecName: String) async throws -> (title: String, subtitle: String, songs: [ProviderSong]) {
-        let data = try await data("service/home/aiPlaylistDetail", [("index", String(index)), ("passRecName", passRecName)])
-        return (Self.string(data["title"]), Self.string(data["subTitle"]),
-                (data["musicList"] as? [[String: Any]] ?? []).compactMap(Self.song))
+    func aiPlaylist(index: Int, passRecName: String,
+                    account: [String: String]? = nil) async throws -> (title: String, subtitle: String, songs: [ProviderSong]) {
+        let data = try await data(
+            "service/home/aiPlaylistDetail",
+            [("index", String(index)), ("passRecName", passRecName)],
+            account: account,
+            signed: true
+        )
+        let rawList = (data["musicList"] as? [[String: Any]])
+            ?? (data["list"] as? [[String: Any]])
+            ?? (data["songs"] as? [[String: Any]])
+            ?? []
+        return (Self.string(data["title"]), Self.string(data["subTitle"]), rawList.compactMap(Self.song))
     }
 
     // MARK: Playlist editing

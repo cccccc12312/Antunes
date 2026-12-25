@@ -353,18 +353,21 @@ final class SettingsManager: ObservableObject {
         static let sectionOrderV2Migrated = "settings.sectionOrderV2Migrated"
         static let localPlaylistsInLibraryMigrated = "settings.localPlaylistsInLibraryMigrated"
         static let showSearch = "settings.showSearch"
+        static let searchAutoKeyboard = "settings.searchAutoKeyboard"
         static let showLikedInCreated = "settings.showLikedInCreatedPlaylists"
         static let searchOffMigrated = "settings.searchOffMigrated"
         static let showLikedInCreatedMigrated = "settings.showLikedInCreatedMigrated"
         static let nowPlayingMode = "settings.nowPlayingMode"
         static let landscapeNowPlayingStyle = "settings.landscapeNowPlayingStyle"
         static let motionCoverEnabled = "player.motionCoverEnabled"
+        static let motionCoverAndSystemLyricsDefaultOnMigrated = "settings.motionCoverAndSystemLyricsDefaultOnMigrated"
         static let lockScreenArtworkEnabled = "player.lockScreenArtworkEnabled"
         #if os(iOS)
         static let systemPlayerLyricsEnabled = "player.systemPlayerLyricsEnabled"
         #endif
         static let appleMusicPlayerEnabled = "player.appleMusicPlayerEnabled"
         static let playerBottomActions = "player.bottomActions"
+        static let playerBottomLiquidButtons = "player.bottomLiquidButtons"
         static let openAlbumOnArtworkClick = "settings.openAlbumOnArtworkClick"
         static let showTranslation = "settings.showLyricsTranslation"
         static let showRomaji = "settings.showLyricsRomaji"  // migrated to `annotation`
@@ -523,6 +526,10 @@ final class SettingsManager: ObservableObject {
 
     @Published var showSearch: Bool {
         didSet { UserDefaults.standard.set(showSearch, forKey: Keys.showSearch) }
+    }
+
+    @Published var searchAutoKeyboard: Bool {
+        didSet { UserDefaults.standard.set(searchAutoKeyboard, forKey: Keys.searchAutoKeyboard) }
     }
 
     /// 漫游板块。和其他板块一样可以在设置里关掉；全关时底栏退回「我的」。
@@ -704,6 +711,9 @@ final class SettingsManager: ObservableObject {
             }
             UserDefaults.standard.set(normalized.map(\.rawValue), forKey: Keys.playerBottomActions)
         }
+    }
+    @Published var playerBottomLiquidButtons: Bool {
+        didSet { UserDefaults.standard.set(playerBottomLiquidButtons, forKey: Keys.playerBottomLiquidButtons) }
     }
 
     /// 歌词字号倍率。1 是设计基准，拖动条在 `lyricsScaleRange` 内无级调整。
@@ -1211,6 +1221,7 @@ final class SettingsManager: ObservableObject {
         }
         let vSearch = defaults.object(forKey: Keys.showSearch) as? Bool ?? false
         showSearch = vSearch
+        searchAutoKeyboard = defaults.object(forKey: Keys.searchAutoKeyboard) as? Bool ?? false
         // 新默认：竖屏「渐变封面柔和」、横屏「Cover Flow」。
         // 老安装这两个键已有值（多为 classic），只改默认值不会生效，这里一次性摆正；
         // 各账号的板块快照里也存着这两项，一并改写，否则切账号会被旧快照覆盖回去。
@@ -1379,14 +1390,23 @@ final class SettingsManager: ObservableObject {
             max(defaults.object(forKey: Keys.uiFontScale) as? Double ?? 1, Self.uiFontScaleRange.lowerBound),
             Self.uiFontScaleRange.upperBound
         )
-        motionCoverEnabled = defaults.object(forKey: Keys.motionCoverEnabled) as? Bool ?? false
+        // 用户要求「动态封面」与「系统播放器歌词」默认开启；老安装一次性迁移为开启，用户后续仍可在设置里手动关闭。
+        // 回滚：移除 Keys.motionCoverAndSystemLyricsDefaultOnMigrated 并将 motionCoverEnabled 默认值恢复为 false。
+        if defaults.object(forKey: Keys.motionCoverAndSystemLyricsDefaultOnMigrated) == nil {
+            defaults.set(true, forKey: Keys.motionCoverEnabled)
+            #if os(iOS)
+            defaults.set(true, forKey: Keys.systemPlayerLyricsEnabled)
+            #endif
+            defaults.set(true, forKey: Keys.motionCoverAndSystemLyricsDefaultOnMigrated)
+        }
+        motionCoverEnabled = defaults.object(forKey: Keys.motionCoverEnabled) as? Bool ?? true
         lockScreenArtworkEnabled = defaults.object(forKey: Keys.lockScreenArtworkEnabled) as? Bool ?? false
         #if os(iOS)
-        // 没有保存过选择时沿用原来的系统歌词显示行为。
         systemPlayerLyricsEnabled = defaults.object(forKey: Keys.systemPlayerLyricsEnabled) as? Bool ?? true
         #endif
         appleMusicPlayerEnabled = defaults.object(forKey: Keys.appleMusicPlayerEnabled) as? Bool ?? false
         playerBottomActions = PlayerBottomAction.normalize(defaults.stringArray(forKey: Keys.playerBottomActions) ?? [])
+        playerBottomLiquidButtons = defaults.object(forKey: Keys.playerBottomLiquidButtons) as? Bool ?? true
         lyricsScale = min(
             max(defaults.object(forKey: Keys.lyricsScale) as? Double ?? 1, Self.lyricsScaleRange.lowerBound),
             Self.lyricsScaleRange.upperBound

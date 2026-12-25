@@ -4,6 +4,17 @@ import CarPlay
 import UIKit
 @testable import KumoneCore
 
+@Suite("CarPlay installation capabilities")
+@MainActor struct CarPlayAccessTests {
+    @Test func sceneAndSignatureAreIndependent() {
+        #expect(CarPlayAccess.resolve(hasScene: true, entitlement: true) == .available)
+        #expect(CarPlayAccess.resolve(hasScene: true, entitlement: false) == .unauthorized)
+        #expect(CarPlayAccess.resolve(hasScene: true, entitlement: nil) == .unknown)
+        #expect(CarPlayAccess.resolve(hasScene: false, entitlement: true) == .missingScene)
+        #expect(CarPlayAccess.resolve(hasScene: false, entitlement: false) == .missingScene)
+    }
+}
+
 @Suite("CarPlay personal content cache")
 @MainActor struct CarPlayPersonalContentTests {
     @Test func reconnectUsesCachedListsIncludingEmptyResults() async {

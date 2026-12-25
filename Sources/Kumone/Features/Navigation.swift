@@ -83,6 +83,88 @@ extension EnvironmentValues {
     }
 }
 
+/// 记录正在主页/精选页预加载等待进入的歌单/专辑目标，用于驱动对应卡片的呼吸动画。
+@MainActor
+final class PreloadingDestinationStore: ObservableObject {
+    static let shared = PreloadingDestinationStore()
+    static let dipDuration: TimeInterval = 0.14
+    static let halfCycleDuration: TimeInterval = 0.56
+
+    @Published var activeDestination: Destination?
+    private var startedAt: TimeInterval?
+
+    func begin(_ destination: Destination) {
+        activeDestination = destination
+        startedAt = ProcessInfo.processInfo.systemUptime
+    }
+
+    func clear(ifMatching destination: Destination? = nil) {
+        if let destination, activeDestination != destination { return }
+        activeDestination = nil
+        startedAt = nil
+    }
+
+    /// 若当前正在播放呼吸动画，则等待本轮呼吸走完（到达最小→最大的最高点）再返回，避免打断动画。
+    func waitForCurrentCyclePeak(ifMatching destination: Destination) async {
+        guard activeDestination == destination, let startedAt else { return }
+        let elapsed = max(0, ProcessInfo.processInfo.systemUptime - startedAt)
+        let firstPeak = Self.dipDuration + Self.halfCycleDuration
+        let fullCycle = Self.halfCycleDuration * 2
+        let remaining: TimeInterval
+        if elapsed <= firstPeak {
+            remaining = firstPeak - elapsed
+        } else {
+            let cycles = ceil((elapsed - firstPeak) / fullCycle)
+            remaining = max(0, firstPeak + cycles * fullCycle - elapsed)
+        }
+        if remaining > 0.01 {
+            try? await Task.sleep(for: .milliseconds(Int((remaining * 1000).rounded())))
+        }
+    }
+}
+
+struct PlaylistPreloadBreathingModifier: ViewModifier {
+    let destination: Destination
+    @ObservedObject private var store = PreloadingDestinationStore.shared
+    @State private var scale: CGFloat = 1.0
+
+    private var isLoading: Bool {
+        store.activeDestination == destination
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(scale)
+            .onChange(of: isLoading) { loading in
+                if loading {
+                    withAnimation(.easeInOut(duration: PreloadingDestinationStore.dipDuration)) {
+                        scale = 0.95
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + PreloadingDestinationStore.dipDuration) {
+                        guard store.activeDestination == destination else { return }
+                        withAnimation(.easeInOut(duration: PreloadingDestinationStore.halfCycleDuration).repeatForever(autoreverses: true)) {
+                            scale = 1.035
+                        }
+                    }
+                } else {
+                    withAnimation(.spring(response: 0.26, dampingFraction: 0.82)) {
+                        scale = 1.0
+                    }
+                }
+            }
+            .onDisappear {
+                scale = 1.0
+            }
+    }
+}
+
+extension View {
+    /// 点击歌单后、进入前的等待期间，给歌单卡片加上放大缩小的呼吸动画。
+    func playlistPreloadBreathing(for destination: Destination) -> some View {
+        modifier(PlaylistPreloadBreathingModifier(destination: destination))
+    }
+}
+
 struct PlayerChromeModifier: ViewModifier {
     @EnvironmentObject private var player: PlayerService
     let geometry: MainColumnGeometry

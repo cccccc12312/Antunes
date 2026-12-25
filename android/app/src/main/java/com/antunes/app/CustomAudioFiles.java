@@ -71,6 +71,19 @@ final class CustomAudioFiles {
     }
 
     // A playback/download lease keeps its file until the last reader closes it.
+    void evictTrack(long trackId) {
+        synchronized (recent) {
+            var entries = recent.entrySet().iterator();
+            while (entries.hasNext()) {
+                var item = entries.next();
+                if (item.getKey().track() != trackId) continue;
+                entries.remove();
+                item.getValue().discard();
+            }
+        }
+    }
+
+    // A playback/download lease keeps its file until the last reader closes it.
     void clearCachedAudio(String activePath) {
         synchronized (recent) {
             var entries = recent.values().iterator();

@@ -147,6 +147,40 @@ actor CustomSourceAudioFiles {
 
     enum ClearResult { case busy, cleared, inUse }
 
+    /// 歌曲已转存为本地离线下载后，清理该曲在自定义音源缓存目录下的副本，避免占用双份空间。
+    func evict(trackID: Int) {
+        let fm = FileManager.default
+        let matchingKeys = Set(recent.keys.filter { $0.trackID == trackID })
+            .union(living.keys.filter { $0.trackID == trackID })
+            .union(order.filter { $0.trackID == trackID })
+        for key in matchingKeys {
+            let base = baseName(key)
+            for ext in ["flac", "m4a", "mp3", "json"] {
+                try? fm.removeItem(at: directory.appendingPathComponent(base + "." + ext))
+            }
+            if let clip = recent.removeValue(forKey: key) ?? living[key]?.clip {
+                try? fm.removeItem(at: clip.url)
+            }
+            living[key] = nil
+        }
+        order.removeAll { $0.trackID == trackID }
+        issued.removeAll { $0.clip == nil }
+
+        // 兜底清理历史启动落盘、尚未载入内存索引的同曲缓存文件。
+        if let files = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+            for file in files where file.pathExtension == "json" {
+                guard let data = try? Data(contentsOf: file),
+                      let meta = try? JSONDecoder().decode(StoredMeta.self, from: data),
+                      meta.descriptor.identity.trackID == trackID else { continue }
+                let stem = file.deletingPathExtension().lastPathComponent
+                try? fm.removeItem(at: file)
+                for ext in ["flac", "m4a", "mp3"] {
+                    try? fm.removeItem(at: directory.appendingPathComponent(stem + "." + ext))
+                }
+            }
+        }
+    }
+
     /// User-initiated only. Include old sessions and orphaned files, not just the LRU.
     func clearUnused() throws -> ClearResult {
         guard transfers == 0 else { return .busy }

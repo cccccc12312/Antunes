@@ -364,7 +364,10 @@ final class SearchViewModel: ObservableObject {
 
         if targetScope == .aggregate {
             let active = await MainActor.run { AccountStore.shared.activePlatform }
-            let priority = [active] + MusicPlatform.allCases.filter { $0 != active }
+            let enabled = HomeFeedBlock.currentEnabledPlatforms(active: active)
+            let priority = enabled.contains(active)
+                ? [active] + enabled.filter { $0 != active }
+                : enabled
             switch tab {
             case .all:
                 async let s = AggregateSearchEngine.search(query: trimmed, kind: .songs, limit: 10, priorityOrder: priority)
@@ -495,6 +498,8 @@ struct SearchView: View {
     @StateObject private var model: SearchViewModel
     @State private var searchText: String = ""
     @EnvironmentObject private var account: AccountStore
+    @AppStorage(HomeFeedBlock.blocksKey) private var homeFeedBlocks = ""
+    @AppStorage(HomeFeedBlock.orderKey) private var homeFeedOrder = HomeFeedBlock.defaultOrder
     @ObservedObject private var qqAuth = QQMusicAuth.shared
     @ObservedObject private var extraAuth = ExtraPlatformAuthStore.shared
     @Environment(\.closeSearch) private var closeSearch
@@ -507,6 +512,28 @@ struct SearchView: View {
     }
     #endif
 
+    private var enabledPlatforms: [MusicPlatform] {
+        HomeFeedBlock.enabledPlatforms(
+            blocks: homeFeedBlocks,
+            order: homeFeedOrder,
+            active: account.activePlatform
+        )
+    }
+
+    private func syncEnabledPlatforms() {
+        let platforms = enabledPlatforms
+        if case .platform(let current) = model.scope, !platforms.contains(current) {
+            model.setScope(.aggregate)
+        }
+        if !platforms.contains(model.hotSearchPlatform) {
+            let fallback = platforms.contains(account.activePlatform)
+                ? account.activePlatform
+                : (platforms.first ?? account.activePlatform)
+            model.selectHotPlatform(fallback)
+        }
+    }
+
+   
     init(query: String) {
         _model = StateObject(wrappedValue: SearchViewModel(query: query, platform: AccountStore.shared.activePlatform))
         _searchText = State(initialValue: query)
@@ -521,7 +548,7 @@ struct SearchView: View {
         // Keep the field pinned under the title. The default drawer collapses
         // until the page scrolls, and the empty search page has nothing to
         // scroll, so the field stayed hidden on the iPhone Search tab.
-        .appSearchable(text: $searchText, prompt: "搜索歌曲、歌手、专辑、歌单")
+        .appSearchable(text: $searchText, prompt: "搜索歌曲、歌手、专辑、歌单", autoFocus: SettingsManager.shared.searchAutoKeyboard)
         .onAppear { reloadHistory() }
         .onDisappear { pendingHistory?.cancel() }
         .onChange(of: historyKey) { _ in
@@ -569,8 +596,18 @@ struct SearchView: View {
             }
         }
         #endif
+        .onAppear {
+            syncEnabledPlatforms()
+        }
+        .onChange(of: enabledPlatforms) { _ in
+            syncEnabledPlatforms()
+            if model.scope == .aggregate, !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Task { await model.load(tab: model.tab) }
+            }
+        }
         .onChange(of: account.activePlatform) { newPlatform in
             model.syncDefaultPlatform(newPlatform)
+            syncEnabledPlatforms()
         }
         .task(id: LoadKey(tab: model.tab, scope: model.scope)) {
             await model.load(tab: model.tab)
@@ -641,7 +678,7 @@ struct SearchView: View {
     }
 
     private var platformPicker: some View {
-        let scopes: [SearchScope] = [.aggregate] + MusicPlatform.allCases.map { .platform($0) }
+        let scopes: [SearchScope] = [.aggregate] + enabledPlatforms.map { .platform($0) }
         return HStack(spacing: 5) {
             ForEach(scopes) { scopeItem in
                 let selected = model.scope == scopeItem
@@ -771,7 +808,7 @@ struct SearchView: View {
             .padding(.top, 8)
 
             HStack(spacing: 6) {
-                ForEach(MusicPlatform.allCases) { item in
+                ForEach(enabledPlatforms) { item in
                     let selected = model.hotSearchPlatform == item
                     Button {
                         model.selectHotPlatform(item)

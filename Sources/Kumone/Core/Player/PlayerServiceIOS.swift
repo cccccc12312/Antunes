@@ -180,8 +180,8 @@ final class PlayerService: ObservableObject {
                 // FLAC 分支有自己的时钟；AVPlayer 没有 currentItem 时 time 会停在旧值，
                 // 两个时钟同时写 progress 就是「进度条在两首歌之间闪」。
                 guard self.flacPlayer == nil else { return }
-                // 切歌窗口里 engine 还挂在上一首上，这时候采时间会把进度条拽回去。
-                guard !self.isSwitchingTrack else { return }
+                // 切歌窗口里 engine 还挂在上一首上，这时候采时间会把进度条拽回去；暂停态不再推进进度。
+                guard !self.isSwitchingTrack, self.isPlaying else { return }
                 let rawSeconds = time.seconds
                 guard rawSeconds.isFinite else { return }
                 let seconds = self.duration > 0 ? min(max(0, rawSeconds), self.duration) : max(0, rawSeconds)
@@ -430,6 +430,8 @@ final class PlayerService: ObservableObject {
             cancelStallCheck()
             cancelResolveWatchdog()
             endBackgroundTransitionTask()
+            engine.pause()
+            flacPlayer?.pause()
             if isPlaying {
                 // The system already silenced us; sync our state and UI.
                 isPlaying = false
@@ -2214,7 +2216,7 @@ final class PlayerService: ObservableObject {
         timer.schedule(deadline: .now() + 0.2, repeating: 0.2, leeway: .milliseconds(50))
         timer.setEventHandler { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, let player = self.flacPlayer else { return }
+                guard let self, self.isPlaying, let player = self.flacPlayer else { return }
                 player.pollCompletionIfNeeded()
                 guard self.flacPlayer === player, !self.isScrubbing else { return }
                 let seconds = player.position

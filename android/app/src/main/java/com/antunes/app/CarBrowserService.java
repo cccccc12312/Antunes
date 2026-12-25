@@ -323,7 +323,7 @@ public final class CarBrowserService extends MediaBrowserService {
                     Arrays.sort(files, Comparator.comparingLong(File::lastModified).reversed());
                     for (File file : files) {
                         String name = file.getName();
-                        OfflineDownload.Entry entry = OfflineDownload.read(dir,name.substring(0,name.length()-5),scope);
+                        OfflineDownload.Entry entry = OfflineDownload.read(this,dir,name.substring(0,name.length()-5),scope);
                         if (entry != null) tracks.put(entry.metadata());
                     }
                 }

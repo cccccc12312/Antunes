@@ -46,6 +46,8 @@ struct QQPlaylistDetailView: View {
     @State private var isSelecting = false
     @State private var selectedIDs: Set<Int> = []
     @State private var manualOrder: [Int] = []
+    @State private var reorderSyncTask: Task<Void, Never>?
+    @State private var preReorderTracks: [Track]?
     @State private var addSelectionToPlaylist = false
     @State private var locateTrackID: Int?
     @State private var locateRequest = 0
@@ -147,7 +149,8 @@ struct QQPlaylistDetailView: View {
         _descriptionText = State(initialValue: liked ? auth.localPlaylistDescription(playlistID: playlist.id) : (cached?.description ?? ""))
         _isSubscribed = State(initialValue: auth.collectedPlaylists.contains { $0.id == playlist.id })
         let orderKey = Self.manualOrderKey(uin: accountUinOverride ?? auth.uin, playlistID: playlist.id)
-        _manualOrder = State(initialValue: UserDefaults.standard.array(forKey: orderKey) as? [Int] ?? [])
+        UserDefaults.standard.removeObject(forKey: orderKey)
+        _manualOrder = State(initialValue: [])
     }
 
     private static func manualOrderKey(uin: String, playlistID: String) -> String {
@@ -164,16 +167,40 @@ struct QQPlaylistDetailView: View {
     }
 
     private func moveTrack(_ id: Int, relativeTo target: Int, after: Bool) {
-        guard id != target, !isLoading else { return }
+        guard id != target, !isLoading, isOwnPlaylist else { return }
         let current = orderedTracks
         guard let from = current.firstIndex(where: { $0.id == id }) else { return }
-        var order = current.map(\.id)
-        order.remove(at: from)
-        guard let index = order.firstIndex(of: target) else { return }
-        order.insert(id, at: index + (after ? 1 : 0))
+        var nextTracks = current
+        let moved = nextTracks.remove(at: from)
+        guard let index = nextTracks.firstIndex(where: { $0.id == target }) else { return }
+        nextTracks.insert(moved, at: index + (after ? 1 : 0))
+        let order = nextTracks.map(\.id)
         guard order != current.map(\.id) else { return }
-        manualOrder = order
-        UserDefaults.standard.set(order, forKey: Self.manualOrderKey(uin: accountUinOverride ?? qqAuth.uin, playlistID: playlist.id))
+        if preReorderTracks == nil { preReorderTracks = tracks }
+        manualOrder = []
+        UserDefaults.standard.removeObject(forKey: Self.manualOrderKey(uin: accountUinOverride ?? qqAuth.uin, playlistID: playlist.id))
+        tracks = nextTracks
+        let dirid = effectiveDirID
+        let tid = playlist.id
+        reorderSyncTask?.cancel()
+        reorderSyncTask = Task {
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard !Task.isCancelled else { return }
+            do {
+                try await qqAuth.reorderPlaylistTracks(dirid: dirid, tid: tid, songIDs: order)
+                await MainActor.run {
+                    preReorderTracks = nil
+                }
+            } catch {
+                await MainActor.run {
+                    if let rollback = preReorderTracks {
+                        tracks = rollback
+                        preReorderTracks = nil
+                    }
+                    ToastCenter.shared.show("歌单排序同步失败：\(error.localizedDescription)")
+                }
+            }
+        }
     }
 
     private var isLandscape: Bool {
@@ -234,11 +261,16 @@ struct QQPlaylistDetailView: View {
                 }
                 GlassToolbarItem {
                     Button {
-                        withAnimation(AppAnimation.standard) {
+                        if showsGradient {
                             showSearch.toggle()
                             if !showSearch { filterText = "" }
+                        } else {
+                            withAnimation(AppAnimation.standard) {
+                                showSearch.toggle()
+                                if !showSearch { filterText = "" }
+                            }
+                            searchFocused = showSearch
                         }
-                        searchFocused = showSearch
                     } label: {
                         Image(systemName: "magnifyingglass")
                     }
@@ -344,12 +376,12 @@ struct QQPlaylistDetailView: View {
                 favorite: (!isOwnPlaylist && !playlist.isToplist) ? { toggleFavorite() } : nil,
                 shuffle: playShuffled,
                 search: {
-                    withAnimation(AppAnimation.standard) {
-                        showSearch.toggle()
-                        if !showSearch { filterText = "" }
-                    }
-                    searchFocused = showSearch
-                }
+                    showSearch.toggle()
+                    if !showSearch { filterText = "" }
+                },
+                floatingSearchText: $filterText,
+                floatingSearchActive: $showSearch,
+                floatingSearchPlaceholder: "搜索歌单内歌曲"
             ) {
                 if isSelecting {
                     selectionBar
@@ -370,11 +402,6 @@ struct QQPlaylistDetailView: View {
                 }
             } rows: {
                 VStack(alignment: .leading, spacing: 12) {
-                    if showSearch {
-                        PlaylistSearchField(text: $filterText, isFocused: $searchFocused, placeholder: "搜索歌单内歌曲")
-                            .padding(.horizontal, 16)
-                            .padding(.top, 4)
-                    }
                     trackListBody(displayed: displayed)
                 }
                 .id("playlistTop")
@@ -448,7 +475,7 @@ struct QQPlaylistDetailView: View {
                 .frame(minHeight: 200)
         } else {
             #if os(iOS)
-            let move: ((Int, Int, Bool) -> Void)? = isSelecting && !isLoading
+            let move: ((Int, Int, Bool) -> Void)? = isSelecting && isOwnPlaylist && !isLoading
                 ? { moveTrack($0, relativeTo: $1, after: $2) } : nil
             #else
             let move: ((Int, Int, Bool) -> Void)? = nil

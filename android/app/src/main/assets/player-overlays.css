@@ -73,8 +73,8 @@
 .np-am-util-btn{width:40px;height:40px;border-radius:10px;display:grid;place-items:center;color:rgba(255,255,255,.72)}
 .np-am-util-btn svg{width:20px;height:20px}
 .np-am-panel-buttons{display:flex;align-items:center;gap:8px}
-.np-am-panel-btn{width:44px;height:44px;border-radius:10px;display:grid;place-items:center;color:rgba(255,255,255,.68);transition:background-color .2s ease,color .2s ease}
-.np-am-panel-btn.active{background:rgba(255,255,255,.16);color:#fff}
+.np-am-panel-btn{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;color:rgba(255,255,255,.68);transition:background-color .2s ease,color .2s ease}
+.np-am-panel-btn.active{background:rgba(255,255,255,.18);color:#fff}
 .np-am-panel-btn svg{width:21px;height:21px}
 .np-am-panel-scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:8px 0}
 .np-am-queue-head{display:flex;align-items:center;justify-content:space-between;padding:4px 4px 10px;font-size:.8125rem;color:rgba(255,255,255,.75)}
@@ -187,7 +187,7 @@
 .popover.context-menu .menu-action:active{background:rgba(120,120,128,.16);opacity:1}
 .popover.context-menu .menu-action.danger{color:#ff3b30!important}
 .popover.context-menu .context-menu-divider{height:1px;border:0;margin:7px 1.25rem;background:rgba(60,60,67,.16)}
-.context-menu-scrim{background:rgba(0,0,0,.26)}
+.context-menu-scrim{background:transparent}
 [data-glass=native] .popover.context-menu{background:rgba(249,246,247,.62);-webkit-backdrop-filter:blur(34px) saturate(180%);backdrop-filter:blur(34px) saturate(180%)}
 [data-glass=frost] .popover.context-menu{background:rgba(249,246,247,.7);-webkit-backdrop-filter:blur(24px) saturate(160%);backdrop-filter:blur(24px) saturate(160%)}
 [data-glass=clear] .popover.context-menu{background:rgba(249,246,247,.46);-webkit-backdrop-filter:blur(18px) saturate(160%);backdrop-filter:blur(18px) saturate(160%)}
@@ -311,3 +311,19 @@ html:has(#page[style*="tab-page"]) #chrome{view-transition-name:tab-chrome}
 ::view-transition-group(tab-chrome){z-index:2;animation:none}
 ::view-transition-old(tab-chrome){display:none}
 ::view-transition-new(tab-chrome){animation:none}
+
+/* 阅读面板统一磨砂底色，关闭玻璃时保持原实色模式。 */
+:root[data-glass]:not([data-glass=off]) :is(.popover.context-menu,.comments-card,.play-panel.queue-panel){
+  background:rgba(249,247,248,.84);
+  -webkit-backdrop-filter:blur(24px) saturate(150%);
+  backdrop-filter:blur(24px) saturate(150%);
+}
+:root[data-theme=dark][data-glass]:not([data-glass=off]) :is(.popover.context-menu,.comments-card,.play-panel.queue-panel){
+  background:rgba(32,32,38,.86);
+}
+:root[data-glass]:not([data-glass=off]) .now-playing :is(.np-page.np-comments,.np-am-panel-scroll){
+  background:rgba(28,28,34,.82);
+  border-radius:24px;
+  -webkit-backdrop-filter:blur(20px);
+  backdrop-filter:blur(20px);
+}

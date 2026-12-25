@@ -871,6 +871,20 @@ enum MusicAPI {
         }
     }
 
+    /// 同步自建歌单内歌曲顺序到官方服务器（网易云 `/playlist/manipulate/tracks` `op=update`）。
+    static func reorderPlaylistTracks(playlistID: Int, trackIDs: [Int]) async throws {
+        if await ExtraPlatformRouter.shared.activePlatform != nil {
+            throw MusicAPIError.business(code: -1, message: "当前平台暂不支持同步歌单排序")
+        }
+        let ids = "[" + trackIDs.map(String.init).joined(separator: ",") + "]"
+        let data = try await client.eapi("/playlist/manipulate/tracks",
+                                         ["op": "update", "pid": playlistID, "trackIds": ids, "imme": "true"])
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let code = obj["code"] as? Int, code != 200 {
+            throw MusicAPIError.business(code: code, message: obj["message"] as? String ?? "歌单排序同步失败")
+        }
+    }
+
     struct IntelligenceResponse: Decodable {
         struct Item: Decodable {
             let songInfo: Track?
@@ -945,21 +959,30 @@ enum MusicAPI {
         switch selectedMode {
         case .custom:
             let tier = AudioQuality(rawValue: level) ?? .exhigh
-            let playbackTier = await MainActor.run { SettingsManager.shared.audioQuality }
-            let sameTier = MusicAPI.playbackFallbackLevels(from: playbackTier.rawValue).first
-                == MusicAPI.playbackFallbackLevels(from: tier.rawValue).first
+            // 始终走自定义音源前景下载（ephemeral URLSession + 完整校验 + 落盘 file://），
+            // 避免后台 nsurlsessiond 报 NSURLErrorDomain -3000 及 Content-Length 缺失导致 byteCount==0 不可下载。
             if let file = try await CustomSourceResolver.sharedAudio(track: track, quality: tier, accountScope: accountScope,
-                                                                     createIfMissing: sameTier, allowsMetered: allowsMetered) {
+                                                                     createIfMissing: true, allowsMetered: allowsMetered) {
                 return OfflineAudioResource(descriptor: file.descriptor, url: file.url, sharedCustomFile: file)
             }
-            guard !sameTier, let custom = await customSourceDownloadResource(track: track, level: level, accountScope: accountScope) else {
-                try Task.checkCancellation()
-                throw OfflineAudioError.unavailable
-            }
-            return custom
+            try Task.checkCancellation()
+            throw OfflineAudioError.unavailable
         case .accounts:
             return try await PlayerService.shared.downloadFromMember(track: track, level: level, accountScope: accountScope)
-        case .pathPriority, .qualityPriority, .official:
+        case .pathPriority, .qualityPriority:
+            do {
+                return try await officialDownloadResource(track: track, level: level, accountScope: accountScope, client: client)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                let tier = AudioQuality(rawValue: level) ?? .exhigh
+                if let file = try? await CustomSourceResolver.sharedAudio(track: track, quality: tier, accountScope: accountScope,
+                                                                          createIfMissing: true, allowsMetered: allowsMetered) {
+                    return OfflineAudioResource(descriptor: file.descriptor, url: file.url, sharedCustomFile: file)
+                }
+                throw error
+            }
+        case .official:
             return try await officialDownloadResource(track: track, level: level, accountScope: accountScope, client: client)
         case .apple:
             // Apple 层只有约 30 秒试听片段，不能当整曲下载落盘。
@@ -1310,6 +1333,25 @@ enum MusicAPI {
     struct ArtistAlbumsResponse: Decodable {
         let hotAlbums: [AlbumSummary]
         let more: Bool?
+    }
+
+    struct ArtistSongsResponse: Decodable {
+        let songs: [Track]
+        let more: Bool?
+    }
+
+    static func artistSongs(id: Int, limit: Int = 100, offset: Int = 0) async throws -> ArtistSongsResponse {
+        if await ExtraPlatformRouter.shared.hasArtist(id) {
+            return try await ExtraPlatformRouter.shared.artistSongs(id: id, limit: limit, offset: offset)
+        }
+        return try await eapi(ArtistSongsResponse.self, "/v1/artist/songs", [
+            "id": id,
+            "order": "hot",
+            "limit": limit,
+            "offset": offset,
+            "private_cloud": "true",
+            "work_type": 1,
+        ])
     }
 
     static func artistAlbums(id: Int, limit: Int = 100, offset: Int = 0) async throws -> ArtistAlbumsResponse {

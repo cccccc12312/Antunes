@@ -26,6 +26,23 @@ struct ImageThumbnailTests {
         #expect(QQAlbumArtwork(["album": ["mid": ""], "albumMID": "alt1"]).mid == "alt1")
     }
 
+    @Test func qqSuggestionsOnlyAcceptDetailsForTheSameSong() {
+        let suggestion: [String: Any] = ["mid": "song1", "name": "谁", "id": 1]
+        let other: [String: Any] = ["mid": "song2", "name": "谁", "interval": 111,
+                                    "album": ["mid": "otherAlbum"]]
+        #expect(QQSearchMetadata.needsDetail(QQSearchMetadata.merging(suggestion, detail: other)))
+        let detail: [String: Any] = ["mid": "song1", "interval": "277",
+                                     "album": ["mid": "album1"], "file": ["media_mid": "media1"]]
+        let result = QQSearchMetadata.merging(suggestion, detail: detail)
+        #expect(!QQSearchMetadata.needsDetail(result))
+        #expect(QQSearchMetadata.seconds(result) == 277)
+        #expect(QQAlbumArtwork(result).cover.hasSuffix("M000album1.jpg"))
+        #expect(QQMusicAuth.mediaIdentifier(result, fallback: "song1") == "media1")
+        let partial = QQSearchMetadata.merging(result, detail: ["mid": "song1", "interval": 0])
+        #expect(QQSearchMetadata.seconds(partial) == 277)
+        #expect(QQAlbumArtwork(partial).mid == "album1")
+    }
+
     @Test func qqSearchKeepsAlbumIdentityWhenFillingACover() {
         let missing = AlbumRef(id: 41, name: "Album", picUrl: nil)
         let other = AlbumRef(id: 42, name: "Album", picUrl: cover)

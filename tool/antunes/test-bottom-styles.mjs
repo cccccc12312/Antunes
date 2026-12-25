@@ -37,3 +37,38 @@ for(const y of [0,8,18,26,33,34,33,27,0]){
 }
 assert.deepEqual(compact,[true,false]);
 console.log('PASS five dock styles, legacy preferences, native acceptance, scroll threshold and reversal');
+
+// Expanded vertical/dual rail collapses immediately on outside pointerdown without blocking underlying taps/scrolls.
+for(const style of ['vertical-dock','dual-dock']){
+  const classes=new Set([style]);
+  const attrs={};
+  const listeners=[];
+  const trigger={closest:()=>chrome,setAttribute(k,v){attrs[k]=v;}};
+  const chrome={
+    classList:{
+      contains:k=>classes.has(k),
+      toggle(k,on){if(on)classes.add(k);else classes.delete(k);}
+    },
+    querySelector:s=>({'.rail-trigger':trigger})[s]
+  };
+  const rail={
+    document:{addEventListener(type,fn,opts){listeners.push({type,fn,opts});}},
+    $:()=>chrome,
+    pressMoved:false
+  };
+  vm.runInNewContext(js.slice(js.indexOf('function expandRail('),js.indexOf('function dockSections(')),rail);
+  rail.wireRail(trigger,null);
+  assert.equal(listeners.length,1);
+  assert.equal(listeners[0].type,'pointerdown');
+  assert.equal(listeners[0].opts.capture,true);
+  assert.equal(listeners[0].opts.passive,true);
+  const onDown=listeners[0].fn;
+  rail.expandRail(true);
+  onDown({target:{closest:sel=>sel.includes('.tabs')?{}:null}});
+  assert(classes.has('rail-open'));
+  onDown({target:{closest:()=>null}});
+  assert(!classes.has('rail-open'));
+  assert.equal(attrs['aria-expanded'],'false');
+  assert.equal(rail.pressMoved,false);
+}
+console.log('PASS vertical and dual outside pass-through dismissal');

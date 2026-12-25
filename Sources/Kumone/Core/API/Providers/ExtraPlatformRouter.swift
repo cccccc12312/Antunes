@@ -228,6 +228,7 @@ final class ExtraPlatformRouter {
             "name": item.name,
             "picUrl": item.coverURL?.absoluteString ?? "",
             "size": item.trackCount ?? 0,
+            "publishTime": item.releaseDateMS ?? 0,
             "artist": ["id": 0, "name": item.artistName],
         ]
     }
@@ -272,13 +273,12 @@ final class ExtraPlatformRouter {
         case .kugou:
             let lists = try await KugouMusicAPI.shared.userPlaylists()
             try MusicProviderContext.shared.check(ticket)
-            let uid = KugouMusicAuth.shared.userId
             for item in lists {
                 let isLiked = item.name == "我喜欢" || item.specialType == 5
                 // 「默认收藏」是酷狗登录后自带的收藏夹，不是用户自建，归到「收藏的歌单」。
                 let isDefaultCollection = item.name.trimmingCharacters(in: .whitespacesAndNewlines) == "默认收藏"
                 let isOwned = !isDefaultCollection
-                    && (isLiked || item.isOwned == true || (item.ownerID != nil && item.ownerID == uid) || item.isSubscribed != true)
+                    && (isLiked || item.isOwned == true)
                 result.append(try registerPlaylist(item, owned: isOwned, liked: isLiked))
             }
         case .qishui:
@@ -382,6 +382,10 @@ final class ExtraPlatformRouter {
         guard let provider = activePlatform else { return [] }
         let ticket = MusicProviderContext.shared.ticket
         switch provider {
+        case .kugou:
+            let items = try await KugouMusicAPI.shared.collectedAlbums()
+            try MusicProviderContext.shared.check(ticket)
+            return try items.map(registerAlbum)
         case .bodian:
             let items = try await BodianMusicAPI.shared.collectedAlbums()
             try MusicProviderContext.shared.check(ticket)
@@ -608,7 +612,8 @@ final class ExtraPlatformRouter {
             if let chartID = catalog.bodianCharts[id] {
                 songs = try await BodianMusicAPI.shared.chartSongs(chartID)
             } else if let ref = item?.bodian {
-                songs = try await BodianMusicAPI.shared.playlistDetail(ref, account: ownerCredentials).songs
+                let creds = ownerCredentials ?? ProviderPlatformOverride.homeCredentials(for: .bodian)
+                songs = try await BodianMusicAPI.shared.playlistDetail(ref, account: creds).songs
             } else {
                 throw MusicProviderError.missingTrack
             }
@@ -753,22 +758,57 @@ final class ExtraPlatformRouter {
         }
         let ticket = MusicProviderContext.shared.ticket
         let albums: [ProviderAlbum]
+        let hasMore: Bool
         switch provider {
         case .kugou:
             albums = try await KugouMusicAPI.shared.searchAlbums(keyword: item.name, limit: limit)
+            hasMore = false
         case .qishui:
             let content = try await QishuiMusicAPI.shared.artistContent(item.id, kind: .albums, limit: limit, offset: offset)
             albums = content.items.compactMap { QishuiMusicAPI.albumMetadata($0) }
+            hasMore = content.hasMore && !albums.isEmpty
         case .bodian:
-            albums = try await BodianMusicAPI.shared.artistAlbums(item.id, limit: limit, offset: offset).albums
+            let page = try await BodianMusicAPI.shared.artistAlbums(item.id, limit: limit, offset: offset)
+            albums = page.albums
+            hasMore = page.hasMore && !albums.isEmpty
         case .netease, .qq:
             albums = []
+            hasMore = false
         }
         try MusicProviderContext.shared.check(ticket)
         return try PlatformMusicAPI.decode(MusicAPI.ArtistAlbumsResponse.self, [
             "hotAlbums": albums.map(albumJSON),
-            "more": false,
+            "more": hasMore,
         ])
+    }
+
+    func artistSongs(id: Int, limit: Int = 50, offset: Int = 0) async throws -> MusicAPI.ArtistSongsResponse {
+        ensureLoaded()
+        guard let item = catalog.artists[id], let provider = provider(for: item.source) else {
+            return MusicAPI.ArtistSongsResponse(songs: [], more: false)
+        }
+        let ticket = MusicProviderContext.shared.ticket
+        let songs: [ProviderSong]
+        let hasMore: Bool
+        switch provider {
+        case .kugou:
+            let page = max(1, offset / max(1, min(limit, 30)) + 1)
+            songs = try await KugouMusicAPI.shared.artistSongs(authorID: item.id, page: page, limit: min(limit, 50))
+            hasMore = songs.count >= 20
+        case .qishui:
+            let content = try await QishuiMusicAPI.shared.artistContent(item.id, kind: .tracks, limit: limit, offset: offset)
+            songs = content.items.compactMap(QishuiMusicAPI.song)
+            hasMore = content.hasMore && !songs.isEmpty
+        case .bodian:
+            let page = try await BodianMusicAPI.shared.artistSongs(item.id, limit: limit, offset: offset)
+            songs = page.songs
+            hasMore = page.hasMore && !songs.isEmpty
+        case .netease, .qq:
+            songs = []
+            hasMore = false
+        }
+        try MusicProviderContext.shared.check(ticket)
+        return MusicAPI.ArtistSongsResponse(songs: tracks(songs), more: hasMore)
     }
 
     // MARK: - Search

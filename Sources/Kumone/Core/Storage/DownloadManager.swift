@@ -989,6 +989,7 @@ final class DownloadManager: ObservableObject {
             FLACFileStore.removeCachedCopies(forTrackID: job.track.id)
             #if os(iOS)
             try? await AudioCache.shared.remove(trackID: job.track.id)
+            await CustomSourceAudioFiles.shared.evict(trackID: job.track.id)
             #endif
             guard current(job), let i = index(job.id) else { return }
             fetchMetadata(catalog.jobs[i])
@@ -1265,6 +1266,15 @@ final class DownloadManager: ObservableObject {
             return true
         }
         await complete(job: job, descriptor: resource.descriptor)
+        // 转存本地离线库成功后，若源文件位于应用 Caches 目录（如汽水音频缓存或自定义音源缓存），立即清理释放双份占用。
+        if resource.url.isFileURL,
+           let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
+            let cachesPath = cachesDir.standardizedFileURL.path
+            let sourcePath = resource.url.standardizedFileURL.path
+            if sourcePath.hasPrefix(cachesPath + "/") {
+                try? FileManager.default.removeItem(at: resource.url)
+            }
+        }
         return true
     }
     private func index(_ id: UUID) -> Int? { catalog.jobs.firstIndex { $0.id == id } }

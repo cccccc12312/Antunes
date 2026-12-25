@@ -83,9 +83,11 @@ final class HomeViewModel: ObservableObject {
         async let albumsTask = try? MusicAPI.newAlbums(limit: 20)
         async let artistsTask = try? MusicAPI.topArtists()
 
+        let wasLoaded: Bool
+        if case .loaded = state { wasLoaded = true } else { wasLoaded = false }
         let primary = HomeFeed.sections(from: await blocksTask ?? [])
         guard isCurrent() else { return }
-        if !primary.isEmpty {
+        if !primary.isEmpty, !wasLoaded {
             sections = primary
             state = .loaded
         }
@@ -124,13 +126,26 @@ final class HomeViewModel: ObservableObject {
             roaming: roaming ?? [],
             similar: Array(similar.prefix(12))
         )
-        sections = HomeFeed.filling(primary, with: fallbacks)
-        toplists = visibleToplists
-        newAlbums = albums ?? []
-        topArtists = Array((artists ?? []).shuffled().prefix(6))
-        radarPlaylists = radar
-        state = playlists.isEmpty && newAlbums.isEmpty && sections.isEmpty
-            ? .error(String(localized: "网络连接失败")) : .loaded
+        let filledSections = HomeFeed.filling(primary, with: fallbacks)
+        let nextAlbums = albums ?? []
+        let nextArtists = Array((artists ?? []).shuffled().prefix(6))
+        let applyUpdate = {
+            self.recommendPlaylists = playlists
+            self.sections = filledSections
+            self.toplists = visibleToplists
+            self.newAlbums = nextAlbums
+            self.topArtists = nextArtists
+            self.radarPlaylists = radar
+            self.state = playlists.isEmpty && nextAlbums.isEmpty && filledSections.isEmpty
+                ? .error(String(localized: "网络连接失败")) : .loaded
+        }
+        if wasLoaded {
+            withAnimation(.easeInOut(duration: 0.22)) {
+                applyUpdate()
+            }
+        } else {
+            applyUpdate()
+        }
         if isCurrent(), case .loaded = state { didFinishLoad = true }
     }
 
@@ -198,8 +213,10 @@ final class HomeViewModel: ObservableObject {
 struct HomeView: View {
     @EnvironmentObject private var account: AccountStore
     @EnvironmentObject private var player: PlayerService
+    @Environment(\.openDestination) private var openDestination
     @ObservedObject private var qqAuth = QQMusicAuth.shared
     @ObservedObject private var extraAuth = ExtraPlatformAuthStore.shared
+    @ObservedObject private var dailyRefresh = DailyRefreshCoordinator.shared
     /// 网易云板块单独一份模型：多平台推荐页里它是「别的平台的首页」，
     /// 与当前平台共用 `HomeViewModel.shared` 会互相清空对方的已加载状态。
     @StateObject private var isolatedModel = HomeViewModel()
@@ -211,6 +228,9 @@ struct HomeView: View {
     private var embedded = false
     /// 以「网易云」身份内嵌：即使当前激活的是别的平台，也按网易云取数。
     private var neteaseOnly = false
+    #if os(iOS)
+    @State private var ios16LayoutSize: CGSize = UIScreen.main.bounds.size
+    #endif
 
     init(embedded: Bool = false, neteaseOnly: Bool = false) {
         self.embedded = embedded
@@ -232,27 +252,68 @@ struct HomeView: View {
         } else if extraAuth.activePlatform == .bodian && !account.hasAuthCookie {
             BodianHomeView()
         } else {
-        GeometryReader { geometry in
-            #if os(iOS)
-            if model.loadedAccountID == account.authenticatedAccountID,
-               model.loadedScope == account.offlineScope,
-               case .loaded = model.state, HomeView.splitsLandscape(geometry.size) {
-                // 横屏：两栏各是独立的 ScrollView，竖滑和横划都只作用于手指所在的
-                // 半屏；文字用设计字号，只让卡片和间距适应半宽，不整体等比缩小。
-                HStack(alignment: .top, spacing: 0) {
-                    landscapeColumn(side: .left, width: geometry.size.width / 2)
-                    landscapeColumn(side: .right, width: geometry.size.width / 2)
+        Group {
+        #if os(iOS)
+        Group {
+            if #unavailable(iOS 17.0) {
+                Group {
+                    if model.loadedAccountID == account.authenticatedAccountID,
+                       model.loadedScope == account.offlineScope,
+                       case .loaded = model.state, HomeView.splitsLandscape(ios16LayoutSize) {
+                        HStack(alignment: .top, spacing: 0) {
+                            landscapeColumn(side: .left, width: ios16LayoutSize.width / 2)
+                            landscapeColumn(side: .right, width: ios16LayoutSize.width / 2)
+                        }
+                    } else {
+                        ScrollView { stateBody(ios16LayoutSize) }
+                    }
+                }
+                .background {
+                    GeometryReader { geometry in
+                        Color.clear.preference(key: IOS16HomeLayoutSizeKey.self, value: geometry.size)
+                    }
+                    .allowsHitTesting(false)
+                }
+                .onPreferenceChange(IOS16HomeLayoutSizeKey.self) { size in
+                    guard size.width > 0, size.height > 0, size != ios16LayoutSize else { return }
+                    ios16LayoutSize = size
                 }
             } else {
-                ScrollView { stateBody(geometry.size) }
+                GeometryReader { geometry in
+                    if model.loadedAccountID == account.authenticatedAccountID,
+                       model.loadedScope == account.offlineScope,
+                       case .loaded = model.state, HomeView.splitsLandscape(geometry.size) {
+                        // 横屏：两栏各是独立的 ScrollView，竖滑和横划都只作用于手指所在的
+                        // 半屏；文字用设计字号，只让卡片和间距适应半宽，不整体等比缩小。
+                        HStack(alignment: .top, spacing: 0) {
+                            landscapeColumn(side: .left, width: geometry.size.width / 2)
+                            landscapeColumn(side: .right, width: geometry.size.width / 2)
+                        }
+                    } else {
+                        ScrollView { stateBody(geometry.size) }
+                    }
+                }
             }
-            #else
+        }
+        #else
+        GeometryReader { geometry in
             ScrollView { stateBody(geometry.size) }
-            #endif
+        }
+        #endif
         }
         .navigationTitle("推荐")
         .task(id: "\(account.authenticatedAccountID ?? -1)|\(account.offlineScope ?? "")") {
             await model.load(accountID: account.authenticatedAccountID, scope: account.offlineScope, neteaseOnly: neteaseOnly)
+        }
+        .onChange(of: dailyRefresh.refreshToken) { _ in
+            Task {
+                await model.load(accountID: account.authenticatedAccountID, scope: account.offlineScope, force: true, neteaseOnly: neteaseOnly)
+            }
+        }
+        .onChange(of: dailyRefresh.homeRefreshToken) { _ in
+            Task {
+                await model.load(accountID: account.authenticatedAccountID, scope: account.offlineScope, force: true, neteaseOnly: neteaseOnly)
+            }
         }
         }
     }
@@ -316,7 +377,7 @@ struct HomeView: View {
 
     /// 开着别的平台时，推荐页改为「按设置顺序的块列表」，当前平台也作为其中一块。
     private var showsMultiPlatformFeed: Bool {
-        !embedded && HomeFeedBlock.enabled(homeFeedBlocks).count > 1
+        !embedded && HomeFeedBlock.sanitized(homeFeedBlocks, active: account.activePlatform).count > 1
     }
 
 #if os(iOS)
@@ -410,7 +471,10 @@ struct HomeView: View {
                 if columns != .right, showsHomeSection(HomeFeedSlot.radarPlaylists.rawValue), !model.radarPlaylists.isEmpty {
                     Shelf(title: "雷达歌单", rowHeight: Theme.Layout.coverShelfHeight) {
                         ForEach(model.radarPlaylists) { radar in
-                            NavigationLink(value: Destination.recommendedPlaylist(radar.id, .netease, radar: true)) {
+                            let destination = Destination.recommendedPlaylist(radar.id, .netease, radar: true)
+                            Button {
+                                openDestination(destination)
+                            } label: {
                                 CoverCardBody(
                                     coverURL: radar.coverURL?.resizedImageURL(384),
                                     title: radar.title,
@@ -421,6 +485,7 @@ struct HomeView: View {
                                 }
                             }
                             .buttonStyle(.plain)
+                            .playlistPreloadBreathing(for: destination)
                         }
                     }
                 }
@@ -428,10 +493,14 @@ struct HomeView: View {
                 if columns != .left, showsHomeSection(HomeFeedSlot.charts.rawValue), !model.toplists.isEmpty {
                     Shelf(title: "排行榜", seeAll: nil, rowHeight: Theme.Layout.coverShelfHeight) {
                         ForEach(model.toplists) { toplist in
-                            NavigationLink(value: Destination.recommendedPlaylist(toplist.id, .netease, chart: true)) {
+                            let destination = Destination.recommendedPlaylist(toplist.id, .netease, chart: true)
+                            Button {
+                                openDestination(destination)
+                            } label: {
                                 toplistCard(toplist)
                             }
                             .buttonStyle(.plain)
+                            .playlistPreloadBreathing(for: destination)
                         }
                     }
                 }
@@ -455,13 +524,13 @@ struct HomeView: View {
                 }
             }
 
-            // 横屏分栏时只给右栏加底部让位，避免整块内容被悬浮播放条压住。
+            // 横屏分栏时左右两栏都需要底部让位，避免滑到底部时被悬浮播放条/底栏压住；
             // 内嵌进「多平台推荐」的块不加：底部让位归外层滚动容器，
             // 否则每块末尾多出一整条播放条高度，块与块之间出现大段空白。
-            if columns != .left, !embedded { PlayerClearanceSpacer() }
+            if !embedded { PlayerClearanceSpacer() }
         }
         .padding(.top, Theme.Layout.pageTopPadding)
-        .padding(.bottom, embedded ? 0 : Theme.Layout.contentInset - 8)
+        .padding(.bottom, embedded || columns != .all ? 0 : Theme.Layout.contentInset - 8)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -480,7 +549,9 @@ struct HomeView: View {
                     case .radarPlaylists: .recommendedPlaylist(playlist.id, .netease, radar: true)
                     default: .recommendedPlaylist(playlist.id, .netease)
                     }
-                    NavigationLink(value: destination) {
+                    Button {
+                        openDestination(destination)
+                    } label: {
                         CoverCardBody(
                             coverURL: playlist.coverURL?.resizedImageURL(384),
                             title: playlist.name,
@@ -492,6 +563,7 @@ struct HomeView: View {
                         }
                     }
                     .buttonStyle(.plain)
+                    .playlistPreloadBreathing(for: destination)
                 }
             }
         case .songs(let songs):
@@ -612,7 +684,10 @@ struct HomeView: View {
     // MARK: - Cards
 
     private func playlistCard(_ playlist: PlaylistSummary) -> some View {
-        NavigationLink(value: Destination.recommendedPlaylist(playlist.id, .netease)) {
+        let destination = Destination.recommendedPlaylist(playlist.id, .netease)
+        return Button {
+            openDestination(destination)
+        } label: {
             CoverCardBody(
                 coverURL: playlist.coverURL?.resizedImageURL(384),
                 title: playlist.name,
@@ -624,10 +699,14 @@ struct HomeView: View {
             }
         }
         .buttonStyle(.plain)
+        .playlistPreloadBreathing(for: destination)
     }
 
     private func albumCard(_ album: AlbumSummary, size: CGFloat) -> some View {
-        NavigationLink(value: Destination.album(album.id)) {
+        let destination = Destination.album(album.id)
+        return Button {
+            openDestination(destination)
+        } label: {
             CoverCardBody(
                 coverURL: album.picUrl?.resizedImageURL(384),
                 title: album.name,
@@ -644,6 +723,7 @@ struct HomeView: View {
             }
         }
         .buttonStyle(.plain)
+        .playlistPreloadBreathing(for: destination)
     }
 
     private func artistCard(_ artist: ArtistSummary, size: CGFloat) -> some View {
@@ -867,3 +947,13 @@ struct CoverCardBody: View {
         }
     }
 }
+
+#if os(iOS)
+private struct IOS16HomeLayoutSizeKey: PreferenceKey {
+    static var defaultValue: CGSize { .zero }
+    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
+        let next = nextValue()
+        if next.width > 0 && next.height > 0 { value = next }
+    }
+}
+#endif

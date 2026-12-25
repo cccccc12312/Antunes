@@ -292,6 +292,38 @@ final class KugouMusicAPI {
     }
 
     func userPlaylists() async throws -> [ProviderPlaylist] {
+        let uid = KugouMusicAuth.shared.userId
+        let rows = try await libraryRows()
+        var seen = Set<Int>()
+        return rows.compactMap { row in
+            guard let playlist = Self.mapPlaylist(row, accountUserID: uid),
+                  seen.insert(playlist.id).inserted else { return nil }
+            return playlist
+        }
+    }
+
+    // 收藏专辑的云端引用与歌单共用列表，本地 listid 不能用来请求专辑曲目。
+    static func savedAlbumID(_ row: [String: Any]) -> String? {
+        for key in ["musiclib_id", "album_id", "albumid"] {
+            let value = string(row[key])
+            if let id = Int64(value), id > 0 { return String(id) }
+        }
+        return nil
+    }
+
+    func collectedAlbums() async throws -> [ProviderAlbum] {
+        var seen = Set<String>()
+        let rows = try await libraryRows()
+        return rows.compactMap { row in
+            guard let id = Self.savedAlbumID(row), seen.insert(id).inserted else { return nil }
+            let cover = Self.normalizeURL(Self.string(row["pic"] ?? row["list_pic"] ?? row["cover"] ?? row["imgurl"]))
+            return ProviderAlbum(id: id, name: Self.string(row["album_name"] ?? row["name"] ?? row["listname"]),
+                artistName: Self.string(row["singername"] ?? row["author_name"] ?? row["singer_name"]),
+                coverURL: URL(string: cover), source: .kugou, trackCount: Self.int(row["count"]))
+        }
+    }
+
+    private func libraryRows() async throws -> [[String: Any]] {
         let auth = KugouMusicAuth.shared
         guard auth.isLoggedIn else { return [] }
         let dataBody: [String: Any] = [
@@ -320,13 +352,7 @@ final class KugouMusicAPI {
         let code = Self.deepInt(json, names: ["error_code", "errcode", "code"])
         let status = Self.deepInt(json, names: ["status"])
         guard code == 0 || code == 200, status != 0 else { throw ProviderRequestError.unknown("酷狗歌单读取失败，请检查登录凭证后重试") }
-        let raw = Self.deepArrays(json, names: ["lists", "list", "info", "data", "listinfo", "collection_list", "playlist"])
-        var seen = Set<Int>()
-        return raw.compactMap { item in
-            guard let playlist = Self.mapPlaylist(item, accountUserID: auth.userId), !seen.contains(playlist.id) else { return nil }
-            seen.insert(playlist.id)
-            return playlist
-        }
+        return Self.deepArrays(json, names: ["lists", "list", "info", "data", "listinfo", "collection_list", "playlist"])
     }
 
     /// Reads one saved account's created playlists with that account's own credentials.
@@ -351,8 +377,7 @@ final class KugouMusicAPI {
         let raw = Self.deepArrays(response.json, names: ["lists", "list", "info", "data", "listinfo", "collection_list", "playlist"])
         var seen = Set<Int>()
         return raw.compactMap { item in
-            guard var playlist = Self.mapPlaylist(item, accountUserID: uid), seen.insert(playlist.id).inserted else { return nil }
-            playlist.isOwned = true
+            guard let playlist = Self.mapPlaylist(item, accountUserID: uid), playlist.isOwned == true, seen.insert(playlist.id).inserted else { return nil }
             return playlist
         }
     }
@@ -922,6 +947,19 @@ final class KugouMusicAPI {
                 for song in legacy where seen.insert(song.identityKey).inserted {
                     songs.append(song)
                 }
+            }
+        }
+        // 酷狗部分接口单页上限为 30 首：首屏不足 50 首时自动补拉下一页。
+        if page == 1 && target >= 50 && !songs.isEmpty && songs.count < 50 {
+            for nextPage in 2...3 {
+                let more = (try? await upstreamArtistSongs(authorID: authorID, page: nextPage, limit: target)) ?? []
+                if more.isEmpty { break }
+                var added = 0
+                for song in more where seen.insert(song.identityKey).inserted {
+                    songs.append(song)
+                    added += 1
+                }
+                if added == 0 || songs.count >= 50 { break }
             }
         }
 
@@ -3037,6 +3075,7 @@ final class KugouMusicAPI {
     }
 
     static func mapPlaylist(_ raw: [String: Any], accountUserID: String? = nil) -> ProviderPlaylist? {
+        if accountUserID != nil, int(raw["source"]) == 2 || savedAlbumID(raw) != nil { return nil }
         let id = int(raw["listid"] ?? raw["id"] ?? raw["global_collection_id"] ?? raw["specialid"])
         guard id > 0 else { return nil }
         let name = string(raw["name"] ?? raw["listname"] ?? raw["list_name"] ?? raw["specialname"] ?? raw["title"])
