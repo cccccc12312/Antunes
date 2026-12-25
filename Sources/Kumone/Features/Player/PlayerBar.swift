@@ -106,10 +106,13 @@ struct PlayerBar: View {
         VStack(spacing: 3) {
             HStack(spacing: 6) {
                 if player.isFMMode {
-                    PlayerIconButton(icon: "trash", size: 12) {
-                        player.fmTrash()
+                    let track = player.currentTrack
+                    let liked = track.map { account.isLiked($0) } ?? false
+                    PlayerIconButton(icon: liked ? "heart.fill" : "heart", size: 12, isActive: liked, disabled: track == nil) {
+                        guard let track else { return }
+                        Task { await account.toggleLike(track: track) }
                     }
-                    .help("不喜欢，换一首")
+                    .help(liked ? "取消收藏" : "收藏")
                 } else {
                     // One control for all three queue orders: the third state
                     // is a *kind* of shuffle, so it lives inside the shuffle

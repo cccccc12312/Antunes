@@ -161,10 +161,82 @@ enum Theme {
         }
     }
 
+    /// Native switch ON-track tint when monochrome mode is active: keeps the native
+    /// white UISwitch thumb clearly visible in both Dark Mode and Light Mode.
+    static var monochromeSwitchTint: Color {
+        #if canImport(UIKit)
+        Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(white: 0.48, alpha: 1)
+                : UIColor(white: 0.16, alpha: 1)
+        })
+        #elseif canImport(AppKit)
+        Color(NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            return isDark ? NSColor(white: 0.48, alpha: 1) : NSColor(white: 0.16, alpha: 1)
+        })
+        #else
+        Color(white: 0.48)
+        #endif
+    }
+
+    /// Foreground color (text/icon) drawn on top of a filled `Theme.accent` surface.
+    static var onAccent: Color {
+        guard monochrome else { return .white }
+        #if canImport(UIKit)
+        return Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(white: 0.08, alpha: 1)
+                : .white
+        })
+        #elseif canImport(AppKit)
+        return Color(NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            return isDark ? NSColor(white: 0.08, alpha: 1) : .white
+        })
+        #else
+        return .white
+        #endif
+    }
+
+    private static let monochromeElevatedStart: Color = {
+        #if canImport(UIKit)
+        Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(white: 0.28, alpha: 1)
+                : UIColor(white: 0.20, alpha: 1)
+        })
+        #elseif canImport(AppKit)
+        Color(NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            return isDark ? NSColor(white: 0.28, alpha: 1) : NSColor(white: 0.20, alpha: 1)
+        })
+        #else
+        Color(white: 0.20)
+        #endif
+    }()
+
+    private static let monochromeElevatedEnd: Color = {
+        #if canImport(UIKit)
+        Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(white: 0.18, alpha: 1)
+                : UIColor(white: 0.08, alpha: 1)
+        })
+        #elseif canImport(AppKit)
+        Color(NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            return isDark ? NSColor(white: 0.18, alpha: 1) : NSColor(white: 0.08, alpha: 1)
+        })
+        #else
+        Color(white: 0.08)
+        #endif
+    }()
+
     /// 某个平台自己的主题色（浅 → 深），用于「多平台推荐」板块标题的渐变。
     /// 与安卓 `app.css` 里 `:root[data-platform=…]` 的 `--accent-light/--accent-deep` 同源。
     static func brandColors(_ platform: MusicPlatform) -> [Color] {
-        if monochrome { return Array(repeating: Color.black, count: 2) }
+        if monochrome { return [monochromeElevatedStart, monochromeElevatedEnd] }
         switch platform {
         case .netease: return [neteaseAccent, neteaseAccentDeep]
         case .qq: return [qqAccentLight, qqAccentDeep]
@@ -177,7 +249,7 @@ enum Theme {
     /// 折叠板块标题卡片的三段渐变（浅 → 主题色 → 收尾第二色相）。
     /// 与安卓 `app.css` 里 `.home-feed-head[data-platform=…]` 的 `--c1/--c2/--c3` 同一套值。
     static func brandCardColors(_ platform: MusicPlatform) -> [Color] {
-        if monochrome { return Array(repeating: Color.black, count: 3) }
+        if monochrome { return [monochromeElevatedStart, monochromeElevatedEnd, monochromeElevatedEnd] }
         switch platform {
         case .netease: return [hex(0xFF7A6A), hex(0xEC4949), hex(0xC21F2A)]
         case .qq: return [hex(0x5BE08A), hex(0x2FB86A), hex(0xBFDC4F)]
@@ -198,7 +270,7 @@ enum Theme {
     }
 
     static var accentGradient: LinearGradient {
-        if monochrome { return LinearGradient(colors: [.black, .black], startPoint: .leading, endPoint: .trailing) }
+        if monochrome { return LinearGradient(colors: [monochromeElevatedStart, monochromeElevatedEnd], startPoint: .topLeading, endPoint: .bottomTrailing) }
         switch activePlatform {
         case .qq:
             return LinearGradient(colors: [qqAccentLight, qqAccentDeep], startPoint: .topLeading, endPoint: .bottomTrailing)

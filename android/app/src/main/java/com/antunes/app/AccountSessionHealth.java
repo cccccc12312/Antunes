@@ -23,14 +23,14 @@ final class AccountSessionHealth {
 
     static boolean isExpired(Context context, String platform, String id) {
         String token = token(platform, id);
-        return token != null && prefs(context).getStringSet(KEY_EXPIRED, Set.of()).contains(token);
+        return token != null && prefs(context).getStringSet(KEY_EXPIRED, Compat.setOf()).contains(token);
     }
 
     static void markExpired(Context context, String platform, String id) {
         String token = token(platform, id);
         if (token == null) return;
         SharedPreferences p = prefs(context);
-        Set<String> tokens = new HashSet<>(p.getStringSet(KEY_EXPIRED, Set.of()));
+        Set<String> tokens = new HashSet<>(p.getStringSet(KEY_EXPIRED, Compat.setOf()));
         if (tokens.add(token)) p.edit().putStringSet(KEY_EXPIRED, tokens).apply();
     }
 
@@ -38,7 +38,7 @@ final class AccountSessionHealth {
         String token = token(platform, id);
         if (token == null) return;
         SharedPreferences p = prefs(context);
-        Set<String> tokens = new HashSet<>(p.getStringSet(KEY_EXPIRED, Set.of()));
+        Set<String> tokens = new HashSet<>(p.getStringSet(KEY_EXPIRED, Compat.setOf()));
         if (tokens.remove(token)) p.edit().putStringSet(KEY_EXPIRED, tokens).apply();
     }
 }

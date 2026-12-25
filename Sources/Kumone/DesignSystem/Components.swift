@@ -196,7 +196,7 @@ struct PlayOverlayButton: View {
         Button(action: action) {
             Image(systemName: "play.fill")
                 .font(.system(size: size * 0.38, weight: .bold))
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.onAccent)
                 .frame(width: size, height: size)
                 .background(Theme.accent.opacity(0.92), in: Circle())
                 .shadow(color: .black.opacity(0.3), radius: 8, y: 3)

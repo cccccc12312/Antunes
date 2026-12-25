@@ -41,7 +41,7 @@ final class PlaybackSources {
         String key() { return platform + ":" + id; }
     }
     static boolean memberBadge(String value) {
-        return !value.isBlank() && !Set.of("非会员","普通会员","会员状态未知").contains(value.trim());
+        return !Compat.isBlank(value) && !Compat.setOf("非会员","普通会员","会员状态未知").contains(value.trim());
     }
 
     private JSONObject selection() {
@@ -97,7 +97,7 @@ final class PlaybackSources {
 
     static String originalPlatform(JSONObject track) {
         String platform = track.optString("platform");
-        return platform.isBlank() ? (track.optString("mid").isBlank() ? "netease" : "qq") : platform;
+        return Compat.isBlank(platform) ? (Compat.isBlank(track.optString("mid")) ? "netease" : "qq") : platform;
     }
 
     static boolean followsActiveOfficial(JSONObject track, Mode mode, boolean signedIn) {
@@ -158,7 +158,7 @@ final class PlaybackSources {
                     JSONObject candidate = songs.optJSONObject(i);
                     if (candidate == null || !matches(track, candidate)) continue;
                     if ("netease".equals(account.platform())) {
-                        for (String tier : exactLevel ? java.util.List.of(MusicApi.normalizeQuality(quality))
+                        for (String tier : exactLevel ? Compat.listOf(MusicApi.normalizeQuality(quality))
                                 : MusicApi.qualityFallbacks(quality)) {
                             try {
                                 JSONObject params = new JSONObject().put("ids", "[" + candidate.getLong("id") + "]")
@@ -169,14 +169,14 @@ final class PlaybackSources {
                                 if (result == null || result.optInt("code") != 200 || !result.isNull("freeTrialInfo")) continue;
                                 String url = mediaURL(result.optString("url"));
                                 if (url != null) return new AccountStream(url, MusicApi.servedLevel(result.optInt("br", 0),
-                                        result.optString("type"), result.optString("level"), tier), result.optString("type"), "netease", java.util.Map.of(), null);
+                                        result.optString("type"), result.optString("level"), tier), result.optString("type"), "netease", Compat.mapOf(), null);
                             } catch (Exception ignored) {}
                         }
                     } else if ("qq".equals(account.platform())) {
                         var result = qqAuth.resolveAudio(candidate.optString("mid"), candidate.optString("mediaMid"), quality, account);
                         String url = mediaURL(result.url);
                         if (url != null && !URI.create(url).getPath().toLowerCase(Locale.ROOT).contains("trial"))
-                            return new AccountStream(url, result.level, result.type, "qq", java.util.Map.of("Referer", "https://y.qq.com/"), QQMusicAuth.cookieHeaderFor(account));
+                            return new AccountStream(url, result.level, result.type, "qq", Compat.mapOf("Referer", "https://y.qq.com/"), QQMusicAuth.cookieHeaderFor(account));
                     } else {
                         var result = extraAuth.resolveAudioDescending(candidate, quality, account, true);
                         String url = "qishui".equals(account.platform()) && result.url.startsWith("file:")
@@ -207,10 +207,9 @@ final class PlaybackSources {
     static String key(String value) {
         // 结尾的省略号/间隔号有多种码位（… ⋯ ‥ ・・・ .），统一剥掉再比对，
         // 否则「ありがとう・・・」与「ありがとう…」会被当成两首歌。
-        String text = Normalizer.normalize(value, Normalizer.Form.NFKC).strip()
+        String text = Compat.strip(Compat.strip(Normalizer.normalize(value, Normalizer.Form.NFKC))
                 .replaceAll("\\s+", " ")
-                .replaceAll("[.．·・…⋯‥]+$", "")
-                .strip();
+                .replaceAll("[.．·・…⋯‥]+$", ""));
         return text.toLowerCase(Locale.ROOT);
     }
 

@@ -34,7 +34,7 @@ public final class RequestCrypto {
                 new X509EncodedKeySpec(Base64.getDecoder().decode(spki))));
         byte[] buffer = new byte[128];
         System.arraycopy(secret.reverse().toString().getBytes(StandardCharsets.US_ASCII), 0, buffer, 112, 16);
-        return Map.of("params", params, "encSecKey", hex(rsa.doFinal(buffer)));
+        return Compat.mapOf("params", params, "encSecKey", hex(rsa.doFinal(buffer)));
     }
 
     private static String webAES(String value, String key) throws Exception {

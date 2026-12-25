@@ -733,11 +733,25 @@ final class BodianMusicAPI {
 
     nonisolated static func artists(_ item: [String: Any]) -> [ProviderArtist] {
         let rows = item["artists"] as? [[String: Any]] ?? [["id": item["artistId"] as Any, "name": item["artist"] as Any]]
-        return rows.compactMap { row in
-            let name = string(row["name"])
-            guard !name.isEmpty else { return nil }
-            return ProviderArtist(id: idString(row["id"]) ?? "", name: name, coverURL: coverURL(row["pic"]), source: .bodian)
+        var result: [ProviderArtist] = []
+        var seen = Set<String>()
+        for row in rows {
+            let rawName = string(row["name"])
+            guard !rawName.isEmpty else { continue }
+            let id = idString(row["id"]) ?? ""
+            let cover = coverURL(row["pic"])
+            let parts = rawName.components(separatedBy: CharacterSet(charactersIn: "、/&"))
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            if parts.count > 1 {
+                for part in parts where seen.insert(part).inserted {
+                    result.append(ProviderArtist(id: "", name: part, coverURL: cover, source: .bodian))
+                }
+            } else if seen.insert(rawName).inserted {
+                result.append(ProviderArtist(id: id, name: rawName, coverURL: cover, source: .bodian))
+            }
         }
+        return result
     }
 
     nonisolated static func song(_ item: [String: Any]) -> ProviderSong? {

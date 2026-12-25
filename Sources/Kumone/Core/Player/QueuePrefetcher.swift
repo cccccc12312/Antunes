@@ -6,10 +6,12 @@ struct QueuePrefetchRequest: Equatable {
     let tracks: [Track]
     let quality: String
     let pendingDownloadTrackIDs: Set<Int>
+    var maxTracks: Int = 3
+    var allowMetered: Bool = false
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.scope == rhs.scope && lhs.currentTrackID == rhs.currentTrackID && lhs.tracks == rhs.tracks
-            && lhs.quality == rhs.quality
+            && lhs.quality == rhs.quality && lhs.maxTracks == rhs.maxTracks && lhs.allowMetered == rhs.allowMetered
     }
 }
 
@@ -107,7 +109,9 @@ final class QueuePrefetcher {
     private func isCurrent(_ ticket: Int) -> Bool { ticket == generation && !Task.isCancelled }
 
     private func run(_ request: QueuePrefetchRequest, ticket: Int) async {
-        let tracks = limits.window(request.tracks)
+        let countLimit = max(1, request.maxTracks)
+        let byteLimit = max(limits.bytes, Int64(countLimit) * 120 * 1024 * 1024)
+        let tracks = Array(request.tracks.prefix(countLimit))
         while let track = tracks.first(where: { !visitedTrackIDs.contains($0.id) && !pendingDownloadTrackIDs.contains($0.id) }) {
             guard isCurrent(ticket) else { return }
             visitedTrackIDs.insert(track.id)
@@ -115,7 +119,7 @@ final class QueuePrefetcher {
             do {
                 if let cached = try await cache.entry(for: track.id, requestedQuality: request.quality) {
                     guard isCurrent(ticket) else { return }
-                    guard cached.metadata.byteCount <= limits.bytes - windowBytes else { windowStopped = true; return }
+                    guard cached.metadata.byteCount <= byteLimit - windowBytes else { windowStopped = true; return }
                     windowBytes += cached.metadata.byteCount
                     continue
                 }
@@ -128,8 +132,8 @@ final class QueuePrefetcher {
                 // A song the cache could never hold is skipped; one the window
                 // has no room for ends the window.
                 guard CachingAudioResourceLoader.canCache(contentLength: max(source.byteCount, 1), maximumSizeMB: limitMB) else { continue }
-                guard source.byteCount <= limits.bytes - windowBytes else { windowStopped = true; return }
-                let stored = try await store(source, track: track, quality: request.quality, limitMB: limitMB, ticket: ticket)
+                guard source.byteCount <= byteLimit - windowBytes else { windowStopped = true; return }
+                let stored = try await store(source, track: track, quality: request.quality, limitMB: limitMB, allowMetered: request.allowMetered, ticket: ticket)
                 guard isCurrent(ticket) else { return }
                 guard let stored else { continue }
                 windowBytes += stored
@@ -147,10 +151,10 @@ final class QueuePrefetcher {
     /// Downloads one song into the cache. Returns its byte count, or nil when
     /// the cache would not keep it: too large for the limit, cleared meanwhile,
     /// or of a type it cannot name.
-    private func store(_ source: QueuePrefetchSource, track: Track, quality: String, limitMB: Int, ticket: Int) async throws -> Int64? {
+    private func store(_ source: QueuePrefetchSource, track: Track, quality: String, limitMB: Int, allowMetered: Bool, ticket: Int) async throws -> Int64? {
         var urlRequest = URLRequest(url: CDNHost.preferred(for: source.url))
-        urlRequest.allowsExpensiveNetworkAccess = false
-        urlRequest.allowsConstrainedNetworkAccess = false
+        urlRequest.allowsExpensiveNetworkAccess = allowMetered
+        urlRequest.allowsConstrainedNetworkAccess = allowMetered
         let (temporary, response) = try await downloadWithFailover(urlRequest, ticket: ticket)
         let fileManager = FileManager.default
         var kept = false
@@ -177,6 +181,7 @@ final class QueuePrefetcher {
         switch try await cache.commitAndRetain(session, byteCount: byteCount, contentType: contentType) {
         case .retained(_, let lease):
             try? await cache.release(lease)
+            PrefetchExpiryStore.recordPrefetched(trackID: track.id)
             return byteCount
         case .deferredDiscard, .rejectedForCurrentLimit:
             try? await cache.discard(session)
@@ -211,6 +216,14 @@ final class QueuePrefetcher {
     /// The service's own file at the chosen quality. Trials and songs it refuses
     /// are left to playback, which knows how to fall back.
     static func resolveSongURL(track: Track, quality: String) async throws -> QueuePrefetchSource? {
+        if let qqMeta = await MainActor.run(body: { QQMusicAuth.shared.trackMeta(for: track.id) }) {
+            if let url = await QQMusicAuth.shared.resolveAudioURL(songmid: qqMeta.mid, mediaMid: qqMeta.mediaMid, preferredQuality: quality) {
+                let ext = url.pathExtension.isEmpty ? nil : url.pathExtension
+                return .init(url: url, servedQuality: quality, byteCount: 0, fileExtension: ext)
+            }
+            return nil
+        }
+        await MainActor.run { ExtraPlatformRouter.shared.restore(track) }
         guard let data = try await MusicAPI.songURLRetrying(ids: [track.id], level: quality).first,
               data.freeTrialInfo == nil, let string = data.url,
               let url = URL(string: string.replacingOccurrences(of: "http://", with: "https://")) else { return nil }
@@ -223,5 +236,56 @@ final class QueuePrefetcher {
         let lyrics = try? await MusicAPI.lyric(id: track.id)
         guard !Task.isCancelled else { return }
         await OfflineMetadataStore.shared.keepPlaybackData(track: track, lyrics: lyrics, scope: scope)
+    }
+}
+
+/// 记录提前预加载但尚未触发播放的歌曲时间；超过 24 小时未播放自动从音频缓存清除。
+enum PrefetchExpiryStore {
+    private static let storageKey = "audioCache.unplayedPrefetchedAt.v1"
+    private static let ttl: TimeInterval = 24 * 60 * 60
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var lastPurgeAt: TimeInterval = 0
+
+    static func recordPrefetched(trackID: Int) {
+        guard trackID > 0 else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        var map = UserDefaults.standard.dictionary(forKey: storageKey) as? [String: TimeInterval] ?? [:]
+        map[String(trackID)] = Date().timeIntervalSince1970
+        UserDefaults.standard.set(map, forKey: storageKey)
+    }
+
+    static func markPlayed(trackID: Int) {
+        guard trackID > 0 else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        var map = UserDefaults.standard.dictionary(forKey: storageKey) as? [String: TimeInterval] ?? [:]
+        if map.removeValue(forKey: String(trackID)) != nil {
+            UserDefaults.standard.set(map, forKey: storageKey)
+        }
+    }
+
+    static func purgeExpiredIfNeeded(cache: AudioCache = .shared, force: Bool = false) async {
+        let now = Date().timeIntervalSince1970
+        let expiredIDs: [Int] = {
+            lock.lock()
+            defer { lock.unlock() }
+            if !force && now - lastPurgeAt < 60 { return [] }
+            lastPurgeAt = now
+            var map = UserDefaults.standard.dictionary(forKey: storageKey) as? [String: TimeInterval] ?? [:]
+            guard !map.isEmpty else { return [] }
+            var expired: [Int] = []
+            for (key, ts) in map where now - ts >= ttl {
+                if let id = Int(key) { expired.append(id) }
+                map.removeValue(forKey: key)
+            }
+            if !expired.isEmpty {
+                UserDefaults.standard.set(map, forKey: storageKey)
+            }
+            return expired
+        }()
+        for id in expiredIDs {
+            try? await cache.remove(trackID: id)
+        }
     }
 }

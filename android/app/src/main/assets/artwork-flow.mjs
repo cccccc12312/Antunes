@@ -408,7 +408,7 @@ export function mountFlow(root,url,playing,native){
     surface?.dispose();surface=null;return;
   }
   try{
-    surface??=new Surface();
+    if(surface==null)surface=new Surface();
     surface.attach(root,url,playing,native);
   }catch(error){console.warn('Artwork flow:',error.message);}
 }

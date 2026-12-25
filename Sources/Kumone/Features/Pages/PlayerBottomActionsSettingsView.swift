@@ -97,6 +97,7 @@ struct PlayerBottomActionsSettingsView: View {
         .accessibilityIdentifier("playerBottomActionsSettings")
         .navigationTitle("底部常用功能")
         #if os(iOS)
+        .modifier(AppToggleStyleModifier())
         .navigationBarTitleDisplayMode(.inline)
         #endif
     }

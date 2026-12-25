@@ -157,6 +157,7 @@ fileprivate enum SettingsCategory: String, CaseIterable, Codable {
             ("锁屏全屏封面", "锁屏封面"),
             ("系统播放器歌词", "锁屏歌词 控制中心歌词"),
             ("Apple Music播放器", "AppleMusic 播放器风格"),
+            ("副歌定位", "副歌 高潮 定位点 区域 进度条"),
             ("底部常用功能管理", "底部按钮 液态按钮 扁平化"),
             ("竖屏歌单封面风格", "经典 渐变"),
             ("横屏歌单封面风格", "Cover Flow 流光")
@@ -184,6 +185,9 @@ fileprivate enum SettingsCategory: String, CaseIterable, Codable {
         ]
         case .general: return [
             ("触控反馈", "振动"),
+            ("强制 120 帧", "高刷 120Hz 帧率 流畅"),
+            ("提前预加载", "预加载 缓存 队列"),
+            ("仅 Wi-Fi", "移动数据 流量 预加载 Wi-Fi"),
             ("点击搜索自动弹出键盘", "搜索 键盘 自动聚焦"),
             ("CarPlay", "车载 车机"),
             ("iCloud 同步", "数据同步 登录同步")
@@ -648,6 +652,7 @@ struct SettingsView: View {
         #endif
     }
     private var matchesAppleMusicPlayerRow: Bool { matchesSearch("Apple Music播放器", "AppleMusic", "Apple Music") }
+    private var matchesChorusPositioningRow: Bool { matchesSearch("副歌定位", "副歌", "高潮", "定位点", "区域", "进度条") }
     private var matchesBottomActionsRow: Bool { matchesSearch("底部常用功能管理", "底部常用功能", "底部按钮", "底部", "默认播放器", "原生布局", "液态按钮", "扁平化") }
     #if os(iOS)
     private var carPlaySetting: some View {
@@ -684,7 +689,7 @@ struct SettingsView: View {
     #endif
 
     private var matchesPlayerSection: Bool {
-        matchesSearch("播放器") || matchesMotionCoverRow || matchesLockScreenArtworkRow || matchesSystemPlayerLyricsRow || matchesAppleMusicPlayerRow || matchesBottomActionsRow
+        matchesSearch("播放器") || matchesMotionCoverRow || matchesLockScreenArtworkRow || matchesSystemPlayerLyricsRow || matchesAppleMusicPlayerRow || matchesChorusPositioningRow || matchesBottomActionsRow
     }
     private var matchesCustomGlassRow: Bool {
         #if os(iOS)
@@ -1280,30 +1285,38 @@ struct SettingsView: View {
     @ViewBuilder private var playbackSection: some View {
         Section {
             if matchesSearch("播放与音效", "播放") || matchesPlaybackSourceRow {
-            HStack(spacing: 4) {
-                Text("播放来源")
-                Button {
-                    playbackSourcesInfoPresented = true
-                } label: {
-                    Text("!")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(Color.accentColor)
-                        .frame(width: 18, height: 18)
-                        .background(Circle().fill(Color.accentColor.opacity(0.14)))
-                        .padding(.horizontal, 4)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("查看全部播放来源说明")
-                .accessibilityIdentifier("settingsPlaybackSourcesInfoButton")
-                Spacer(minLength: 8)
+            LabeledContent {
                 Picker("播放来源", selection: playbackSourceMode) {
                     ForEach(PlaybackSources.Mode.allCases, id: \.rawValue) { mode in
-                        Text(mode.title).tag(mode.rawValue)
+                        Text(mode.title)
+                            .lineLimit(1)
+                            .tag(mode.rawValue)
                     }
                 }
                 .labelsHidden()
                 .pickerStyle(.menu)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+            } label: {
+                HStack(spacing: 4) {
+                    Text("播放来源")
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Button {
+                        playbackSourcesInfoPresented = true
+                    } label: {
+                        Text("!")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(Color.accentColor)
+                            .frame(width: 18, height: 18)
+                            .background(Circle().fill(Color.accentColor.opacity(0.14)))
+                            .padding(.horizontal, 4)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("查看全部播放来源说明")
+                    .accessibilityIdentifier("settingsPlaybackSourcesInfoButton")
+                }
             }
             .id("播放来源")
             }
@@ -1568,8 +1581,35 @@ struct SettingsView: View {
                     if enabled { AppTouchFeedback.perform() }
                 }
                 .id("触控反馈")
+            Toggle(isOn: $settings.force120Hz) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("强制 120 帧")
+                    Text("在支持 ProMotion 的设备上前台锁定高刷新率，关闭后交由系统自适应")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .id("强制 120 帧")
             Toggle("点击搜索自动弹出键盘", isOn: $settings.searchAutoKeyboard)
                 .id("点击搜索自动弹出键盘")
+            Stepper(value: $settings.preloadCount, in: SettingsManager.preloadCountRange) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("提前预加载：\(settings.preloadCount) 首")
+                    Text("默认 1 首（最后 20 秒加载下一首）；≥2 首时提前全量缓存后续曲目，24 小时内未被触发播放自动清除缓存")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .id("提前预加载")
+            Toggle(isOn: $settings.preloadWifiOnly) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("仅 Wi-Fi")
+                    Text("仅在使用 Wi-Fi 时提前预加载，使用数据流量时保持默认 1 首（20 秒）。建议打开此按钮，防止您的移动数据消耗过快。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .id("仅 Wi-Fi")
             carPlaySetting
                 .id("CarPlay")
         }
@@ -1647,6 +1687,14 @@ struct SettingsView: View {
                 }
             }
             .id("Apple Music播放器")
+            }
+            if matchesSearch("播放器") || matchesChorusPositioningRow {
+            Picker("副歌定位", selection: $settings.chorusDisplayMode) {
+                ForEach(ChorusDisplayMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .id("副歌定位")
             }
             if matchesSearch("播放器") || matchesBottomActionsRow {
             bottomActionsLink

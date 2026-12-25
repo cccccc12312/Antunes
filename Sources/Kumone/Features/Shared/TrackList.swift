@@ -821,15 +821,58 @@ struct TrackContextMenu: ViewModifier {
                 openDestination(track.albumDestination)
             }
         }
-        ForEach(track.artists.filter { ($0.id > 0 || $0.qqMid?.isEmpty == false) && !$0.name.isEmpty }.prefix(3)) { artist in
+        let artists = track.artists.filter { ($0.id > 0 || $0.qqMid?.isEmpty == false) && !$0.name.isEmpty }
+        if artists.count == 1, let artist = artists.first {
             Button("查看歌手：\(artist.name)") {
                 openDestination(track.artistDestination(artist))
             }
+        } else if artists.count > 1 {
+            TrackArtistsMenu(track: track, artists: artists, inGlassMenu: customGlass, openDestination: openDestination)
         }
         Divider()
         Button("复制链接") {
             Platform.copyToPasteboard(string: Upstream.songPageURL(id: track.id)?.absoluteString ?? "")
             ToastCenter.shared.show(String(localized: "链接已复制"))
+        }
+    }
+}
+
+private struct TrackArtistsMenu: View {
+    let track: Track
+    let artists: [ArtistRef]
+    var inGlassMenu = false
+    let openDestination: (Destination) -> Void
+    @State private var expanded = false
+
+    @ViewBuilder private var items: some View {
+        ForEach(Array(artists.enumerated()), id: \.offset) { _, artist in
+            Button {
+                openDestination(track.artistDestination(artist))
+            } label: {
+                Label(artist.name, systemImage: "person")
+            }
+        }
+    }
+
+    var body: some View {
+        if inGlassMenu {
+            Button {
+                expanded.toggle()
+            } label: {
+                HStack {
+                    Text("查看歌手")
+                    Spacer()
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .font(.caption)
+                }
+                .padding(.horizontal, 14)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if expanded { items.padding(.leading, 12) }
+        } else {
+            Menu("查看歌手") { items }
         }
     }
 }

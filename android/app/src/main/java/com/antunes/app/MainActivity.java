@@ -69,7 +69,7 @@ public class MainActivity extends Activity {
         safeNoBlur=getSharedPreferences("ui_guard",MODE_PRIVATE).getBoolean("no_blur",false);
         getWindow().setStatusBarColor(Color.TRANSPARENT);getWindow().setNavigationBarColor(Color.TRANSPARENT);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
-        try{getWindow().setNavigationBarContrastEnforced(false);}catch(Throwable ignored){}
+        if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.Q){try{getWindow().setNavigationBarContrastEnforced(false);}catch(Throwable ignored){}}
         rootContainer=new android.widget.FrameLayout(this);
         setContentView(rootContainer);
         rootContainer.setOnApplyWindowInsetsListener((v,wi)->{applySafeAreaInsets(wi);return wi;});
@@ -110,6 +110,12 @@ public class MainActivity extends Activity {
         w.addJavascriptInterface(new Bridge(),"KumoneNative");
         // 只接管 <input type=file>：WebView 默认不实现文件选择，不设这个回调时页面上选图点了没反应。
         w.setWebChromeClient(new android.webkit.WebChromeClient(){
+            @Override public boolean onConsoleMessage(ConsoleMessage cm){
+                if(cm!=null&&cm.messageLevel()==ConsoleMessage.MessageLevel.ERROR){
+                    Log.e("AntunesWeb",cm.message()+" ("+cm.sourceId()+":"+cm.lineNumber()+")");
+                }
+                return super.onConsoleMessage(cm);
+            }
             @Override public boolean onShowFileChooser(WebView view,android.webkit.ValueCallback<android.net.Uri[]> callback,FileChooserParams params){
                 if(webFileChooserCallback!=null){webFileChooserCallback.onReceiveValue(null);}
                 webFileChooserCallback=callback;
@@ -141,10 +147,11 @@ public class MainActivity extends Activity {
                 if(path.equals("/"))path="/index.html";
                 try{
                     String mime=(path.endsWith(".js")||path.endsWith(".mjs"))?"text/javascript":path.endsWith(".css")?"text/css":path.endsWith(".png")?"image/png":path.endsWith(".txt")?"text/plain":"text/html";
+                    Map<String,String> headers=Compat.mapOf("Access-Control-Allow-Origin","https://app.kumone.local");
                     // 调试包优先读 files/hot/ 下的同名文件：改完资源 adb push 进这个目录再刷新页面即生效，不必重装
                     File hot=new File(new File(getFilesDir(),"hot"),path.substring(1));
-                    if(BuildConfig.DEBUG&&hot.isFile())return new WebResourceResponse(mime,"UTF-8",new FileInputStream(hot));
-                    return new WebResourceResponse(mime,"UTF-8",getAssets().open(path.substring(1)));
+                    if(BuildConfig.DEBUG&&hot.isFile())return new WebResourceResponse(mime,"UTF-8",200,"OK",headers,new FileInputStream(hot));
+                    return new WebResourceResponse(mime,"UTF-8",200,"OK",headers,getAssets().open(path.substring(1)));
                 }catch(Exception e){return empty(404);}
             }
             @Override public void onPageFinished(WebView view,String url){
@@ -233,7 +240,7 @@ public class MainActivity extends Activity {
         }
         web.evaluateJavascript("document.documentElement.style.setProperty('--safe-top','"+(top/density)+"px');document.documentElement.style.setProperty('--safe-bottom','"+(bottom/density)+"px');"+corners,null);
     }
-    private WebResourceResponse empty(int status){return new WebResourceResponse("text/plain","UTF-8",status,status==404?"Not Found":"Forbidden",Map.of(),new ByteArrayInputStream(new byte[0]));}
+    private WebResourceResponse empty(int status){return new WebResourceResponse("text/plain","UTF-8",status,status==404?"Not Found":"Forbidden",Compat.mapOf(),new ByteArrayInputStream(new byte[0]));}
     private WebResourceResponse serveMotionCover(String name,WebResourceRequest req){
         File file=MotionCoverStore.shared(this).fileByName(name);
         if(file==null)return empty(404);
@@ -271,12 +278,12 @@ public class MainActivity extends Activity {
                             @Override public int read(byte[] b,int off,int n)throws IOException{if(remaining<=0)return -1;int got=raw.read(b,off,(int)Math.min(n,remaining));if(got>0)remaining-=got;return got;}
                             @Override public void close()throws IOException{raw.close();}
                         };
-                        Map<String,String> headers=Map.of("Accept-Ranges","bytes","Content-Range","bytes "+start+"-"+end+"/"+total,"Content-Length",String.valueOf(len));
+                        Map<String,String> headers=Compat.mapOf("Accept-Ranges","bytes","Content-Range","bytes "+start+"-"+end+"/"+total,"Content-Length",String.valueOf(len));
                         return new WebResourceResponse("video/mp4",null,206,"Partial Content",headers,bounded);
                     }
                 }
             }
-            Map<String,String> headers=Map.of("Accept-Ranges","bytes","Content-Length",String.valueOf(total));
+            Map<String,String> headers=Compat.mapOf("Accept-Ranges","bytes","Content-Length",String.valueOf(total));
             return new WebResourceResponse("video/mp4",null,200,"OK",headers,new FileInputStream(file));
         }catch(Exception e){
             return empty(404);
@@ -423,7 +430,7 @@ public class MainActivity extends Activity {
                 return;
             }
             final long requestSession=api.sessionEpoch();
-            if (Set.of("switchAccount","logout","loginImport","neteaseWebSync","qqSwitchAccount","qqLogout","qqCookieLogin","qqSmsLogin",
+            if (Compat.setOf("switchAccount","logout","loginImport","neteaseWebSync","qqSwitchAccount","qqLogout","qqCookieLogin","qqSmsLogin",
                     "extraSwitchAccount","extraLogout","extraCookieLogin","extraSmsLogin").contains(operation)) downloadAccountRevision.incrementAndGet();
             final long requestDownloadRevision = downloadAccountRevision.get();
             final boolean isDownload = "download".equals(operation);
@@ -917,6 +924,18 @@ public class MainActivity extends Activity {
                         break;
                     }
                     case "downloadQuality":getSharedPreferences("player",MODE_PRIVATE).edit().putString("download_quality",MusicApi.normalizeQuality(a.optString("value"))).apply();break;
+                    case "preloadCount":{
+                        int count=Math.max(1,Math.min(10,a.optInt("value",1)));
+                        getSharedPreferences("player",MODE_PRIVATE).edit().putInt("preload_count",count).apply();
+                        ui.post(()->{if(PlaybackService.current!=null)PlaybackService.current.host.each(PlaybackService.Engine::scheduleQueuePrefetch);});
+                        break;
+                    }
+                    case "preloadWifiOnly":{
+                        boolean wifiOnly=a.optBoolean("value",true);
+                        getSharedPreferences("player",MODE_PRIVATE).edit().putBoolean("preload_wifi_only",wifiOnly).apply();
+                        ui.post(()->{if(PlaybackService.current!=null)PlaybackService.current.host.each(PlaybackService.Engine::scheduleQueuePrefetch);});
+                        break;
+                    }
                     case "eq":
                         JSONArray bands=a.getJSONArray("bands");if(bands.length()!=10)throw new Exception("音效参数无效");for(int n=0;n<10;n++)if(Math.abs(bands.getInt(n))>12)throw new Exception("音效参数无效");
                         getSharedPreferences("player",MODE_PRIVATE).edit().putString("eq",bands.toString()).putBoolean("eqEnabled",a.optBoolean("enabled")).apply();ui.post(()->{if(PlaybackService.current!=null)PlaybackService.current.host.each(PlaybackService.Engine::applyEQ);});break;
@@ -1231,7 +1250,7 @@ public class MainActivity extends Activity {
 
     void control(JSONObject a){
         String action=a.optString("action");
-        if(!Set.of("both","radio","radioTrash","radioInsert","radioJump","queue","replaceQueue","toggle","pause","next","previous","seek","mode","sleep","remove","reload","resumeCached").contains(action))return;
+        if(!Compat.setOf("both","radio","radioTrash","radioInsert","radioJump","queue","replaceQueue","toggle","pause","next","previous","seek","mode","sleep","remove","reload","resumeCached").contains(action))return;
         if (PlaybackService.current == null && a.has("deck") && ("mode".equals(action) || "seek".equals(action))) {
             int slot = a.optInt("deck") == 1 ? 1 : 0;
             SharedPreferences.Editor edit = getSharedPreferences(PlaybackService.stateName(slot),MODE_PRIVATE).edit();
@@ -1262,7 +1281,7 @@ public class MainActivity extends Activity {
         }
         if(action.equals("radio")){
             String platform=a.optString("platform");
-            if(!Set.of("netease","qq","kugou","qishui","bodian").contains(platform))return;
+            if(!Compat.setOf("netease","qq","kugou","qishui","bodian").contains(platform))return;
             intent.putExtra("radioPlatform",platform).putExtra("sceneMode",a.optString("sceneMode","default"))
                   .putExtra("sceneId",a.optInt("sceneId",-1));
         }
@@ -1289,7 +1308,7 @@ public class MainActivity extends Activity {
         File f=isDownloaded(id)?new File(audioDir(),id+".txt"):new File(lyricsDir(),id+".txt");
         if(!f.isFile())f=new File(lyricsDir(),id+".txt");
         if(!f.isFile())return null;
-        try(InputStream in=new FileInputStream(f)){return new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);}
+        try(InputStream in=new FileInputStream(f)){return new String(Compat.readAllBytes(in),java.nio.charset.StandardCharsets.UTF_8);}
     }
     // Read only; do not traverse links or count the separate download and lyric trees twice.
     private JSONObject appDataStats() throws Exception {
@@ -1899,7 +1918,7 @@ public class MainActivity extends Activity {
                     con.setRequestProperty("User-Agent", "Antunes");
                     if (con.getResponseCode() != 200) continue;
                     byte[] bytes;
-                    try (InputStream in = con.getInputStream()) { bytes = in.readAllBytes(); }
+                    try (InputStream in = con.getInputStream()) { bytes = Compat.readAllBytes(in); }
                     JSONObject root = new JSONObject(new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
                     JSONArray artists = root.optJSONArray("artists");
                     if (artists == null) continue;

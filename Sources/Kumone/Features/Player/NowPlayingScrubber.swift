@@ -4,6 +4,7 @@ import SwiftUI
 
 struct NowPlayingScrubber: View {
     var trackHeight: CGFloat = 4
+    var appleMusicStyle: Bool = false
 
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var account = AccountStore.shared
@@ -167,7 +168,12 @@ struct NowPlayingScrubber: View {
 
     private var qualityBadge: some View {
         HStack(spacing: 4) {
-            Image(systemName: "waveform").font(.system(size: 9, weight: .semibold))
+            if appleMusicStyle {
+                AppleMusicLosslessWaveIcon()
+                    .frame(width: 14, height: 10)
+            } else {
+                Image(systemName: "waveform").font(.system(size: 9, weight: .semibold))
+            }
             Text(currentQualityName).font(.system(size: 10.5, weight: .medium))
         }
         .foregroundStyle(.white.opacity(0.72))
@@ -378,13 +384,53 @@ struct NowPlayingScrubber: View {
 
 }
 
+/// Apple Music 风格音质胶囊里的三条交错正弦波图标。
+private struct AppleMusicLosslessWaveIcon: View {
+    var body: some View {
+        AppleMusicLosslessWaveShape()
+            .stroke(style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round))
+    }
+}
+
+private struct AppleMusicLosslessWaveShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width
+        let h = rect.height
+        let midY = rect.midY
+        let amp = h * 0.44
+        let waveWidth = w * 0.62
+        let offsets: [CGFloat] = [0, (w - waveWidth) * 0.5, w - waveWidth]
+        var path = Path()
+        for ox in offsets {
+            let x0 = rect.minX + ox
+            let xMid = x0 + waveWidth * 0.5
+            let xEnd = x0 + waveWidth
+            let ctrl = waveWidth * 0.16
+            path.move(to: CGPoint(x: x0, y: midY))
+            path.addCurve(
+                to: CGPoint(x: xMid, y: midY),
+                control1: CGPoint(x: x0 + ctrl, y: midY - amp * 1.35),
+                control2: CGPoint(x: xMid - ctrl, y: midY - amp * 1.35)
+            )
+            path.addCurve(
+                to: CGPoint(x: xEnd, y: midY),
+                control1: CGPoint(x: xMid + ctrl, y: midY + amp * 1.35),
+                control2: CGPoint(x: xEnd - ctrl, y: midY + amp * 1.35)
+            )
+        }
+        return path
+    }
+}
+
 private struct NowPlayingSeekControl: View {
     @EnvironmentObject private var player: PlayerService
+    @EnvironmentObject private var settings: SettingsManager
     @ObservedObject private var clock = PlayerService.shared.clock
     @Binding var isDragging: Bool
     @Binding var dragProgress: Double
     var trackHeight: CGFloat = 4
     @State private var isHovering = false
+    @State private var snappedChorusIndex: Int?
 
     private var fraction: Double {
         guard player.duration > 0 else { return 0 }
@@ -392,16 +438,80 @@ private struct NowPlayingSeekControl: View {
         return min(max(value / player.duration, 0), 1)
     }
 
+    private struct NormalizedChorus: Identifiable {
+        let id: Int
+        let startTime: TimeInterval
+        let startFraction: Double
+        let endFraction: Double
+    }
+
+    private var chorusEntries: [NormalizedChorus] {
+        guard settings.chorusDisplayMode != .off, player.duration > 0 else { return [] }
+        return player.chorusSegments.enumerated().compactMap { index, seg in
+            let s = min(max(seg.startTime / player.duration, 0), 1)
+            let e = min(max(seg.endTime / player.duration, 0), 1)
+            guard e > s else { return nil }
+            return NormalizedChorus(id: index, startTime: seg.startTime, startFraction: s, endFraction: e)
+        }
+    }
+
+    private func resolvedProgress(atX x: CGFloat, width: CGFloat) -> (time: TimeInterval, snappedIndex: Int?) {
+        let clampedX = min(max(x, 0), max(width, 1))
+        let rawFraction = Double(clampedX / max(width, 1))
+        let entries = chorusEntries
+        if !entries.isEmpty {
+            let snapRadius = max(12.0, Double(width) * 0.025)
+            var best: (index: Int, time: TimeInterval, dist: Double)?
+            for entry in entries {
+                let markerX = entry.startFraction * Double(width)
+                let dist = abs(Double(clampedX) - markerX)
+                if dist <= snapRadius && (best == nil || dist < best!.dist) {
+                    best = (entry.id, entry.startTime, dist)
+                }
+            }
+            if let best {
+                return (best.time, best.index)
+            }
+        }
+        return (rawFraction * player.duration, nil)
+    }
+
     var body: some View {
+        let mode = settings.chorusDisplayMode
+        let entries = chorusEntries
+        let markerDiameter = max(trackHeight + 2.5, 6.5)
         GeometryReader { geo in
             let width = geo.size.width
             ZStack(alignment: .leading) {
                 Capsule()
                     .fill(.white.opacity(0.25))
                     .frame(height: trackHeight)
+                if mode == .region {
+                    ForEach(entries) { entry in
+                        let startX = width * entry.startFraction
+                        let segWidth = max(trackHeight, width * (entry.endFraction - entry.startFraction))
+                        Capsule()
+                            .fill(.white.opacity(0.46))
+                            .frame(width: segWidth, height: trackHeight)
+                            .offset(x: startX)
+                    }
+                }
                 Capsule()
                     .fill(.white)
                     .frame(width: fraction > 0 ? max(trackHeight, width * fraction) : 0, height: trackHeight)
+                if mode == .marker || mode == .region {
+                    ForEach(entries) { entry in
+                        let isSnapped = isDragging && snappedChorusIndex == entry.id
+                        let size = mode == .marker
+                            ? (isSnapped ? markerDiameter + 2 : markerDiameter)
+                            : (isSnapped ? markerDiameter + 1 : max(trackHeight + 1, 5))
+                        Circle()
+                            .fill(.white.opacity(isSnapped ? 1 : (mode == .marker ? 0.92 : 0.88)))
+                            .frame(width: size, height: size)
+                            .shadow(color: .black.opacity(0.35), radius: 1.5, y: 0.5)
+                            .offset(x: width * entry.startFraction - size / 2)
+                    }
+                }
                 Circle()
                     .fill(.white)
                     .frame(width: thumbDiameter, height: thumbDiameter)
@@ -417,13 +527,38 @@ private struct NowPlayingSeekControl: View {
                         guard player.duration > 0 else { return }
                         isDragging = true
                         player.isScrubbing = true
-                        dragProgress = min(max(value.location.x / width, 0), 1) * player.duration
+                        let hasDragged = hypot(value.translation.width, value.translation.height) > 6
+                        if hasDragged {
+                            snappedChorusIndex = nil
+                            let clampedX = min(max(value.location.x, 0), max(width, 1))
+                            dragProgress = Double(clampedX / max(width, 1)) * player.duration
+                        } else {
+                            let resolved = resolvedProgress(atX: value.location.x, width: width)
+                            if let idx = resolved.snappedIndex, idx != snappedChorusIndex {
+                                AppTouchFeedback.perform()
+                            }
+                            snappedChorusIndex = resolved.snappedIndex
+                            dragProgress = resolved.time
+                        }
                     }
-                    .onEnded { _ in
+                    .onEnded { value in
+                        let hasDragged = hypot(value.translation.width, value.translation.height) > 6
+                        let finalTime: TimeInterval
+                        if player.duration > 0 {
+                            if hasDragged {
+                                let clampedX = min(max(value.location.x, 0), max(width, 1))
+                                finalTime = Double(clampedX / max(width, 1)) * player.duration
+                            } else {
+                                finalTime = resolvedProgress(atX: value.location.x, width: width).time
+                            }
+                        } else {
+                            finalTime = dragProgress
+                        }
                         if isDragging && player.duration > 0 { AppTouchFeedback.perform() }
-                        player.seek(to: dragProgress)
+                        player.seek(to: finalTime)
                         isDragging = false
                         player.isScrubbing = false
+                        snappedChorusIndex = nil
                     }
             )
         }
@@ -626,8 +761,10 @@ private struct CoverSeekBand: Shape {
 struct LandscapeCoverProgress: View {
     let side: CGFloat
     @EnvironmentObject private var player: PlayerService
+    @EnvironmentObject private var settings: SettingsManager
     @ObservedObject private var clock = PlayerService.shared.clock
-    @GestureState private var preview: CGFloat?
+    @State private var preview: CGFloat?
+    @State private var snappedChorusIndex: Int?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var progress: CGFloat {
@@ -635,15 +772,67 @@ struct LandscapeCoverProgress: View {
         return min(1, max(0, CGFloat(clock.progress / player.duration)))
     }
 
+    private struct NormalizedRingChorus: Identifiable {
+        let id: Int
+        let startFraction: CGFloat
+        let endFraction: CGFloat
+    }
+
+    private var chorusEntries: [NormalizedRingChorus] {
+        guard settings.chorusDisplayMode != .off, player.duration > 0 else { return [] }
+        return player.chorusSegments.enumerated().compactMap { index, seg in
+            let s = min(max(CGFloat(seg.startTime / player.duration), 0), 1)
+            let e = min(max(CGFloat(seg.endTime / player.duration), 0), 1)
+            guard e > s else { return nil }
+            return NormalizedRingChorus(id: index, startFraction: s, endFraction: e)
+        }
+    }
+
+    private func resolvedFraction(_ raw: CGFloat) -> (fraction: CGFloat, snappedIndex: Int?) {
+        let clamped = min(1, max(0, raw))
+        let entries = chorusEntries
+        if !entries.isEmpty {
+            let threshold: CGFloat = 0.022
+            var best: (index: Int, fraction: CGFloat, dist: CGFloat)?
+            for entry in entries {
+                let dist = abs(clamped - entry.startFraction)
+                if dist <= threshold && (best == nil || dist < best!.dist) {
+                    best = (entry.id, entry.startFraction, dist)
+                }
+            }
+            if let best {
+                return (best.fraction, best.index)
+            }
+        }
+        return (clamped, nil)
+    }
+
     var body: some View {
         let border = CoverPerimeter()
         let fraction = preview ?? progress
+        let mode = settings.chorusDisplayMode
+        let entries = chorusEntries
         ZStack {
             border.stroke(.white.opacity(0.24), lineWidth: 2)
+            if mode == .region {
+                ForEach(entries) { entry in
+                    border.trim(from: entry.startFraction, to: entry.endFraction)
+                        .stroke(.white.opacity(0.55), style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+                }
+            }
             border.trim(from: 0, to: fraction)
                 .stroke(.white, style: StrokeStyle(lineWidth: preview == nil ? 3 : 5, lineCap: .round))
                 .shadow(color: .white.opacity(0.55), radius: 4)
                 .animation(reduceMotion || preview != nil ? nil : .linear(duration: 0.14), value: progress)
+            if mode == .marker || mode == .region {
+                ForEach(entries) { entry in
+                    let isSnapped = preview != nil && snappedChorusIndex == entry.id
+                    let dotWidth: CGFloat = isSnapped ? 8 : (mode == .marker ? 6.5 : 5.5)
+                    border.trim(from: max(0, entry.startFraction - 0.001), to: max(0.001, entry.startFraction))
+                        .stroke(.white.opacity(isSnapped ? 1 : 0.92), style: StrokeStyle(lineWidth: dotWidth, lineCap: .round))
+                        .shadow(color: .black.opacity(0.45), radius: 2)
+                }
+            }
             border.trim(from: max(0, fraction - 0.001), to: fraction)
                 .stroke(.white, style: StrokeStyle(lineWidth: 6, lineCap: .round))
                 .shadow(color: .white, radius: 5)
@@ -659,17 +848,39 @@ struct LandscapeCoverProgress: View {
         .frame(width: side, height: side)
         .contentShape(CoverSeekBand())
         .gesture(DragGesture(minimumDistance: 0)
-            .updating($preview) { value, state, _ in
-                state = border.fraction(at: value.location, side: side)
+            .onChanged { value in
+                guard player.duration > 0 else { return }
+                let raw = border.fraction(at: value.location, side: side)
+                let hasDragged = hypot(value.translation.width, value.translation.height) > 6
+                if hasDragged {
+                    snappedChorusIndex = nil
+                    preview = min(1, max(0, raw))
+                } else {
+                    let resolved = resolvedFraction(raw)
+                    if let idx = resolved.snappedIndex, idx != snappedChorusIndex {
+                        AppTouchFeedback.perform()
+                    }
+                    snappedChorusIndex = resolved.snappedIndex
+                    preview = resolved.fraction
+                }
             }
             .onEnded { value in
-                seek(border.fraction(at: value.location, side: side))
+                let raw = border.fraction(at: value.location, side: side)
+                let hasDragged = hypot(value.translation.width, value.translation.height) > 6
+                let targetFraction = hasDragged ? min(1, max(0, raw)) : resolvedFraction(raw).fraction
+                preview = nil
+                snappedChorusIndex = nil
+                seek(targetFraction)
             })
         .onChange(of: preview != nil) { dragging in
             player.isScrubbing = dragging
         }
         .onDisappear {
-            if preview != nil { player.isScrubbing = false }
+            if preview != nil {
+                preview = nil
+                snappedChorusIndex = nil
+                player.isScrubbing = false
+            }
         }
         .allowsHitTesting(player.duration > 0)
         .accessibilityElement(children: .ignore)

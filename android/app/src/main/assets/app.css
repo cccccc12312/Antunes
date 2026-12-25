@@ -19,8 +19,13 @@ html{font-size:calc(16px * var(--ui-font-scale,1))}*{box-sizing:border-box;-webk
 .np-seek-track{position:relative;height:14px}
 .np-seek-track::before,.np-seek-track::after{content:"";position:absolute;top:5px;left:0;height:4px;border-radius:999px;pointer-events:none}
 .np-seek-track::before{width:100%;background:rgba(255,255,255,.25)}
-.np-seek-track::after{width:var(--seek-progress,0%);background:#fff}
-.np-seek-track input{appearance:none;position:absolute;z-index:1;top:50%;left:-6.5px;width:calc(100% + 13px);height:28px;margin:0;padding:0;transform:translateY(-50%);background:transparent}
+.np-seek-track::after{width:var(--seek-progress,0%);background:#fff;z-index:1}
+.np-seek-chorus{position:absolute;inset:0;pointer-events:none}
+.np-seek-chorus-range{position:absolute;top:5px;height:4px;border-radius:999px;background:rgba(255,255,255,.46);pointer-events:none}
+.np-seek-chorus-dot{position:absolute;top:50%;width:6.5px;height:6.5px;border-radius:50%;background:rgba(255,255,255,.92);box-shadow:0 .5px 2px rgba(0,0,0,.38);transform:translate(-50%,-50%);z-index:2;pointer-events:none;transition:transform .12s ease,background-color .12s ease}
+.np-seek-chorus-dot.is-region{width:5.5px;height:5.5px;background:rgba(255,255,255,.88)}
+.np-seek-chorus-dot.snapped{background:#fff;transform:translate(-50%,-50%) scale(1.32)}
+.np-seek-track input{appearance:none;position:absolute;z-index:3;top:50%;left:-6.5px;width:calc(100% + 13px);height:28px;margin:0;padding:0;transform:translateY(-50%);background:transparent}
 .np-seek-track input::-webkit-slider-runnable-track{height:13px;background:transparent}
 .np-seek-track input::-webkit-slider-thumb{appearance:none;width:13px;height:13px;border-radius:50%;background:#fff;box-shadow:0 1px 2px #0005;opacity:0}
 @media(hover:hover){.np-seek-track input:hover::-webkit-slider-thumb{opacity:1;transform:scale(.846)}}
@@ -271,7 +276,13 @@ html{font-size:calc(16px * var(--ui-font-scale,1))}*{box-sizing:border-box;-webk
 .now-playing .np-bottom.np-bottom-flat button{background-color:rgba(var(--player-rgb,255,255,255),.08);box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none}
 .np-bottom .np-lyrics-toggle[aria-pressed=true]{color:var(--accent)}
 
-.np-page.lyrics-mode{padding-top:0;justify-content:flex-start;overflow-y:auto;overscroll-behavior:contain}
+.np-page.lyrics-mode{padding-top:0;justify-content:flex-start;overflow-y:auto;overscroll-behavior:contain;position:relative}
+.np-lyric-tools{position:absolute;left:0;right:0;bottom:6px;z-index:6;display:flex;align-items:center;justify-content:flex-end;gap:8px;pointer-events:none;transition:opacity var(--np-collapse-dur,.34s) var(--np-collapse-ease,ease)}
+.np-lyric-tools[data-align=center]{justify-content:space-between}
+.np-lyric-tools[data-align=right]{justify-content:flex-start}
+.np-lyric-tools[hidden]{display:none}
+.np-lyric-tool{width:30px;height:30px;min-height:30px;border-radius:50%;display:grid;place-items:center;font-size:.8125rem;font-weight:600;color:rgba(var(--player-rgb,255,255,255),.46);background:rgba(var(--player-rgb,255,255,255),.10);pointer-events:auto;transition:color .18s ease,background-color .18s ease}
+.np-lyric-tool.on{color:rgb(var(--player-rgb,255,255,255));background:rgba(var(--player-rgb,255,255,255),.22)}
 
 /* 歌曲评论页：背景跟随「磨砂玻璃」设置 */
 .sheet.comments-sheet{background:rgba(250,250,252,.82);backdrop-filter:blur(30px) saturate(190%);-webkit-backdrop-filter:blur(30px) saturate(190%)}
@@ -512,7 +523,7 @@ html{font-size:calc(16px * var(--ui-font-scale,1))}*{box-sizing:border-box;-webk
     column-gap:clamp(16px,4vw,44px);
     padding:0 max(var(--np-side),env(safe-area-inset-right)) 0 max(var(--np-side),env(safe-area-inset-left));
   }
-  .now-playing.np-immersive :is(.np-seek,.np-am-controls-dock,.np-head,.np-am-meta-row,.np-dots,.np-controls,.np-bottom){display:none!important}
+  .now-playing.np-immersive :is(.np-seek,.np-am-controls-dock,.np-head,.np-am-meta-row,.np-dots,.np-controls,.np-bottom,.np-lyric-tools){display:none!important}
   /* 整页移动时只裁顶部两角；原生未提供屏幕半径时，仅在拖动中使用近似值。 */
   #overlay .now-playing.np-immersive{
     border-radius:var(--screen-top-left,var(--drag-corner,0px)) var(--screen-top-right,var(--drag-corner,0px)) 0 0!important;
@@ -532,6 +543,10 @@ html{font-size:calc(16px * var(--ui-font-scale,1))}*{box-sizing:border-box;-webk
   .np-land-cover .np-land-art{position:absolute;inset:0;box-shadow:0 10px 26px #0005}
   .np-land-cover .np-land-ring{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none;touch-action:none;fill:none;stroke:white;stroke-width:3;stroke-linecap:round}
   .np-land-ring .base{opacity:.24;stroke-width:2}
+  .np-land-ring .chorus-range{stroke:rgba(255,255,255,.55);stroke-width:3.5;stroke-linecap:round;pointer-events:none}
+  .np-land-ring .chorus-dot{stroke:rgba(255,255,255,.92);stroke-width:6.5;stroke-linecap:round;filter:drop-shadow(0 0 2px rgba(0,0,0,.45));pointer-events:none}
+  .np-land-ring .chorus-dot.is-region{stroke-width:5.5}
+  .np-land-ring .chorus-dot.snapped{stroke:#fff;stroke-width:8}
   .np-land-ring .played{stroke-dasharray:1;stroke-dashoffset:calc(1 - var(--played,0))}
   .np-land-ring .head{stroke-width:6;stroke-dasharray:.001 .999;stroke-dashoffset:calc(0 - var(--played,0));filter:drop-shadow(0 0 4px white)}
   @media(prefers-reduced-motion:no-preference){.np-land-cover:not(:has(.np-land-preview:not([hidden]))) .np-land-ring :is(.played,.head){transition:stroke-dashoffset .14s linear}}
@@ -1637,6 +1652,8 @@ html[data-libwall=on][data-libwall-all=on] #page[data-route=home]>.top-bar:has(.
 .now-playing.transport-collapsed .np-bottom{
   opacity:0;max-height:0;margin-top:0;padding-top:0;padding-bottom:0;pointer-events:none;
 }
+.now-playing.transport-collapsed .np-lyric-tools,
+.now-playing.transport-collapsed .np-lyric-tools .np-lyric-tool{opacity:0;pointer-events:none}
 
 /* 每日推荐／私人漫游：保留一处标题，工具栏与歌曲列表齐边。 */
 .recommendation-list-header{display:flex;align-items:center;gap:12px;padding:calc(var(--safe-top) + 8px) 20px 10px;background:var(--bg)}

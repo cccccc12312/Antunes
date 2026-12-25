@@ -4,6 +4,22 @@ import AVFAudio
 #endif
 import SwiftUI
 
+enum ChorusDisplayMode: String, CaseIterable, Identifiable, Sendable {
+    case off
+    case marker
+    case region
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .off: return String(localized: "关")
+        case .marker: return String(localized: "定位点")
+        case .region: return String(localized: "区域")
+        }
+    }
+}
+
 /// 主歌词页的对齐方式：整行文字靠左 / 居中 / 靠右。
 /// 默认 `left`，与加这个开关之前的表现一致。
 enum LyricsAlignment: String, CaseIterable, Identifiable {
@@ -354,6 +370,11 @@ final class SettingsManager: ObservableObject {
         static let localPlaylistsInLibraryMigrated = "settings.localPlaylistsInLibraryMigrated"
         static let showSearch = "settings.showSearch"
         static let searchAutoKeyboard = "settings.searchAutoKeyboard"
+        static let preloadCount = "settings.preloadCount"
+        static let preloadWifiOnly = "settings.preloadWifiOnly"
+        #if os(iOS)
+        static let force120Hz = "settings.force120Hz"
+        #endif
         static let showLikedInCreated = "settings.showLikedInCreatedPlaylists"
         static let searchOffMigrated = "settings.searchOffMigrated"
         static let showLikedInCreatedMigrated = "settings.showLikedInCreatedMigrated"
@@ -366,6 +387,7 @@ final class SettingsManager: ObservableObject {
         static let systemPlayerLyricsEnabled = "player.systemPlayerLyricsEnabled"
         #endif
         static let appleMusicPlayerEnabled = "player.appleMusicPlayerEnabled"
+        static let chorusDisplayMode = "player.chorusDisplayMode"
         static let playerBottomActions = "player.bottomActions"
         static let playerBottomLiquidButtons = "player.bottomLiquidButtons"
         static let openAlbumOnArtworkClick = "settings.openAlbumOnArtworkClick"
@@ -528,8 +550,41 @@ final class SettingsManager: ObservableObject {
         didSet { UserDefaults.standard.set(showSearch, forKey: Keys.showSearch) }
     }
 
+    /// 提前预加载曲目数（1–10）：1 为默认行为（最后 20 秒加载下一首）；≥2 时提前全量缓存后续 N 首，切歌时自动补齐第 N 首。
+    static let preloadCountRange: ClosedRange<Int> = 1...10
+    @Published var preloadCount: Int {
+        didSet {
+            let clamped = min(max(preloadCount, Self.preloadCountRange.lowerBound), Self.preloadCountRange.upperBound)
+            if clamped != preloadCount { preloadCount = clamped; return }
+            UserDefaults.standard.set(preloadCount, forKey: Keys.preloadCount)
+        }
+    }
+
+    /// 提前预加载仅在 Wi-Fi 下启用（默认开启）；使用移动数据时回落为默认 1 首（最后 20 秒）。
+    @Published var preloadWifiOnly: Bool {
+        didSet { UserDefaults.standard.set(preloadWifiOnly, forKey: Keys.preloadWifiOnly) }
+    }
+
     @Published var searchAutoKeyboard: Bool {
         didSet { UserDefaults.standard.set(searchAutoKeyboard, forKey: Keys.searchAutoKeyboard) }
+    }
+
+    #if os(iOS)
+    /// 强制 120 帧（ProMotion 设备前台锁高刷，默认关闭；后台/锁屏自动暂停不耗电）。
+    @Published var force120Hz: Bool {
+        didSet {
+            UserDefaults.standard.set(force120Hz, forKey: Keys.force120Hz)
+            HighRefreshRateController.shared.apply(enabled: force120Hz)
+        }
+    }
+    #endif
+
+    /// 仅在用户主动点击搜索按钮或切换到底栏「搜索」板块时递增，避免冷启动或返回页面时误弹出键盘。
+    @Published var searchFocusRequestID: Int = 0
+
+    func requestSearchKeyboardFocus() {
+        guard searchAutoKeyboard else { return }
+        searchFocusRequestID &+= 1
     }
 
     /// 漫游板块。和其他板块一样可以在设置里关掉；全关时底栏退回「我的」。
@@ -701,6 +756,9 @@ final class SettingsManager: ObservableObject {
 
     @Published var appleMusicPlayerEnabled: Bool {
         didSet { UserDefaults.standard.set(appleMusicPlayerEnabled, forKey: Keys.appleMusicPlayerEnabled) }
+    }
+    @Published var chorusDisplayMode: ChorusDisplayMode {
+        didSet { UserDefaults.standard.set(chorusDisplayMode.rawValue, forKey: Keys.chorusDisplayMode) }
     }
     @Published var playerBottomActions: [PlayerBottomAction] {
         didSet {
@@ -1222,6 +1280,16 @@ final class SettingsManager: ObservableObject {
         let vSearch = defaults.object(forKey: Keys.showSearch) as? Bool ?? false
         showSearch = vSearch
         searchAutoKeyboard = defaults.object(forKey: Keys.searchAutoKeyboard) as? Bool ?? false
+        let savedPreloadCount = defaults.object(forKey: Keys.preloadCount) as? Int ?? 1
+        preloadCount = min(max(savedPreloadCount, Self.preloadCountRange.lowerBound), Self.preloadCountRange.upperBound)
+        preloadWifiOnly = defaults.object(forKey: Keys.preloadWifiOnly) as? Bool ?? true
+        #if os(iOS)
+        let savedForce120Hz = defaults.object(forKey: Keys.force120Hz) as? Bool ?? false
+        force120Hz = savedForce120Hz
+        Task { @MainActor in
+            HighRefreshRateController.shared.apply(enabled: savedForce120Hz)
+        }
+        #endif
         // 新默认：竖屏「渐变封面柔和」、横屏「Cover Flow」。
         // 老安装这两个键已有值（多为 classic），只改默认值不会生效，这里一次性摆正；
         // 各账号的板块快照里也存着这两项，一并改写，否则切账号会被旧快照覆盖回去。
@@ -1405,6 +1473,8 @@ final class SettingsManager: ObservableObject {
         systemPlayerLyricsEnabled = defaults.object(forKey: Keys.systemPlayerLyricsEnabled) as? Bool ?? true
         #endif
         appleMusicPlayerEnabled = defaults.object(forKey: Keys.appleMusicPlayerEnabled) as? Bool ?? false
+        chorusDisplayMode = defaults.string(forKey: Keys.chorusDisplayMode)
+            .flatMap(ChorusDisplayMode.init(rawValue:)) ?? .marker
         playerBottomActions = PlayerBottomAction.normalize(defaults.stringArray(forKey: Keys.playerBottomActions) ?? [])
         playerBottomLiquidButtons = defaults.object(forKey: Keys.playerBottomLiquidButtons) as? Bool ?? true
         lyricsScale = min(

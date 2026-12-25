@@ -265,6 +265,12 @@ struct PlayerLyricsList: View {
                     activeIndex = nil
                     isUserScrolling = false
                 }
+                .onChange(of: settings.showLyricsTranslation) { _ in
+                    keepActiveLineAnchored(proxy: proxy)
+                }
+                .onChange(of: settings.lyricsAnnotation) { _ in
+                    keepActiveLineAnchored(proxy: proxy)
+                }
             }
             .environment(\.dynamicTypeSize, .large)
         } else if player.lyrics?.isInstrumental == true {
@@ -322,6 +328,22 @@ struct PlayerLyricsList: View {
         guard let index else { return }
         DispatchQueue.main.async {
             proxy.scrollTo(index, anchor: activeAnchor)
+        }
+    }
+
+    /// 开关翻译或注音时以正在播放的这句为锚点立即无动画稳住位置，让上下歌词自然让位。
+    private func keepActiveLineAnchored(proxy: ScrollViewProxy) {
+        guard let index = activeIndex ?? lyricsCursor.activeIndex else { return }
+        var noAnimation = Transaction(animation: nil)
+        noAnimation.disablesAnimations = true
+        withTransaction(noAnimation) {
+            proxy.scrollTo(index, anchor: activeAnchor)
+        }
+        DispatchQueue.main.async {
+            guard (activeIndex ?? lyricsCursor.activeIndex) == index else { return }
+            withTransaction(noAnimation) {
+                proxy.scrollTo(index, anchor: activeAnchor)
+            }
         }
     }
 

@@ -1798,7 +1798,7 @@ final class QQMusicAuth {
                                PlaybackSources.Account account) throws Exception {
         String header = account == null ? "" : buildCookieHeader(account.credentials());
         String uin = account == null ? "" : account.credentials().optString("uin", account.id());
-        if (header.isBlank() || uin.isBlank()) return resolveAudio(songmid, mediaMid, preferredQuality);
+        if (Compat.isBlank(header) || Compat.isBlank(uin)) return resolveAudio(songmid, mediaMid, preferredQuality);
         return resolveAudioAs(songmid, mediaMid, preferredQuality, uin, header, account.credentials(), null);
     }
 

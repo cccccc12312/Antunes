@@ -130,8 +130,15 @@ final class ExtraPlatformRouter {
                 return ArtistRef(id: aid, name: ref.name)
             }
         } else {
-            let names = song.artists.split(separator: "/").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-            artists = (names.isEmpty ? [song.artists] : names).map { name in
+            let names = song.artists.components(separatedBy: CharacterSet(charactersIn: "/、&"))
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            var unique: [String] = []
+            var seen = Set<String>()
+            for name in (names.isEmpty ? [song.artists] : names) where !name.isEmpty && seen.insert(name).inserted {
+                unique.append(name)
+            }
+            artists = unique.map { name in
                 let aid = PlatformMusicAPI.identifier(provider: provider, kind: "artist", value: name)
                 if catalog.artists[aid] == nil {
                     catalog.artists[aid] = ProviderArtist(id: name, name: name, coverURL: nil, source: song.source)
@@ -730,7 +737,8 @@ final class ExtraPlatformRouter {
         case .qishui:
             songs = try await QishuiMusicAPI.shared.artistDetail(item.id).1
         case .bodian:
-            songs = try await BodianMusicAPI.shared.artistDetail(item.id).songs
+            let resolvedID = try await resolveBodianArtistID(catalogID: id, item: item)
+            songs = try await BodianMusicAPI.shared.artistDetail(resolvedID).songs
         case .netease, .qq:
             throw MusicProviderError.unsupported
         }
@@ -768,7 +776,8 @@ final class ExtraPlatformRouter {
             albums = content.items.compactMap { QishuiMusicAPI.albumMetadata($0) }
             hasMore = content.hasMore && !albums.isEmpty
         case .bodian:
-            let page = try await BodianMusicAPI.shared.artistAlbums(item.id, limit: limit, offset: offset)
+            let resolvedID = try await resolveBodianArtistID(catalogID: id, item: item)
+            let page = try await BodianMusicAPI.shared.artistAlbums(resolvedID, limit: limit, offset: offset)
             albums = page.albums
             hasMore = page.hasMore && !albums.isEmpty
         case .netease, .qq:
@@ -800,7 +809,8 @@ final class ExtraPlatformRouter {
             songs = content.items.compactMap(QishuiMusicAPI.song)
             hasMore = content.hasMore && !songs.isEmpty
         case .bodian:
-            let page = try await BodianMusicAPI.shared.artistSongs(item.id, limit: limit, offset: offset)
+            let resolvedID = try await resolveBodianArtistID(catalogID: id, item: item)
+            let page = try await BodianMusicAPI.shared.artistSongs(resolvedID, limit: limit, offset: offset)
             songs = page.songs
             hasMore = page.hasMore && !songs.isEmpty
         case .netease, .qq:
@@ -809,6 +819,23 @@ final class ExtraPlatformRouter {
         }
         try MusicProviderContext.shared.check(ticket)
         return MusicAPI.ArtistSongsResponse(songs: tracks(songs), more: hasMore)
+    }
+
+    private func resolveBodianArtistID(catalogID: Int, item: ProviderArtist) async throws -> String {
+        if !item.id.isEmpty && item.id != item.name {
+            return item.id
+        }
+        let matches = try await BodianMusicAPI.shared.searchArtists(keyword: item.name, limit: 10, offset: 0).artists
+        let matched = matches.first { $0.name == item.name && !$0.id.isEmpty }
+            ?? matches.first { !$0.id.isEmpty }
+        guard let matched else { return item.id }
+        catalog.artists[catalogID] = ProviderArtist(
+            id: matched.id,
+            name: item.name,
+            coverURL: item.coverURL ?? matched.coverURL,
+            source: .bodian
+        )
+        return matched.id
     }
 
     // MARK: - Search

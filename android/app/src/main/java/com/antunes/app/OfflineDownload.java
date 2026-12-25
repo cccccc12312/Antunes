@@ -9,6 +9,7 @@ import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
@@ -266,6 +267,13 @@ final class OfflineDownload {
         Entry previous = read(context, dir, key, owner);
         AudioFormat fmt = detectFormat(pending);
         String displayName = buildDisplayName(dir, key, info, fmt.ext());
+
+        // Android 9 (API 28) 无 MediaStore RELATIVE_PATH / IS_PENDING，落盘至应用私有目录，不影响 Android 10+。
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            publishPrivate(context, dir, key, pending, info, owner, fmt, displayName, previous);
+            return;
+        }
+
         String relPath = RELATIVE_ROOT + folderName;
 
         ContentResolver resolver = context.getContentResolver();
@@ -341,6 +349,56 @@ final class OfflineDownload {
         }
     }
 
+    private static void publishPrivate(Context context, File dir, String key, File pending, JSONObject info,
+                                       String owner, AudioFormat fmt, String displayName, Entry previous) throws Exception {
+        String audioName = key + "-" + java.util.UUID.randomUUID().toString() + ".audio";
+        File dest = new File(dir, audioName);
+        long written = 0L;
+        try {
+            try (InputStream in = new FileInputStream(pending);
+                 OutputStream out = new FileOutputStream(dest)) {
+                byte[] buffer = new byte[32768];
+                for (int n; (n = in.read(buffer)) != -1;) {
+                    out.write(buffer, 0, n);
+                    written += n;
+                }
+                out.flush();
+            }
+            if (written != pending.length()) throw new IOException("音频写入不完整");
+        } catch (Exception e) {
+            dest.delete();
+            throw e;
+        }
+
+        info.put("owner", owner)
+                .put("audioName", audioName)
+                .put("displayName", displayName)
+                .put("audioExt", fmt.ext())
+                .put("audioMime", fmt.mime())
+                .put("bytes", written);
+        info.remove("mediaUri");
+        info.remove("relativePath");
+
+        AtomicFile metadata = metadata(dir, key);
+        FileOutputStream stream = null;
+        try {
+            stream = metadata.startWrite();
+            stream.write(info.toString().getBytes(StandardCharsets.UTF_8));
+            metadata.finishWrite(stream);
+            stream = null;
+            Entry saved = read(context, dir, key, owner);
+            if (saved == null || saved.audio() == null || !dest.equals(saved.audio())) throw new IOException("元数据保存失败");
+        } catch (Exception e) {
+            if (stream != null) metadata.failWrite(stream);
+            dest.delete();
+            throw e;
+        }
+
+        if (previous != null && previous.audio() != null && !dest.equals(previous.audio())) {
+            previous.audio().delete();
+        }
+    }
+
     private static String queryDisplayName(ContentResolver resolver, Uri uri, String fallback) {
         try (Cursor cursor = resolver.query(uri, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null)) {
             if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) {
@@ -409,6 +467,7 @@ final class OfflineDownload {
     }
 
     private static void migratePrivateFilesToMediaStore(Context context, File target, String owner, String folderName) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return;
         if (!Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState())) return;
         File[] records = target.listFiles((dir, name) -> name.endsWith(".json"));
         if (records == null) return;

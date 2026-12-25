@@ -213,7 +213,7 @@ private struct TogetherButton: View {
         let pause = !loaded.isEmpty && loaded.allSatisfy(\.isPlaying)
         Button { DualPlayback.shared.toggleBoth() } label: {
             Image(systemName: pause ? "pause.fill" : "play.fill")
-                .font(.title3).foregroundStyle(.white)
+                .font(.title3).foregroundStyle(Theme.onAccent)
                 .frame(width: DualPlayerDock.rowHeight, height: DualPlayerDock.rowHeight).background(Theme.accent, in: Circle())
         }
         .buttonStyle(.plain)

@@ -31,7 +31,7 @@ final class LoginTransfer {
     static final String INVALID = "剪贴板中没有有效的 Antunes 登录数据，或数据版本不受支持。";
     static final String LIMIT = "最多保存五个账号，请先移除一个";
 
-    private static final Set<String> PLATFORMS = Set.of("netease", "qq", "kugou", "qishui", "bodian");
+    private static final Set<String> PLATFORMS = Compat.setOf("netease", "qq", "kugou", "qishui", "bodian");
     private static final String[] QQ_CREDENTIAL_KEYS =
             {"qm_keyst", "qqmusic_key", "p_skey", "skey", "wxrefresh_token"};
 

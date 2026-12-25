@@ -193,7 +193,7 @@ final class ExtraPlatformAuth {
             String platform = row.optString("platform", "");
             JSONObject credentials = row.optJSONObject("credentials");
             if (id.isEmpty() || credentials == null || credentials.length() == 0
-                    || !List.of("kugou", "qishui", "bodian").contains(platform) || !existing.add(id)) continue;
+                    || !Compat.listOf("kugou", "qishui", "bodian").contains(platform) || !existing.add(id)) continue;
             next.put(new JSONObject().put("id", id)
                 .put("platform", platform)
                 .put("userId", row.optString("userId", ""))
@@ -1094,7 +1094,7 @@ final class ExtraPlatformAuth {
     }
 
     private JSONObject qishuiPlaybackGet(String path, Map<String,String> params, String cookie) throws Exception {
-        if (!Set.of("/luna/pc/search/track","/luna/pc/track_v2").contains(path) || cookie.isBlank())
+        if (!Compat.setOf("/luna/pc/search/track","/luna/pc/track_v2").contains(path) || Compat.isBlank(cookie))
             throw new IOException("汽水登录音源请求无效");
         JSONObject result=qishuiGet(path,params,cookie,"LunaPC/3.0.0(290101097)",true);
         if(result.optInt("status_code",0)!=0)throw new IOException("汽水音乐未授权播放");
@@ -3408,7 +3408,7 @@ final class ExtraPlatformAuth {
         for (int i=0;i<savedAccounts.length();i++) {
             JSONObject row=savedAccounts.getJSONObject(i), auth=row.optJSONObject("credentials");
             String platform=row.optString("platform");
-            if (auth != null && (platform.equals("qishui") ? !auth.optString("cookie").isBlank() : !auth.optString("token").isBlank()))
+            if (auth != null && (platform.equals("qishui") ? !Compat.isBlank(auth.optString("cookie")) : !Compat.isBlank(auth.optString("token"))))
                 result.add(new PlaybackSources.Account(platform,row.getString("id"),
                     PlaybackSources.memberBadge(row.optString("vipBadge")),new JSONObject(auth.toString())));
         }
@@ -3579,7 +3579,7 @@ final class ExtraPlatformAuth {
             throw new IOException("歌手或专辑编号无效");
         if ("qishui".equals(platform)) {
             JSONObject page = qishuiGet("/luna/pc/" + (album ? "albums/" : "artists/") + id,
-                Map.of("aid","386088"), "", "LunaPC/3.3.0(359450208)");
+                Compat.mapOf("aid","386088"), "", "LunaPC/3.3.0(359450208)");
             if (album) return parseQishuiTracks(page);
             JSONArray combined = new JSONArray();
             Set<String> seen = new HashSet<>();
@@ -3613,14 +3613,14 @@ final class ExtraPlatformAuth {
         if ("bodian".equals(platform)) {
             if (album) {
                 JSONObject page = bodianCall("/api/service/" + kind + "/music/" + id,
-                    Map.of("pn","0","rn","100"), null, "GET", false, false);
+                    Compat.mapOf("pn","0","rn","100"), null, "GET", false, false);
                 return parseBodianTracks(page);
             }
             JSONArray out = new JSONArray();
             Set<String> seen = new HashSet<>();
             for (int pn = 0; pn < 3 && out.length() < 50; pn++) {
                 JSONObject page = bodianCall("/api/service/artist/music/" + id,
-                    Map.of("pn", String.valueOf(pn), "rn", "50"), null, "GET", false, false);
+                    Compat.mapOf("pn", String.valueOf(pn), "rn", "50"), null, "GET", false, false);
                 JSONArray batch = parseBodianTracks(page);
                 if (batch.length() == 0) break;
                 int added = 0;
@@ -3729,7 +3729,7 @@ final class ExtraPlatformAuth {
             Set<String> seen = new HashSet<>();
             for (int pn = 0; pn < 20; pn++) {
                 JSONObject page = bodianCall("/api/service/artist/album/" + id,
-                    Map.of("pn", String.valueOf(pn), "rn", "60"), null, "GET", false, false);
+                    Compat.mapOf("pn", String.valueOf(pn), "rn", "60"), null, "GET", false, false);
                 JSONArray batch = parseBodianAlbums(page);
                 if (batch.length() == 0) break;
                 int added = 0;
@@ -6014,7 +6014,7 @@ final class ExtraPlatformAuth {
     }
 
     private ResolvedAudio resolveDirectQishuiAudio(String trackId, String cookie, String requestedQuality) throws Exception {
-        JSONObject body=qishuiPlaybackGet("/luna/pc/track_v2",Map.of("aid","386088","track_id",trackId,"media_type","track"),cookie);
+        JSONObject body=qishuiPlaybackGet("/luna/pc/track_v2",Compat.mapOf("aid","386088","track_id",trackId,"media_type","track"),cookie);
         JSONObject seo=body.optJSONObject("seo_track");
         JSONObject track=body.optJSONObject("track");
         if(track==null)track=body.optJSONObject("track_info");

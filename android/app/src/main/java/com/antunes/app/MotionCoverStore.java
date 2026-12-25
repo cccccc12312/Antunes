@@ -242,7 +242,7 @@ final class MotionCoverStore {
         try {
             String raw;
             try (InputStream in = new FileInputStream(file)) {
-                raw = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+                raw = new String(Compat.readAllBytes(in), StandardCharsets.UTF_8);
             }
             JSONObject obj = new JSONObject(raw);
             Iterator<String> keys = obj.keys();

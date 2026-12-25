@@ -272,11 +272,38 @@ final class MusicClient: @unchecked Sendable {
         return ((authEpoch, sessionBinding), cookies)
     }
 
+    func weapi(_ path: String, _ payload: [String: Any] = [:],
+               cookieOverrides: [String: String] = [:], absorbResponseCookies: Bool = true) async throws -> Data {
+        let (authentication, cookieSnapshot) = requestCredentials()
+        guard let host = Upstream.webHost, let url = URL(string: "https://\(host)/weapi\(path)") else {
+            throw MusicAPIError.notConfigured
+        }
+        var body = payload
+        body["csrf_token"] = cookieSnapshot["__csrf"] ?? ""
+        body["e_r"] = false
+        let form = try RequestCrypto.weapi(payload: JSONSerialization.data(withJSONObject: body))
+        let extraCookies: [String: String] = [
+            "os": "pc",
+            "appver": Self.eapiAppVersion,
+            "deviceId": Self.deviceID,
+            "channel": Self.eapiChannel,
+        ]
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue(Self.webUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("https://\(host)/", forHTTPHeaderField: "Referer")
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.setValue(cookieHeader(extra: extraCookies, overrides: cookieOverrides, snapshot: cookieSnapshot), forHTTPHeaderField: "Cookie")
+        request.httpBody = Self.encodeForm(form)
+        return try await perform(request, authentication: authentication, absorbResponseCookies: absorbResponseCookies)
+    }
+
     func eapi(_ path: String, _ payload: [String: Any] = [:],
+              headerOverrides: [String: String] = [:],
               cookieOverrides: [String: String] = [:], absorbResponseCookies: Bool = true,
               requiringAuthentication binding: String? = nil) async throws -> Data {
         let mediaPath = path.hasPrefix("/song/enhance/")
-        if mediaPath {
+        if mediaPath && headerOverrides.isEmpty {
             let iosOverrides: [String: String] = [
                 "os": "ios",
                 "appver": "9.0.90",
@@ -294,7 +321,7 @@ final class MusicClient: @unchecked Sendable {
             }
             return data
         }
-        return try await sendEAPI(path, payload, headerOverrides: [:],
+        return try await sendEAPI(path, payload, headerOverrides: headerOverrides,
                                   cookieOverrides: cookieOverrides, absorbResponseCookies: absorbResponseCookies,
                                   requiringAuthentication: binding)
     }
@@ -343,13 +370,36 @@ final class MusicClient: @unchecked Sendable {
         return try await perform(request, authentication: authentication, absorbResponseCookies: absorbResponseCookies)
     }
 
+    private static func isTransientSocketError(_ error: Error) -> Bool {
+        guard let urlError = error as? URLError else { return false }
+        switch urlError.code {
+        case .networkConnectionLost, .timedOut, .cannotConnectToHost, .cannotFindHost,
+             .dnsLookupFailed, .secureConnectionFailed, .notConnectedToInternet, .dataNotAllowed:
+            return true
+        default:
+            return false
+        }
+    }
+
     private func perform(_ request: URLRequest, authentication: (epoch: UInt64, binding: String?), absorbResponseCookies: Bool = true) async throws -> Data {
         try Task.checkCancellation()
         // A request sent without a login carries no account's data, so a login
         // finishing while it is in flight does not make its answer stale.
         let anonymous = authentication.binding == nil
         guard anonymous || isCurrent(authentication) else { throw CancellationError() }
-        let (data, response) = try await session.data(for: request)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch where Self.isTransientSocketError(error) {
+            // 锁屏久放后连接池里的长连接容易被 NAT/运营商掐断，短暂停顿后强制新建连接重试一次。
+            try await Task.sleep(nanoseconds: 350_000_000)
+            try Task.checkCancellation()
+            guard anonymous || isCurrent(authentication) else { throw CancellationError() }
+            var retryRequest = request
+            retryRequest.setValue("close", forHTTPHeaderField: "Connection")
+            (data, response) = try await session.data(for: retryRequest)
+        }
         guard anonymous || isCurrent(authentication) else { throw CancellationError() }
         guard let http = response as? HTTPURLResponse else { throw MusicAPIError.http(-1) }
         let refreshSucceeded = request.url?.path == "/eapi/login/token/refresh"

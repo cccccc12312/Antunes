@@ -48,7 +48,9 @@
 .np-am-seek,.np-am-transport,.np-am-volume,.np-am-bottom{will-change:transform,opacity}
 .now-playing.np-apple-music .np-am-seek{margin-top:2px;max-height:none;overflow:visible;transition:transform .24s cubic-bezier(.4,0,.2,1) .025s,opacity .24s cubic-bezier(.4,0,.2,1) .025s}
 .np-am-seek .np-seek-track{height:18px}
-.np-am-seek .np-seek-track::before,.np-am-seek .np-seek-track::after{top:5.5px;height:7px}
+.np-am-seek .np-seek-track::before,.np-am-seek .np-seek-track::after,.np-am-seek .np-seek-chorus-range{top:5.5px;height:7px}
+.np-am-seek .np-seek-chorus-dot{width:9px;height:9px}
+.np-am-seek .np-seek-chorus-dot.is-region{width:8px;height:8px}
 .np-am-seek .np-seek-track::before{background:rgba(255,255,255,.26)}
 .now-playing.np-apple-music .np-am-transport{margin-top:20px;padding:0 16px;max-height:none;overflow:visible;transition:transform .24s cubic-bezier(.4,0,.2,1) .05s,opacity .24s cubic-bezier(.4,0,.2,1) .05s}
 .now-playing.np-apple-music .np-am-volume{display:flex;align-items:center;gap:10px;margin-top:20px;padding:0 2px;color:rgba(255,255,255,.68);transition:transform .24s cubic-bezier(.4,0,.2,1) .075s,opacity .24s cubic-bezier(.4,0,.2,1) .075s}
@@ -134,14 +136,17 @@
   .now-playing.np-motion-active :is(.np-grab,.np-pager,.np-dots,.np-head,.np-seek,.np-controls,.np-error,.np-bottom){order:unset}
 }
 
-/* Platform accents are optional. Keep white labels legible on filled controls. */
+/* Platform accents are optional. Keep labels and toggle thumbs legible on filled controls. */
 :root[data-platform-colors=off]{--accent:#111;--accent-deep:#000;--accent-light:#444}
 :root[data-platform-colors=off][data-theme=dark]{--accent:#fff;--accent-deep:#eee;--accent-light:#bbb}
 :root[data-platform-colors=off] body [data-platform]{--c1:#444;--c2:#222;--c3:#000}
 :root[data-platform-colors=off] :is(.liked-row,.np-head,.feature) svg[data-icon=heartFill]{color:var(--accent)}
-:root[data-platform-colors=off][data-theme=dark] :is(.primary,.playlist-play,.chip.active:not([data-platform] .chip),.toggle:checked){color:#111;background:#fff}
-:root[data-platform-colors=off][data-theme=dark] .toggle:checked:before,
-:root[data-platform-colors=off][data-theme=dark] .toggle:checked:after{background:#111}
+:root[data-platform-colors=off] .toggle:checked{background:#1c1c1e}
+:root[data-platform-colors=off] .toggle:checked::after{background:#fff}
+:root[data-platform-colors=off][data-theme=dark] :is(.primary,.playlist-play,.chip.active:not([data-platform] .chip),.fm-controls .play-main,.badge,.bubble-row.out .bubble,.lyric-align-seg button.active,#chrome.dual-dock .deck-both,.playlist-picker-create button){color:#111;background:#fff}
+:root[data-platform-colors=off][data-theme=dark] .toggle:checked{background:#e5e5ea}
+:root[data-platform-colors=off][data-theme=dark] .toggle:checked::before,
+:root[data-platform-colors=off][data-theme=dark] .toggle:checked::after{background:#1c1c1e}
 .now-playing.np-apple-music .np-cover-wrap>button.np-am-art-btn.paused{transform:scale(.74)}
 .now-playing.np-apple-music .np-am-song,.now-playing.np-apple-music .np-head-meta strong{font-size:20px;font-weight:600}
 .now-playing.np-apple-music .np-am-sub,.now-playing.np-apple-music .np-head-meta small{font-size:20px;font-weight:400}
@@ -300,17 +305,17 @@
 .np-head-meta .is-scrolling .mq-track,.np-am-meta-copy .is-scrolling .mq-track,.np-land-track .is-scrolling .mq-track{animation:mq-player-meta var(--mq-duration,8s) linear 1.6s infinite}
 @keyframes mq-player-meta{from{transform:translateX(0)}to{transform:translateX(calc(-50% - 16px))}}
 
-@keyframes tab-enter{from{transform:translateX(calc(var(--slide-direction)*100%))}to{transform:none}}
-@keyframes tab-exit{from{transform:none}to{transform:translateX(calc(var(--slide-direction)*-100%))}}
-::view-transition-old(tab-page),::view-transition-new(tab-page){mix-blend-mode:normal;animation:tab-enter .38s cubic-bezier(.32,.72,0,1) both}
-::view-transition-old(tab-page){animation-name:tab-exit}
-html:has(#page[style*="tab-page"])::view-transition-old(root){display:none}
-html:has(#page[style*="tab-page"])::view-transition-new(root){animation:none}
+.page-exit-snapshot{position:fixed;inset:0;z-index:1;overflow:hidden;pointer-events:none;scrollbar-width:none;will-change:transform}
+#page.tab-sliding{position:relative;z-index:2;will-change:transform}
 
-html:has(#page[style*="tab-page"]) #chrome{view-transition-name:tab-chrome}
-::view-transition-group(tab-chrome){z-index:2;animation:none}
-::view-transition-old(tab-chrome){display:none}
-::view-transition-new(tab-chrome){animation:none}
+.now-playing.np-apple-music .np-am-seek{position:relative}
+.np-am-lyric-tools{left:0;right:0;top:auto;bottom:calc(100% + 10px);gap:10px}
+.now-playing.np-apple-music.np-am-controls-collapsed .np-am-lyric-tools{opacity:0;pointer-events:none}
+.now-playing.np-apple-music.np-am-controls-collapsed .np-am-lyric-tools .np-lyric-tool{pointer-events:none}
+.np-am-translate-btn,.np-am-pronounce-btn{width:36px;height:36px;min-height:36px;border-radius:50%;background:rgba(255,255,255,.15);color:rgba(255,255,255,.58);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);transition:color .18s ease,background-color .18s ease,transform .12s ease}
+.np-am-translate-btn.on,.np-am-pronounce-btn.on{background:rgba(255,255,255,.24);color:#fff}
+.np-am-translate-btn svg{width:22px;height:22px}
+.np-am-pronounce-btn{font-size:.875rem;font-weight:700}
 
 /* 阅读面板统一磨砂底色，关闭玻璃时保持原实色模式。 */
 :root[data-glass]:not([data-glass=off]) :is(.popover.context-menu,.comments-card,.play-panel.queue-panel){

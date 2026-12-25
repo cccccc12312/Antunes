@@ -90,6 +90,7 @@ private struct IOSPlaybackWindow: View {
     @State private var lastCommittedDestination: Destination?
     @State private var lastCommittedAt: Date = .distantPast
     @State private var ios16ColdStartSettled = false
+    @State private var startupTabApplied = false
 
     var body: some View {
         gatedBody
@@ -101,6 +102,7 @@ private struct IOSPlaybackWindow: View {
             .background(TouchFeedbackHost())
             .modifier(FavoriteDestinationPresenter(enabled: !player.showNowPlaying))
             .tint(Theme.accent)
+            .modifier(AppToggleStyleModifier())
             .preferredColorScheme(settings.appearance.colorScheme)
             .environment(\.dynamicTypeSize, settings.uiDynamicTypeSize)
     }
@@ -115,6 +117,7 @@ private struct IOSPlaybackWindow: View {
             .environmentObject(toasts)
             .environmentObject(artworkStore)
             .tint(Theme.accent)
+            .modifier(AppToggleStyleModifier())
             .preferredColorScheme(settings.appearance.colorScheme)
             .environment(\.dynamicTypeSize, settings.uiDynamicTypeSize)
             .environment(\.openLogin, { showLogin = true })
@@ -136,7 +139,11 @@ private struct IOSPlaybackWindow: View {
                 if !usesIPadSidebar { player.startsWithCurrentOfficial = value }
             }
             .onChange(of: selectedTab) { tab in
-                if tab != .search { previousTab = tab }
+                if tab != .search {
+                    previousTab = tab
+                } else if startupTabApplied {
+                    settings.requestSearchKeyboardFocus()
+                }
             }
             .onChange(of: account.authenticatedAccountID) { _ in
                 homePath.removeAll()
@@ -195,6 +202,7 @@ private struct IOSPlaybackWindow: View {
                 .environmentObject(toasts)
                 .environmentObject(artworkStore)
                 .tint(Theme.accent)
+                .modifier(AppToggleStyleModifier())
                 .preferredColorScheme(settings.appearance.colorScheme)
                 .environment(\.openLogin, { showLogin = true })
                 .environment(\.openDestination, openDestination)
@@ -1063,6 +1071,7 @@ private struct IOSPlaybackWindow: View {
         ensureVisibleTab()
         let want = IOSTab(rawValue: startTab)
         if let want, visibleTabItems.contains(where: { $0.tab == want }) { selectedTab = want }
+        DispatchQueue.main.async { startupTabApplied = true }
     }
 
     private func popToRoot(_ tab: IOSTab) {
@@ -1089,6 +1098,7 @@ private struct IOSPlaybackWindow: View {
     /// 「我的」页工具条里的搜索按钮：切到搜索板块并回到它的根页。
     private func openSearch() {
         player.showNowPlaying = false
+        settings.requestSearchKeyboardFocus()
         if settings.showSearch {
             searchPath = []
             selectedTab = .search
@@ -1213,15 +1223,17 @@ private struct IOSPlaybackWindow: View {
     ) -> some View {
         let path = binding(for: tab)
         let isTabSwitching = departingTab != nil
+        let showsWallpaper = libraryGlassOn && (libraryWallpaperAllTabs || tab == .library)
         NavigationStack(path: path) {
             content()
                 .modifier(IOS16LargeTitleRootModifier())
+                .modifier(IOS16TransparentWallpaperNavBarModifier(enabled: showsWallpaper))
                 .appDestinations()
                 .background {
                     // 在导航栈内把壁纸放在不透明底色上，否则底色会盖住壁纸。
                     ZStack {
                         pageBackground(tab)
-                        if libraryGlassOn && (libraryWallpaperAllTabs || tab == .library) {
+                        if showsWallpaper {
                             // 仅在切换 Tab 时抵消 tabViewport 平移；同一 Tab 内进入/退出歌单（push/pop）
                             // 时保持 offset 为 0，避免把壁纸推离左侧露出白条。
                             GeometryReader { geo in
@@ -2224,6 +2236,7 @@ struct IOSMiniPlayerBar: View {
     }
 
     @EnvironmentObject private var player: PlayerService
+    @EnvironmentObject private var account: AccountStore
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.ios26DockLockedColorScheme) private var dockScheme
     @Environment(\.openDestination) private var openDestination
@@ -2318,16 +2331,34 @@ struct IOSMiniPlayerBar: View {
 
 
             if !presentation.isInline {
-                // 漫游里"上一首"没有意义：这一格换成删除，把当前这首从漫游里剔掉。
-                Button(action: player.isFMMode ? player.fmTrash : player.previous) {
-                    Image(systemName: player.isFMMode ? "trash" : "backward.fill")
-                        .font(.system(size: transportWidth < 40 ? 16 : 19, weight: .heavy))
-                        .foregroundStyle(primaryForeground)
-                        .frame(width: transportWidth, height: 44)
-                        .contentShape(Rectangle())
+                if player.isFMMode {
+                    if let track = player.currentTrack {
+                        let liked = account.isLiked(track)
+                        FavoriteAccountButton(track: track) {
+                            Image(systemName: liked ? "heart.fill" : "heart")
+                                .font(.system(size: transportWidth < 40 ? 16 : 19, weight: .heavy))
+                                .foregroundStyle(liked ? Theme.heartColor : primaryForeground)
+                                .frame(width: transportWidth, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel(liked ? "取消收藏" : "收藏")
+                    } else {
+                        Image(systemName: "heart")
+                            .font(.system(size: transportWidth < 40 ? 16 : 19, weight: .heavy))
+                            .foregroundStyle(primaryForeground.opacity(0.35))
+                            .frame(width: transportWidth, height: 44)
+                    }
+                } else {
+                    Button(action: player.previous) {
+                        Image(systemName: "backward.fill")
+                            .font(.system(size: transportWidth < 40 ? 16 : 19, weight: .heavy))
+                            .foregroundStyle(primaryForeground)
+                            .frame(width: transportWidth, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.pressable)
+                    .accessibilityLabel("上一首")
                 }
-                .buttonStyle(.pressable)
-                .accessibilityLabel(player.isFMMode ? "不喜欢，换一首" : "上一首")
             }
 
             Button(action: player.togglePlayPause) {
@@ -3289,6 +3320,10 @@ struct IOSLibraryView: View {
     private func libraryList(columns: HomeColumn) -> some View {
         if #available(iOS 26.0, *), libraryGlassOn {
             glassLibrary(columns: columns)
+        } else if #available(iOS 18.0, *), libraryGlassOn {
+            glassLibraryPre26(columns: columns)
+        } else if libraryGlassOn {
+            legacyGlassLibrary(columns: columns)
         } else {
             List {
                 librarySections(columns: columns)
@@ -3300,12 +3335,462 @@ struct IOSLibraryView: View {
                 }
             }
             .environment(\.defaultMinListRowHeight, 54)
-            .scrollContentBackground(libraryGlassOn ? .hidden : .automatic)
-            .modifier(LibraryRowSpacing(enabled: libraryGlassOn))
+            .scrollContentBackground(.automatic)
+            .modifier(LibraryRowSpacing(enabled: false))
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if columns != .all {
                     PlayerClearanceSpacer()
                         .allowsHitTesting(false)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var pre26GlassCardBackground: some View {
+        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+        if customGlass {
+            AnyuGlassSurface(shape: shape)
+        } else {
+            shape.fill(.thinMaterial)
+        }
+    }
+
+    @available(iOS 18.0, *)
+    private func glassLibraryPre26(columns: HomeColumn) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 22) {
+                ForEach(sections: librarySections(columns: columns)) { section in
+                    if !section.content.isEmpty {
+                        let rowMinHeight = section.containerValues.libraryRowMinHeight ?? (section.header.isEmpty ? 44 : 54)
+                        VStack(alignment: .leading, spacing: 8) {
+                            if !section.header.isEmpty {
+                                HStack {
+                                    ForEach(section.header) { $0 }
+                                }
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 16)
+                                .accessibilityAddTraits(.isHeader)
+                            }
+
+                            VStack(spacing: 0) {
+                                ForEach(section.content) { row in
+                                    row.frame(maxWidth: .infinity, minHeight: rowMinHeight, alignment: .leading)
+                                        .padding(.horizontal, 16)
+                                }
+                            }
+                            .padding(.vertical, section.header.isEmpty ? 8 : 0)
+                            .buttonStyle(LibraryGlassRowButtonStyle(showsChevron: !section.header.isEmpty, minHeight: rowMinHeight))
+                            .background { pre26GlassCardBackground }
+                            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                        }
+                    }
+                }
+                if columns == .all {
+                    PlayerClearanceSpacer()
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if columns != .all {
+                PlayerClearanceSpacer()
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    /// iOS 16–17 玻璃模式：与 iOS 26 的 `glassLibrary` 一致，每个板块（登录/我的音乐/创建的歌单/收藏的歌单）
+    /// 共用一张 24pt 连续圆角玻璃卡片，不再借由 `List` 按行拆分成多条并被 10pt 系统圆角裁剪。
+    @ViewBuilder
+    private func legacyGlassSection<Header: View, Content: View>(
+        showsChevron: Bool = true,
+        rowMinHeight: CGFloat = 54,
+        hasHeader: Bool = true,
+        @ViewBuilder header: () -> Header,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if hasHeader {
+                header()
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 16)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            VStack(spacing: 0) {
+                content()
+            }
+            .padding(.vertical, hasHeader ? 0 : 8)
+            .buttonStyle(LibraryGlassRowButtonStyle(showsChevron: showsChevron, minHeight: rowMinHeight))
+            .background { pre26GlassCardBackground }
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        }
+    }
+
+    private func legacyGlassLibrary(columns: HomeColumn) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 22) {
+                if columns != .right {
+                    legacyGlassSection(showsChevron: false, rowMinHeight: 44, hasHeader: false) {
+                        EmptyView()
+                    } content: {
+                        libraryProfileContent
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 16)
+                    }
+                }
+
+                if !account.hasAuthCookie && !qqAuth.isLoggedIn && !extraAuth.isLoggedIn {
+                    let guestRows = libraryRowOrder.filter { $0 == "localPlaylists" || $0 == "downloads" }
+                    if columns != .right, !guestRows.isEmpty {
+                        legacyGlassSection(rowMinHeight: 46) {
+                            Text("我的音乐")
+                        } content: {
+                            ForEach(guestRows, id: \.self) { key in
+                                libraryRow(key)
+                                    .font(.system(size: libraryMusicSize))
+                                    .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+                                    .padding(.horizontal, 16)
+                            }
+                        }
+                    }
+
+                    if columns != .left, libraryShowsCreatedPlaylists, !movedLocalRows.isEmpty {
+                        legacyGlassSection(rowMinHeight: 54) {
+                            HStack {
+                                Text("创建的歌单")
+                                Spacer()
+                                Button { showGuestPlaylistSort = true } label: {
+                                    Image(systemName: "arrow.up.arrow.down")
+                                }
+                                .accessibilityLabel("歌单排序")
+                            }
+                        } content: {
+                            ForEach(PlaylistOrderStore.ordered(movedLocalRows, platform: "guest", key: \.key)) { row in
+                                libraryCreatedRow(row)
+                                    .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
+                                    .padding(.horizontal, 16)
+                            }
+                        }
+                    }
+                }
+
+                if !account.hasAuthCookie && qqAuth.isLoggedIn {
+                    let visibleQQRows = libraryRowOrder.filter(isQQLibraryRowVisible)
+                    if columns != .right, !visibleQQRows.isEmpty {
+                        legacyGlassSection(rowMinHeight: 46) {
+                            Text("我的音乐")
+                        } content: {
+                            ForEach(visibleQQRows, id: \.self) { key in
+                                qqLibraryRow(key)
+                                    .font(.system(size: libraryMusicSize))
+                                    .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+                                    .padding(.horizontal, 16)
+                            }
+                        }
+                    }
+
+                    let qqCreatedLists: [QQMusicAuth.PlaylistSummary] =
+                        (settings.showLikedInCreated ? (qqAuth.likedPlaylist.map { [$0] } ?? []) : [])
+                        + qqAuth.createdPlaylists
+                    if columns != .left, libraryShowsCreatedPlaylists,
+                       !qqCreatedLists.isEmpty || !movedLocalRows.isEmpty || (hasOtherAccountRows && !otherAccountRowsInNeteaseSection) {
+                        legacyGlassSection(rowMinHeight: 54) {
+                            HStack {
+                                Text("创建的歌单")
+                                Spacer()
+                                Button { showQQPlaylistSort = true } label: {
+                                    Image(systemName: "arrow.up.arrow.down")
+                                        .font(.system(size: 13, weight: .semibold))
+                                }
+                                .accessibilityLabel("歌单排序")
+                                Button { showNewPlaylist = true } label: {
+                                    Image(systemName: "plus")
+                                        .font(.system(size: 13, weight: .semibold))
+                                }
+                            }
+                        } content: {
+                            ForEach(orderedCreatedRows(isQQ: true)) { row in
+                                libraryCreatedRow(row)
+                                    .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
+                                    .padding(.horizontal, 16)
+                            }
+                        }
+                    }
+
+                    if columns != .left, libraryShowsCollectedPlaylists, !qqAuth.collectedPlaylists.isEmpty {
+                        legacyGlassSection(rowMinHeight: 54) {
+                            Text("收藏的歌单")
+                        } content: {
+                            ForEach(qqAuth.collectedPlaylists) { playlist in
+                                qqCollectedPlaylistRow(playlist)
+                                    .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
+                                    .padding(.horizontal, 16)
+                            }
+                        }
+                    }
+                }
+
+                if account.hasAuthCookie || extraAuth.isLoggedIn {
+                    let visibleMusicRows = libraryRowOrder.filter(isLibraryRowVisible)
+                    if columns != .right, !visibleMusicRows.isEmpty {
+                        legacyGlassSection(rowMinHeight: 46) {
+                            Text("我的音乐")
+                        } content: {
+                            ForEach(visibleMusicRows, id: \.self) { key in
+                                libraryRow(key)
+                                    .font(.system(size: libraryMusicSize))
+                                    .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+                                    .padding(.horizontal, 16)
+                            }
+                        }
+                    }
+
+                    if columns != .left, libraryShowsCreatedPlaylists,
+                       !account.createdPlaylists.isEmpty || extraAuth.isLoggedIn || hasOtherAccountRows || !movedLocalRows.isEmpty {
+                        legacyGlassSection(rowMinHeight: 54) {
+                            HStack {
+                                Text("创建的歌单")
+                                Spacer()
+                                Button { showPlaylistSort = true } label: {
+                                    Image(systemName: "arrow.up.arrow.down")
+                                        .font(.system(size: 13, weight: .semibold))
+                                }
+                                .accessibilityLabel("歌单排序")
+                                Button { showNewPlaylist = true } label: {
+                                    Image(systemName: "plus")
+                                        .font(.system(size: 13, weight: .semibold))
+                                }
+                            }
+                        } content: {
+                            ForEach(orderedCreatedRows(isQQ: false)) { row in
+                                libraryCreatedRow(row)
+                                    .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
+                                    .padding(.horizontal, 16)
+                            }
+                        }
+                    }
+
+                    if columns != .left, libraryShowsCollectedPlaylists, !account.subscribedPlaylists.isEmpty {
+                        legacyGlassSection(rowMinHeight: 54) {
+                            Text("收藏的歌单")
+                        } content: {
+                            ForEach(account.subscribedPlaylists) { playlist in
+                                neteaseCollectedPlaylistRow(playlist)
+                                    .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
+                                    .padding(.horizontal, 16)
+                            }
+                        }
+                    }
+                }
+
+                if columns == .all {
+                    PlayerClearanceSpacer()
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if columns != .all {
+                PlayerClearanceSpacer()
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var libraryProfileContent: some View {
+        SyncedLoginButtons()
+            // 打开「我的」时补刷一次会员状态：登录那次若失败（网络抖动、
+            // token 还没落盘），徽章会一直空着——和 Coda 的 refreshMemberships() 对齐。
+            .task { await extraAuth.refreshMemberships() }
+        if let profile = extraAuth.syntheticProfile ?? account.profile {
+            HStack(spacing: 14) {
+                CachedAsyncImage(url: profile.avatarUrl?.resizedImageURL(128))
+                    .frame(width: 52, height: 52)
+                    .clipShape(Circle())
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(profile.nickname)
+                            .font(.headline)
+                        if !extraAuth.isLoggedIn && profile.vipType > 0 {
+                            VIPBadge()
+                        }
+                    }
+                    let subtitle = extraAuth.activeOfflineScope.map {
+                        settings.displayedMembershipProfileBio(forKey: $0,
+                            vipBadge: extraAuth.vipBadge.isEmpty ? "会员状态未知" : extraAuth.vipBadge)
+                    } ?? settings.displayedProfileBio(for: profile)
+                    if let bio = subtitle, !bio.isEmpty {
+                        Text(bio)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            .padding(.vertical, 4)
+        } else if qqAuth.isLoggedIn {
+            HStack(spacing: 14) {
+                if let url = URL(string: qqAuth.avatarURL), !qqAuth.avatarURL.isEmpty {
+                    CachedAsyncImage(url: url)
+                        .frame(width: 52, height: 52)
+                        .clipShape(Circle())
+                } else {
+                    Image(systemName: "person.fill")
+                        .font(.system(size: 25))
+                        .foregroundStyle(Theme.accent)
+                        .frame(width: 52, height: 52)
+                        .background(Color.primary.opacity(0.06), in: Circle())
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(qqAuth.nickname.isEmpty ? "QQ音乐用户" : qqAuth.nickname)
+                        .font(.headline)
+                    Text(settings.displayedQQProfileBio(uin: qqAuth.uin, vipBadge: qqAuth.vipBadge))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.vertical, 4)
+            .task(id: qqAuth.uin) {
+                await qqAuth.refreshLibrary()
+            }
+        } else {
+            Button {
+                showLogin = true
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "person.fill")
+                        .font(.system(size: 25))
+                        .foregroundStyle(Theme.accent)
+                        .frame(width: 52, height: 52)
+                        .background(Color.primary.opacity(0.06), in: Circle())
+                        .clipShape(Circle())
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("登录账号")
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                        Text("同步我喜欢的音乐、歌单与每日推荐")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 6)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func qqLibraryRow(_ key: String) -> some View {
+        switch key {
+        case "liked":
+            if libraryShowsLiked, let liked = qqAuth.likedPlaylist {
+                libraryPlaylistButton(destination: .createdQQPlaylist(liked)) {
+                    HStack {
+                        Label {
+                            Text("我喜欢的音乐")
+                                .foregroundStyle(.primary)
+                        } icon: {
+                            Image(systemName: "heart.fill")
+                                .foregroundStyle(Color(red: 1.0, green: 77 / 255, blue: 109 / 255))
+                        }
+                        Spacer()
+                        Text("\(liked.trackCount) 首")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        case "localPlaylists":
+            if libraryShowsLocalPlaylists {
+                libraryNavigationRow(destination: .localPlaylists) {
+                    HStack {
+                        Label { Text("本地聚合") } icon: { Image(systemName: "square.stack.3d.up.fill").foregroundStyle(.primary) }
+                        Spacer()
+                        if localShelfCount > 0 {
+                            Text("\(localShelfCount) 个")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        case "daily":
+            if libraryShowsDaily {
+                libraryNavigationRow(destination: .daily) {
+                    Label { Text("每日推荐") } icon: { Image(systemName: "calendar").foregroundStyle(.primary) }
+                }
+            }
+        case "recents":
+            if libraryShowsRecents {
+                libraryNavigationRow(destination: .recents) {
+                    Label { Text("最近播放") } icon: { Image(systemName: "clock.fill").foregroundStyle(.primary) }
+                }
+            }
+        case "rank":
+            if libraryShowsRank {
+                libraryNavigationRow(destination: .listeningRank) {
+                    Label { Text("听歌排行") } icon: { Image(systemName: "chart.bar.xaxis").foregroundStyle(.primary) }
+                }
+            }
+        case "collections":
+            if libraryShowsCollections {
+                libraryNavigationRow(destination: .collections) {
+                    Label { Text("我的收藏") } icon: { Image(systemName: "star.fill").foregroundStyle(.primary) }
+                }
+            }
+        case "downloads":
+            if libraryShowsDownloads {
+                libraryNavigationRow(destination: .downloaded) {
+                    Label { Text("我的下载") } icon: { Image(systemName: "arrow.down.circle.fill").foregroundStyle(.primary) }
+                }
+            }
+        default:
+            EmptyView()
+        }
+    }
+
+    private func qqCollectedPlaylistRow(_ playlist: QQMusicAuth.PlaylistSummary) -> some View {
+        let destination = Destination.createdQQPlaylist(playlist)
+        return libraryPlaylistButton(destination: destination) {
+            HStack(spacing: 12) {
+                CachedAsyncImage(url: URL(string: playlist.coverURL), animated: false)
+                    .frame(width: 40, height: 40)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .playlistPreloadBreathing(for: destination)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(playlist.name)
+                        .font(.subheadline)
+                        .lineLimit(1)
+                    Text("\(playlist.trackCount) 首")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func neteaseCollectedPlaylistRow(_ playlist: PlaylistSummary) -> some View {
+        let destination = Destination.playlist(playlist.id)
+        return libraryPlaylistButton(destination: destination) {
+            HStack(spacing: 12) {
+                CachedAsyncImage(url: playlist.coverURL?.resizedImageURL(120), animated: false)
+                    .task(id: playlist.coverURL) { await ImageCache.shared.prefetch(playlist.coverURL?.resizedImageURL(512)) }
+                    .frame(width: 40, height: 40)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .playlistPreloadBreathing(for: destination)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(playlist.name)
+                        .font(.subheadline)
+                        .lineLimit(1)
+                    Text("\(playlist.trackCount) 首")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
             }
         }
@@ -3681,6 +4166,20 @@ struct IOSLibraryView: View {
                     }
                 }
             }
+        }
+    }
+}
+
+/// 仅作用于 iOS 16：开启玻璃/壁纸时隐藏滚动后的导航栏纯白底色，让壁纸自然贯通到顶部状态栏。
+private struct IOS16TransparentWallpaperNavBarModifier: ViewModifier {
+    let enabled: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #unavailable(iOS 17.0), enabled {
+            content.toolbarBackground(.hidden, for: .navigationBar)
+        } else {
+            content
         }
     }
 }

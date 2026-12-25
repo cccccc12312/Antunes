@@ -78,7 +78,7 @@ struct MessagesView: View {
                 if let unread = conversation.newMsgCount, unread > 0 {
                     Text("\(unread)")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.onAccent)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(Theme.accent, in: Capsule())

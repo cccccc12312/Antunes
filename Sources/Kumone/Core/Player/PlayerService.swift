@@ -176,6 +176,7 @@ final class PlayerService: ObservableObject {
     /// surfaced as "Recently Played" in the Dock menu.
     @Published private(set) var recentContexts: [PlayContext] = []
     @Published private(set) var lyrics: ParsedLyrics?
+    @Published private(set) var chorusSegments: [ChorusSegment] = []
     @Published private(set) var isLoadingLyrics = false
     @Published var activePanel: RightPanel?
     @Published var showNowPlaying = false
@@ -1116,6 +1117,7 @@ final class PlayerService: ObservableObject {
         isTrial = false
         lyrics = nil
         currentLyricLRC = nil
+        chorusSegments = []
         scrobbled = false
         startScrobbled = false
         isPlaying = true
@@ -1135,6 +1137,9 @@ final class PlayerService: ObservableObject {
         }
         lyricsTask = Task {
             await loadLyrics(for: track, generation: generation)
+        }
+        Task {
+            await loadChorus(for: track, generation: generation)
         }
     }
 
@@ -2959,6 +2964,7 @@ final class PlayerService: ObservableObject {
         duration = engine.duration(of: deck) ?? next.duration
         lyrics = nil
         currentLyricLRC = nil
+        chorusSegments = []
         pendingTransitionTrack = nil
         prefetchedNext = nil
         // A hand-over is as much a "new track" as a manual start: without this
@@ -2981,6 +2987,7 @@ final class PlayerService: ObservableObject {
         NowPlayingManager.shared.updateElapsed(progress, rate: 1)
         persistState()
         lyricsTask = Task { await loadLyrics(for: next, generation: generation) }
+        Task { await loadChorus(for: next, generation: generation) }
 
         if isFMMode, fmUpcoming.count <= 2 {
             let sceneSnapshot = activeQishuiScene
@@ -2993,9 +3000,19 @@ final class PlayerService: ObservableObject {
         }
     }
 
+    @Published private(set) var lyricsSourceVersion: Int = 0
+
+    func lyricsSource(for track: Track) -> LyricsSourcePreference {
+        _ = lyricsSourceVersion
+        return FallbackLyricsService.source(for: track)
+    }
+
     func selectLyricsSource(_ source: LyricsSourcePreference, for track: Track) {
-        FallbackLyricsService.setSource(source, for: track.id)
-        guard currentTrack?.id == track.id else {
+        FallbackLyricsService.setSource(source, for: track)
+        lyricsSourceVersion &+= 1
+        let targetKey = FallbackLyricsService.storageKey(for: track)
+        let currentKey = currentTrack.flatMap(FallbackLyricsService.storageKey(for:))
+        guard currentTrack?.id == track.id && (targetKey == nil || targetKey == currentKey) else {
             ToastCenter.shared.show("已设为：\(source.title)")
             return
         }
@@ -3009,6 +3026,12 @@ final class PlayerService: ObservableObject {
         }
     }
 
+    private func loadChorus(for track: Track, generation: Int) async {
+        let segments = await ChorusService.shared.segments(for: track)
+        guard generation == resolveGeneration, currentTrack?.id == track.id else { return }
+        chorusSegments = segments
+    }
+
     @discardableResult
     private func loadLyrics(for track: Track, generation: Int, forceReload: Bool = false) async -> Bool {
         isLoadingLyrics = true
@@ -3018,7 +3041,7 @@ final class PlayerService: ObservableObject {
             }
         }
         let scope = offlineAccountScope
-        let source = FallbackLyricsService.source(for: track.id)
+        let source = FallbackLyricsService.source(for: track)
         if !forceReload && source == .auto, let scope,
            let saved = await OfflineMetadataStore.shared.lyrics(trackID: track.id, scope: scope),
            FallbackLyricsService.hasUsableLyrics(saved) {
@@ -3042,7 +3065,12 @@ final class PlayerService: ObservableObject {
                let matched = await FallbackLyricsService.resolveWithSource(for: track) {
                 guard !Task.isCancelled, generation == resolveGeneration else { return false }
                 response = matched.response
-                FallbackLyricsService.setSource(matched.source, for: track.id)
+                let trackKey = FallbackLyricsService.storageKey(for: track)
+                let activeKey = currentTrack.flatMap(FallbackLyricsService.storageKey(for:))
+                if trackKey != nil, trackKey == activeKey {
+                    FallbackLyricsService.setSource(matched.source, for: track)
+                    lyricsSourceVersion &+= 1
+                }
             }
         }
         guard !Task.isCancelled, generation == resolveGeneration else { return false }
@@ -4252,6 +4280,9 @@ final class PlayerService: ObservableObject {
             NowPlayingManager.shared.updateMetadata(for: activeQueue[idx], duration: duration)
             lyricsTask = Task {
                 await loadLyrics(for: activeQueue[idx], generation: resolveGeneration)
+            }
+            Task {
+                await loadChorus(for: activeQueue[idx], generation: resolveGeneration)
             }
         }
     }

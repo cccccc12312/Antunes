@@ -12,6 +12,7 @@ import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.Uri;
+import android.net.wifi.WifiManager;
 import android.os.*;
 import android.util.LruCache;
 import androidx.media3.common.C;
@@ -25,6 +26,7 @@ import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.datasource.cache.CacheDataSource;
+import androidx.media3.datasource.cache.CacheWriter;
 import androidx.media3.datasource.cache.ContentMetadata;
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor;
 import androidx.media3.datasource.cache.SimpleCache;
@@ -272,6 +274,10 @@ public class PlaybackService extends Service {
     private volatile boolean ducked;
     private boolean allowConcurrentPlayback;
     PowerManager.WakeLock transitionWakeLock;
+    WifiManager.WifiLock transitionWifiLock;
+    final ExecutorService prefetchWorker = Executors.newSingleThreadExecutor();
+    volatile long prefetchGeneration = 0;
+    volatile Future<?> prefetchFuture;
     volatile JSONArray queue = new JSONArray();
     /** 上一次成功送进播放器的地址，冷启动续播时优先用它（网络差也能立刻出声）。 */
     volatile String lastPlayedUrl = "";
@@ -441,6 +447,14 @@ public class PlaybackService extends Service {
         if (pm != null) {
             transitionWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Antunes:TrackTransition");
             transitionWakeLock.setReferenceCounted(false);
+        }
+        WifiManager wm = (WifiManager)getApplicationContext().getSystemService(WIFI_SERVICE);
+        if (wm != null) {
+            int wifiMode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                    ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+            transitionWifiLock = wm.createWifiLock(wifiMode, "Antunes:TrackTransitionWifi");
+            transitionWifiLock.setReferenceCounted(false);
         }
         allowConcurrentPlayback = getSharedPreferences("player", MODE_PRIVATE)
             .getBoolean("allowConcurrentPlayback", false);
@@ -629,12 +643,14 @@ public class PlaybackService extends Service {
     private void acquireTransitionWakeLock() {
         try {
             if (transitionWakeLock != null) transitionWakeLock.acquire(30_000L);
+            if (transitionWifiLock != null && !transitionWifiLock.isHeld()) transitionWifiLock.acquire();
         } catch (Exception ignored) {}
     }
 
     private void releaseTransitionWakeLock() {
         try {
             if (transitionWakeLock != null && transitionWakeLock.isHeld()) transitionWakeLock.release();
+            if (transitionWifiLock != null && transitionWifiLock.isHeld()) transitionWifiLock.release();
         } catch (Exception ignored) {}
     }
 
@@ -737,8 +753,31 @@ public class PlaybackService extends Service {
         }
     }
 
+    private static boolean isTransientNetworkError(Throwable e) {
+        for (Throwable cur = e; cur != null; cur = cur.getCause()) {
+            if (cur instanceof java.net.SocketException
+                    || cur instanceof java.net.SocketTimeoutException
+                    || cur instanceof java.net.UnknownHostException
+                    || cur instanceof javax.net.ssl.SSLException
+                    || cur instanceof java.io.EOFException) {
+                return true;
+            }
+            String m = cur.getMessage();
+            if (m != null && (m.contains("Connection reset") || m.contains("unexpected end of stream")
+                    || m.contains("timed out") || m.contains("Broken pipe"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void load(long initialSeekMs, boolean skipLocal, boolean fallbackOnly, String qualityOverride,
                       CustomSourceManager.ResolvedStream selectedCustom) {
+        load(initialSeekMs, skipLocal, fallbackOnly, qualityOverride, selectedCustom, false);
+    }
+
+    private void load(long initialSeekMs, boolean skipLocal, boolean fallbackOnly, String qualityOverride,
+                      CustomSourceManager.ResolvedStream selectedCustom, boolean transientRetry) {
         pausedByUser = false;
         final long token=++generation, submittedSession=api.sessionEpoch();
         prepared=false; loading=true; error="";
@@ -813,6 +852,14 @@ public class PlaybackService extends Service {
                 throw officialError != null ? officialError : new IOException("当前歌曲暂无完整音源");
             } catch(Exception e) {
                 if (BuildConfig.DEBUG) android.util.Log.d("AntunesMatch","load failed: "+e);
+                if (!transientRetry && isTransientNetworkError(e)) {
+                    // 锁屏久放后系统休眠/长连接断开导致切歌取链瞬断：保持唤醒锁，800ms 后自动重试一次。
+                    handler.postDelayed(() -> {
+                        if (token != generation || pausedByUser) return;
+                        load(initialSeekMs, skipLocal, fallbackOnly, qualityOverride, selectedCustom, true);
+                    }, 800L);
+                    return;
+                }
                 handler.post(() -> {
                     if (token != generation) return;
                     if (radio != null && !radioPaused && ++radioFailures < 5) { nextRadio(false); return; }
@@ -923,6 +970,12 @@ public class PlaybackService extends Service {
             // 这一代要播的必须是队列里这一格，别把上一格的声音接上来。
             JSONObject expect = queue.optJSONObject(index);
             if (expect == null || expect.optLong("id") != trackId) { loading=false; releaseTransitionWakeLock(); changed(); return; }
+            String playedCacheKey = prepared.cacheKey();
+            if (playedCacheKey == null || playedCacheKey.isEmpty()) {
+                String originPlat = PlaybackSources.originalPlatform(track);
+                playedCacheKey = ("netease".equals(originPlat) ? "ne" : originPlat) + "_" + trackId;
+            }
+            markPrefetchKeyPlayed(playedCacheKey);
             servedQuality = prepared.quality();
             servedPlatform = prepared.platform();
             servedSourcePlatform = prepared.sourcePlatform();
@@ -1279,7 +1332,7 @@ public class PlaybackService extends Service {
     }
 
     private void startRadio(String platform, String sceneMode, int sceneId) {
-        if (platform == null || !java.util.Set.of("netease","qq","kugou","qishui","bodian").contains(platform)) return;
+        if (platform == null || !Compat.setOf("netease","qq","kugou","qishui","bodian").contains(platform)) return;
         generation++;
         releasePlayer();
         queue = new JSONArray();
@@ -2071,6 +2124,138 @@ public class PlaybackService extends Service {
             exo.setMediaSource(source);
             return exo;
     }
+    private static final long PREFETCH_UNPLAYED_TTL_MS = 24L * 3600_000L;
+    private volatile long lastPrefetchPurgeMs = 0L;
+
+    private void recordPrefetchedKey(String cacheKey) {
+        if (cacheKey == null || cacheKey.isEmpty()) return;
+        getSharedPreferences("prefetch_expiry", MODE_PRIVATE).edit()
+                .putLong(cacheKey, System.currentTimeMillis()).apply();
+    }
+
+    private void markPrefetchKeyPlayed(String cacheKey) {
+        if (cacheKey == null || cacheKey.isEmpty()) return;
+        SharedPreferences sp = getSharedPreferences("prefetch_expiry", MODE_PRIVATE);
+        if (sp.contains(cacheKey)) sp.edit().remove(cacheKey).apply();
+    }
+
+    private void purgeExpiredPrefetchCache() {
+        long now = System.currentTimeMillis();
+        if (now - lastPrefetchPurgeMs < 60_000L) return;
+        lastPrefetchPurgeMs = now;
+        SharedPreferences sp = getSharedPreferences("prefetch_expiry", MODE_PRIVATE);
+        Map<String, ?> all = sp.getAll();
+        if (all == null || all.isEmpty()) return;
+        List<String> expired = new ArrayList<>();
+        for (Map.Entry<String, ?> entry : all.entrySet()) {
+            if (entry.getValue() instanceof Long ts && now - ts >= PREFETCH_UNPLAYED_TTL_MS) {
+                expired.add(entry.getKey());
+            }
+        }
+        if (expired.isEmpty()) return;
+        SharedPreferences.Editor editor = sp.edit();
+        SimpleCache cache = sharedCache(Engine.this);
+        for (String key : expired) {
+            try { cache.removeResource(key); } catch (Exception ignored) {}
+            editor.remove(key);
+        }
+        editor.apply();
+    }
+
+    void scheduleQueuePrefetch() {
+        SharedPreferences playerPrefs = getSharedPreferences("player", MODE_PRIVATE);
+        int preloadCount = Math.max(1, Math.min(10, playerPrefs.getInt("preload_count", 1)));
+        boolean wifiOnly = playerPrefs.getBoolean("preload_wifi_only", true);
+        final long pfGen = ++prefetchGeneration;
+        Future<?> prev = prefetchFuture;
+        if (prev != null) prev.cancel(true);
+        prefetchWorker.execute(this::purgeExpiredPrefetchCache);
+        // 默认 1 首（或开启「仅 Wi-Fi」且当前为移动数据）：仅保留最后 20 秒的 MixDeck 预加载，不做额外全量预缓存。
+        if (preloadCount < 2 || (wifiOnly && isCellularNetwork(this))) {
+            prefetchFuture = null;
+            return;
+        }
+        final List<JSONObject> upcoming = new ArrayList<>();
+        if (radio != null) {
+            for (int i = 0; i < preloadCount; i++) {
+                JSONObject item = radio.buffer.peek(i);
+                if (item != null) upcoming.add(item);
+            }
+        } else if (queue != null && queue.length() > 1) {
+            int len = queue.length();
+            int limit = Math.min(preloadCount, len - 1);
+            for (int step = 1; step <= limit; step++) {
+                int targetIdx = (index + step) % len;
+                JSONObject item = queue.optJSONObject(targetIdx);
+                if (item != null) upcoming.add(item);
+            }
+        }
+        if (upcoming.isEmpty()) {
+            prefetchFuture = null;
+            return;
+        }
+        final long submittedSession = api.sessionEpoch();
+        final String owner = OfflineDownload.owner(api, qqAuth, extraAuth);
+        final String quality = effectivePlaybackQuality(this);
+        final String activePlat = activePlatform();
+        final PlaybackSources sources = new PlaybackSources(this);
+        final PlaybackSources.Mode sourceMode = sources.mode();
+        prefetchFuture = prefetchWorker.submit(() -> {
+            SimpleCache cache = sharedCache(Engine.this);
+            for (JSONObject song : upcoming) {
+                if (pfGen != prefetchGeneration || Thread.currentThread().isInterrupted()) return;
+                if (submittedSession != api.sessionEpoch()) return;
+                if (wifiOnly && isCellularNetwork(Engine.this)) return;
+                try {
+                    if (downloaded(song, owner) != null) continue;
+                    String origin = PlaybackSources.originalPlatform(song);
+                    String originalID = "" + song.optLong("id");
+                    String cacheKey = ("netease".equals(origin) ? "ne" : origin) + "_" + originalID;
+                    long totalLen = ContentMetadata.getContentLength(cache.getContentMetadata(cacheKey));
+                    if (totalLen > 0 && cache.getCachedBytes(cacheKey, 0, totalLen) >= totalLen) continue;
+                    boolean follows = PlaybackSources.followsActiveOfficial(song, sourceMode, !"guest".equals(owner));
+                    boolean cross = follows && !activePlat.equals(origin);
+                    JSONObject official = song;
+                    if (cross && sourceMode.allowsOfficial()) {
+                        try { official = PlaybackSources.matchActiveOfficial(song, activePlat, submittedSession, api, qqAuth, extraAuth); }
+                        catch (Exception ignored) { official = null; }
+                    }
+                    PreparedAudio audio = null;
+                    if (sourceMode.allowsOfficial() && official != null) {
+                        try {
+                            PreparedAudio v = resolveOfficial(song, sources, sourceMode, submittedSession, official, origin,
+                                    quality, null, activePlat, cross, follows, owner);
+                            if (v != null && !v.preview() && !v.local()) audio = v;
+                        } catch (Exception ignored) {}
+                    }
+                    if (audio == null || audio.url() == null || audio.url().isEmpty()) continue;
+                    if (pfGen != prefetchGeneration || Thread.currentThread().isInterrupted()) return;
+                    DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
+                            .setConnectTimeoutMs(15_000).setReadTimeoutMs(20_000)
+                            .setAllowCrossProtocolRedirects(true)
+                            .setUserAgent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/17.0 Safari/605.1.15");
+                    Map<String, String> headers = new HashMap<>();
+                    if (audio.referer() != null && !audio.referer().isEmpty()) headers.put("Referer", audio.referer());
+                    if (audio.cookie() != null && !audio.cookie().isEmpty()) headers.put("Cookie", audio.cookie());
+                    if (!headers.isEmpty()) httpFactory.setDefaultRequestProperties(headers);
+                    CacheDataSource cacheDataSource = new CacheDataSource.Factory()
+                            .setCache(cache)
+                            .setUpstreamDataSourceFactory(httpFactory)
+                            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                            .createDataSourceForDownloading();
+                    String resolvedKey = audio.cacheKey() != null && !audio.cacheKey().isEmpty() ? audio.cacheKey() : cacheKey;
+                    DataSpec spec = new DataSpec.Builder()
+                            .setUri(Uri.parse(audio.url()))
+                            .setKey(resolvedKey)
+                            .build();
+                    CacheWriter writer = new CacheWriter(cacheDataSource, spec, null, null);
+                    writer.cache();
+                    recordPrefetchedKey(resolvedKey);
+                } catch (Exception ignored) {}
+            }
+        });
+    }
+
     private void listenDeck(ExoPlayer exo,long token,long initialSeekMs,boolean alternate) {
             exo.addListener(new Player.Listener() {
                 @Override public void onTimelineChanged(androidx.media3.common.Timeline timeline, int reason) {
@@ -2095,6 +2280,7 @@ public class PlaybackService extends Service {
                             if (initialSeekMs > 0) {
                                 exo.seekTo(initialSeekMs);
                             }
+                            scheduleQueuePrefetch();
                         }
                         updateSnapshot();
                         showNotification();

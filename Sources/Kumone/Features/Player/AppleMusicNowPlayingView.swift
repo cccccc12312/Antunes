@@ -355,8 +355,15 @@ struct AppleMusicNowPlayingView: View {
             VStack(spacing: 0) {
                 if showsFullControls {
                     portraitControlLayer(offset: 180, showDelay: 0.025, hideDelay: 0.075) {
-                        NowPlayingScrubber(trackHeight: 7 * scale)
+                        NowPlayingScrubber(trackHeight: 7 * scale, appleMusicStyle: true)
                             .frame(height: progressHeight)
+                            .overlay(alignment: .top) {
+                                if usesLyricsInterface {
+                                    AppleMusicLyricsQuickToggles()
+                                        .offset(y: -46)
+                                        .transition(.opacity)
+                                }
+                            }
                     }
                     Color.clear.frame(height: progressGap)
                     portraitControlLayer(offset: 165, showDelay: 0.05, hideDelay: 0.05) {
@@ -582,17 +589,22 @@ struct AppleMusicNowPlayingView: View {
     private func transportControlsRow(height: CGFloat) -> some View {
         HStack(spacing: 0) {
             if player.isFMMode {
-                Button {
-                    player.fmTrash()
-                    registerActivity()
-                } label: {
-                    Image(systemName: "trash")
+                if let track = player.currentTrack {
+                    let liked = account.isLiked(track)
+                    FavoriteAccountButton(track: track) {
+                        Image(systemName: liked ? "heart.fill" : "heart")
+                            .font(.system(size: 26, weight: .medium))
+                            .foregroundStyle(liked ? Theme.heartColor : .white)
+                            .frame(maxWidth: .infinity, maxHeight: height)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(liked ? "取消收藏" : "收藏")
+                } else {
+                    Image(systemName: "heart")
                         .font(.system(size: 26, weight: .medium))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.white.opacity(0.35))
                         .frame(maxWidth: .infinity, maxHeight: height)
                 }
-                .buttonStyle(.pressable)
-                .accessibilityLabel("不喜欢，换一首")
             } else {
                 Button {
                     player.previous()
@@ -1495,6 +1507,201 @@ private struct AppleMusicControlsTouchObserver: UIViewRepresentable {
         }
         view.onInteractionChange = nil
         view.detach()
+    }
+}
+
+/// Apple Music 风格歌词页进度条上方的翻译 / 发音圆形快捷按钮（按歌词对齐方式自动排布）。
+private struct AppleMusicLyricsQuickToggles: View {
+    @Environment(\.playerBackdropInk) private var backdropInk
+    @EnvironmentObject private var player: PlayerService
+    @EnvironmentObject private var settings: SettingsManager
+    @ObservedObject private var appleStyle = AppleLyricStyle.shared
+
+    private var hasTranslation: Bool {
+        player.lyrics?.lines.contains {
+            guard let t = $0.translation else { return false }
+            return !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        } == true
+    }
+
+    private var hasRomaji: Bool {
+        player.lyrics?.lines.contains {
+            guard let r = $0.romaji else { return false }
+            return !r.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        } == true
+    }
+
+    private var hasFurigana: Bool {
+        player.lyrics?.lines.contains { $0.furigana != nil } == true
+    }
+
+    private var hasPronunciation: Bool { hasRomaji || hasFurigana }
+
+    private var pronunciationEnabled: Bool {
+        switch settings.lyricsAnnotation {
+        case .off: return false
+        case .romaji: return hasRomaji
+        case .furigana: return hasFurigana
+        }
+    }
+
+    var body: some View {
+        if hasTranslation || hasPronunciation {
+            let ink = backdropInk ?? .white
+            let align = appleStyle.lyricsAlignment
+            HStack(spacing: 10) {
+                switch align {
+                case .left:
+                    Spacer(minLength: 0)
+                    if hasPronunciation { pronunciationButton(ink: ink) }
+                    if hasTranslation { translationButton(ink: ink) }
+                case .center:
+                    if hasPronunciation { pronunciationButton(ink: ink) }
+                    Spacer(minLength: 0)
+                    if hasTranslation { translationButton(ink: ink) }
+                case .right:
+                    if hasTranslation { translationButton(ink: ink) }
+                    if hasPronunciation { pronunciationButton(ink: ink) }
+                    Spacer(minLength: 0)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .animation(.easeInOut(duration: 0.18), value: settings.showLyricsTranslation)
+            .animation(.easeInOut(duration: 0.18), value: pronunciationEnabled)
+            .animation(.easeInOut(duration: 0.2), value: align)
+        }
+    }
+
+    private func translationButton(ink: Color) -> some View {
+        let isOn = settings.showLyricsTranslation
+        return Button {
+            AppTouchFeedback.perform()
+            settings.showLyricsTranslation.toggle()
+        } label: {
+            AppleMusicTranslateIcon(tint: ink.opacity(isOn ? 1.0 : 0.58))
+                .frame(width: 22, height: 22)
+                .frame(width: 36, height: 36)
+                .background(ink.opacity(isOn ? 0.24 : 0.14), in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.pressable)
+        .accessibilityLabel(isOn ? "隐藏翻译" : "显示翻译")
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+
+    private func pronunciationButton(ink: Color) -> some View {
+        let isOn = pronunciationEnabled
+        return Button {
+            AppTouchFeedback.perform()
+            if isOn {
+                settings.lyricsAnnotation = .off
+            } else {
+                settings.lyricsAnnotation = hasRomaji ? .romaji : .furigana
+            }
+        } label: {
+            Text("音")
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(ink.opacity(isOn ? 1.0 : 0.58))
+                .frame(width: 36, height: 36)
+                .background(ink.opacity(isOn ? 0.24 : 0.14), in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.pressable)
+        .accessibilityLabel(isOn ? "隐藏发音" : "显示发音")
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
+/// 还原 Apple Music 风格的双对话气泡翻译图标：左上描边气泡（A）+ 右下实心气泡（镂空「文」）。
+private struct AppleMusicTranslateIcon: View {
+    let tint: Color
+
+    var body: some View {
+        GeometryReader { geo in
+            let s = min(geo.size.width, geo.size.height)
+            ZStack {
+                // 左上描边气泡 + 字母 A
+                ZStack {
+                    SpeechBubbleShape(tailOnRight: false)
+                        .stroke(tint, style: StrokeStyle(lineWidth: s * 0.082, lineCap: .round, lineJoin: .round))
+                    Text("A")
+                        .font(.system(size: s * 0.30, weight: .heavy, design: .rounded))
+                        .foregroundStyle(tint)
+                        .offset(x: -s * 0.01, y: -s * 0.05)
+                }
+                .frame(width: s * 0.56, height: s * 0.56)
+                .position(x: s * 0.34, y: s * 0.38)
+
+                // 擦除右下气泡与左上气泡的重叠区域，避免描边穿透
+                SpeechBubbleShape(tailOnRight: true)
+                    .fill(.black)
+                    .frame(width: s * 0.64, height: s * 0.62)
+                    .position(x: s * 0.66, y: s * 0.64)
+                    .blendMode(.destinationOut)
+
+                // 右下实心气泡 + 镂空「文」
+                ZStack {
+                    SpeechBubbleShape(tailOnRight: true)
+                        .fill(tint)
+                    Text("文")
+                        .font(.system(size: s * 0.31, weight: .heavy, design: .rounded))
+                        .foregroundStyle(.black)
+                        .offset(y: -s * 0.05)
+                        .blendMode(.destinationOut)
+                }
+                .frame(width: s * 0.56, height: s * 0.56)
+                .position(x: s * 0.66, y: s * 0.64)
+            }
+            .compositingGroup()
+        }
+    }
+}
+
+private struct SpeechBubbleShape: Shape {
+    let tailOnRight: Bool
+
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width
+        let h = rect.height
+        let bodyH = h * 0.80
+        let r = min(w, bodyH) * 0.28
+        let tailH = h - bodyH
+        var p = Path()
+
+        p.move(to: CGPoint(x: rect.minX + r, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX - r, y: rect.minY))
+        p.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.minY + r),
+                       control: CGPoint(x: rect.maxX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + bodyH - r))
+        p.addQuadCurve(to: CGPoint(x: rect.maxX - r, y: rect.minY + bodyH),
+                       control: CGPoint(x: rect.maxX, y: rect.minY + bodyH))
+
+        if tailOnRight {
+            let tx = rect.maxX - w * 0.20
+            p.addLine(to: CGPoint(x: tx, y: rect.minY + bodyH))
+            p.addLine(to: CGPoint(x: tx, y: rect.minY + bodyH + tailH * 0.85))
+            p.addQuadCurve(to: CGPoint(x: tx - w * 0.09, y: rect.minY + bodyH + tailH * 0.92),
+                           control: CGPoint(x: tx, y: rect.maxY))
+            p.addLine(to: CGPoint(x: tx - w * 0.28, y: rect.minY + bodyH))
+        }
+
+        if !tailOnRight {
+            let tx = rect.minX + w * 0.22
+            p.addLine(to: CGPoint(x: tx + w * 0.26, y: rect.minY + bodyH))
+            p.addLine(to: CGPoint(x: tx + w * 0.08, y: rect.minY + bodyH + tailH * 0.92))
+            p.addQuadCurve(to: CGPoint(x: tx, y: rect.minY + bodyH + tailH * 0.85),
+                           control: CGPoint(x: tx, y: rect.maxY))
+            p.addLine(to: CGPoint(x: tx, y: rect.minY + bodyH))
+        }
+
+        p.addLine(to: CGPoint(x: rect.minX + r, y: rect.minY + bodyH))
+        p.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.minY + bodyH - r),
+                       control: CGPoint(x: rect.minX, y: rect.minY + bodyH))
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.minY + r))
+        p.addQuadCurve(to: CGPoint(x: rect.minX + r, y: rect.minY),
+                       control: CGPoint(x: rect.minX, y: rect.minY))
+        p.closeSubpath()
+        return p
     }
 }
 #endif

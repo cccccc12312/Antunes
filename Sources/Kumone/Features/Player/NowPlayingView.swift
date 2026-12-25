@@ -485,12 +485,21 @@ struct NowPlayingView: View {
             }
             .frame(maxWidth: .infinity)
 
-            // 横屏这一排和竖屏、紧凑版保持一致：漫游里"上一首"没有意义，
-            // 换成就地删除（不喜欢），把当前这首从漫游队列里剔掉。
             if player.isFMMode {
-                circleButton(icon: "trash", size: 16) { player.fmTrash() }
-                    .accessibilityLabel("不喜欢，换一首")
-                    .frame(maxWidth: .infinity)
+                Group {
+                    if let track = player.currentTrack {
+                        let liked = account.isLiked(track)
+                        favoriteCircleButton(track: track, liked: liked, size: 16)
+                            .accessibilityLabel(liked ? "取消收藏" : "收藏")
+                    } else {
+                        Image(systemName: "heart")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.35))
+                            .frame(width: 40, height: 40)
+                            .background(.white.opacity(0.1), in: Circle())
+                    }
+                }
+                .frame(maxWidth: .infinity)
             } else {
                 circleButton(icon: "backward.fill", size: 16) { player.previous() }
                     .accessibilityLabel("上一首")
@@ -757,6 +766,13 @@ struct NowPlayingView: View {
                 .opacity(showLyricsOnMobile ? 1 : 0)
                 .allowsHitTesting(showLyricsOnMobile)
                 .accessibilityHidden(!showLyricsOnMobile)
+                .overlay(alignment: .bottom) {
+                    if showLyricsOnMobile && !transportCollapsed {
+                        LyricsQuickDisplayToggles()
+                            .padding(.bottom, 6)
+                            .transition(.opacity)
+                    }
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -1366,10 +1382,19 @@ struct NowPlayingView: View {
             .frame(maxWidth: .infinity)
 
             if player.isFMMode {
-                circleButton(icon: "trash", size: 14) {
-                    player.fmTrash()
+                Group {
+                    if let track = player.currentTrack {
+                        let liked = account.isLiked(track)
+                        favoriteCircleButton(track: track, liked: liked, size: 14)
+                            .accessibilityLabel(liked ? "取消收藏" : "收藏")
+                    } else {
+                        Image(systemName: "heart")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.35))
+                            .frame(width: 40, height: 40)
+                            .background(.white.opacity(0.1), in: Circle())
+                    }
                 }
-                .accessibilityLabel("不喜欢")
                 .frame(maxWidth: .infinity)
             } else {
                 // All three queue orders on the one button; the cycle skips
@@ -2413,17 +2438,37 @@ struct LandscapePlayerColumns<Metadata: View, Actions: View, Lyrics: View>: View
 
 private struct CompactTransportControls: View {
     @EnvironmentObject private var player: PlayerService
+    @EnvironmentObject private var account: AccountStore
 
     var landscape = false
 
     var body: some View {
         HStack(spacing: 0) {
-            Button(action: player.isFMMode ? player.fmTrash : player.previous) {
-                Image(systemName: player.isFMMode ? "trash" : "backward.fill")
-                    .font(.system(size: landscape ? 21 : 25, weight: .semibold))
-                    .frame(maxWidth: .infinity, minHeight: landscape ? 44 : 58)
+            if player.isFMMode {
+                if let track = player.currentTrack {
+                    let liked = account.isLiked(track)
+                    FavoriteAccountButton(track: track) {
+                        Image(systemName: liked ? "heart.fill" : "heart")
+                            .font(.system(size: landscape ? 21 : 25, weight: .semibold))
+                            .foregroundStyle(liked ? Theme.heartColor : .white)
+                            .frame(maxWidth: .infinity, minHeight: landscape ? 44 : 58)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(liked ? "取消收藏" : "收藏")
+                } else {
+                    Image(systemName: "heart")
+                        .font(.system(size: landscape ? 21 : 25, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.35))
+                        .frame(maxWidth: .infinity, minHeight: landscape ? 44 : 58)
+                }
+            } else {
+                Button(action: player.previous) {
+                    Image(systemName: "backward.fill")
+                        .font(.system(size: landscape ? 21 : 25, weight: .semibold))
+                        .frame(maxWidth: .infinity, minHeight: landscape ? 44 : 58)
+                }
+                .accessibilityLabel("上一首")
             }
-            .accessibilityLabel(player.isFMMode ? "不喜欢" : "上一首")
 
             Button(action: player.togglePlayPause) {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
@@ -2446,6 +2491,102 @@ private struct CompactTransportControls: View {
 }
 
 #if os(iOS)
+/// 歌词页右下角的快捷翻译 / 发音开关：按当前歌词内容自动识别显示，无翻译/发音时不占位。
+private struct LyricsQuickDisplayToggles: View {
+    @Environment(\.playerBackdropInk) private var backdropInk
+    @EnvironmentObject private var player: PlayerService
+    @EnvironmentObject private var settings: SettingsManager
+
+    private var hasTranslation: Bool {
+        player.lyrics?.lines.contains {
+            guard let t = $0.translation else { return false }
+            return !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        } == true
+    }
+
+    private var hasRomaji: Bool {
+        player.lyrics?.lines.contains {
+            guard let r = $0.romaji else { return false }
+            return !r.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        } == true
+    }
+
+    private var hasFurigana: Bool {
+        player.lyrics?.lines.contains { $0.furigana != nil } == true
+    }
+
+    private var hasPronunciation: Bool { hasRomaji || hasFurigana }
+
+    private var pronunciationEnabled: Bool {
+        switch settings.lyricsAnnotation {
+        case .off: return false
+        case .romaji: return hasRomaji
+        case .furigana: return hasFurigana
+        }
+    }
+
+    var body: some View {
+        if hasPronunciation || hasTranslation {
+            let ink = backdropInk ?? .white
+            let align = settings.lyricsAlignment
+            HStack(spacing: 8) {
+                switch align {
+                case .left:
+                    Spacer(minLength: 0)
+                    if hasPronunciation { pronunciationButton(ink: ink) }
+                    if hasTranslation { translationButton(ink: ink) }
+                case .center:
+                    if hasPronunciation { pronunciationButton(ink: ink) }
+                    Spacer(minLength: 0)
+                    if hasTranslation { translationButton(ink: ink) }
+                case .right:
+                    if hasTranslation { translationButton(ink: ink) }
+                    if hasPronunciation { pronunciationButton(ink: ink) }
+                    Spacer(minLength: 0)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .animation(.easeInOut(duration: 0.18), value: pronunciationEnabled)
+            .animation(.easeInOut(duration: 0.18), value: settings.showLyricsTranslation)
+            .animation(.easeInOut(duration: 0.2), value: align)
+        }
+    }
+
+    private func pronunciationButton(ink: Color) -> some View {
+        quickButton(title: "音", isOn: pronunciationEnabled, ink: ink,
+                    label: pronunciationEnabled ? "隐藏发音" : "显示发音") {
+            AppTouchFeedback.perform()
+            if pronunciationEnabled {
+                settings.lyricsAnnotation = .off
+            } else {
+                settings.lyricsAnnotation = hasRomaji ? .romaji : .furigana
+            }
+        }
+    }
+
+    private func translationButton(ink: Color) -> some View {
+        quickButton(title: "译", isOn: settings.showLyricsTranslation, ink: ink,
+                    label: settings.showLyricsTranslation ? "隐藏翻译" : "显示翻译") {
+            AppTouchFeedback.perform()
+            settings.showLyricsTranslation.toggle()
+        }
+    }
+
+    private func quickButton(title: String, isOn: Bool, ink: Color, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(ink.opacity(isOn ? 1.0 : 0.46))
+                .frame(width: 30, height: 30)
+                .background(ink.opacity(isOn ? 0.22 : 0.10), in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.pressable)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
 private struct CompactVolumePopover: View {
     @EnvironmentObject private var player: PlayerService
     @State private var isDragging = false
@@ -2787,7 +2928,9 @@ private struct IOSMinimalLyricsColumn: View {
         return .white
     }
     @EnvironmentObject private var player: PlayerService
-    @ObservedObject private var clock = PlayerService.shared.clock
+    // 歌词行跟高精度游标（0.2s tick、带提前量），不读进度条的粗时钟：
+    // clock.progress 为省电 0.45s 才更新一次，沉浸歌词读它会滞后约 0.25s。
+    @ObservedObject private var lyricsCursor = PlayerService.shared.lyricsCursor
     @EnvironmentObject private var settings: SettingsManager
 
     let onClose: () -> Void
@@ -2882,7 +3025,7 @@ private struct IOSMinimalLyricsColumn: View {
                             )
                         }
                         .onAppear {
-                            activeIndex = lyrics.activeIndex(at: clock.progress + 0.2)
+                            activeIndex = lyricsCursor.activeIndex
                             if let activeIndex {
                                 Task { @MainActor in
                                     await Task.yield()
@@ -2890,8 +3033,7 @@ private struct IOSMinimalLyricsColumn: View {
                                 }
                             }
                         }
-                        .onChange(of: clock.progress) { _ in
-                            let index = lyrics.activeIndex(at: clock.progress + 0.2)
+                        .onChange(of: lyricsCursor.activeIndex) { index in
                             guard index != activeIndex else { return }
                             activeIndex = index
                             guard !suppressesAutoScroll,
@@ -3402,6 +3544,7 @@ private struct MinimalTrackInfoRow: View {
 
 private struct MinimalTransportControls: View {
     @EnvironmentObject private var player: PlayerService
+    @EnvironmentObject private var account: AccountStore
     @Binding var showQueue: Bool
 
     var body: some View {
@@ -3417,12 +3560,31 @@ private struct MinimalTransportControls: View {
             .accessibilityIdentifier("immersivePlaylistButton")
                 .frame(maxWidth: .infinity)
 
-            Button(action: player.isFMMode ? player.fmTrash : player.previous) {
-                Image(systemName: player.isFMMode ? "trash" : "backward.fill")
-                    .font(.system(size: 25, weight: .semibold))
-                    .frame(maxWidth: .infinity, minHeight: 58)
+            if player.isFMMode {
+                if let track = player.currentTrack {
+                    let liked = account.isLiked(track)
+                    FavoriteAccountButton(track: track) {
+                        Image(systemName: liked ? "heart.fill" : "heart")
+                            .font(.system(size: 25, weight: .semibold))
+                            .foregroundStyle(liked ? Theme.heartColor : .white)
+                            .frame(maxWidth: .infinity, minHeight: 58)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(liked ? "取消收藏" : "收藏")
+                } else {
+                    Image(systemName: "heart")
+                        .font(.system(size: 25, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.35))
+                        .frame(maxWidth: .infinity, minHeight: 58)
+                }
+            } else {
+                Button(action: player.previous) {
+                    Image(systemName: "backward.fill")
+                        .font(.system(size: 25, weight: .semibold))
+                        .frame(maxWidth: .infinity, minHeight: 58)
+                }
+                .accessibilityLabel("上一首")
             }
-            .accessibilityLabel(player.isFMMode ? "不喜欢" : "上一首")
 
             Button(action: player.togglePlayPause) {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")

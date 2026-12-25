@@ -350,17 +350,25 @@ struct FMView: View {
 
     private var controls: some View {
         HStack(spacing: 26) {
-            Button {
-                player.fmTrash()
-            } label: {
-                Image(systemName: "trash")
+            if let track {
+                let liked = account.isLiked(track)
+                FavoriteAccountButton(track: track) {
+                    Image(systemName: liked ? "heart.fill" : "heart")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(liked ? Theme.heartColor : .secondary)
+                        .frame(width: 48, height: 48)
+                        .background(.primary.opacity(0.06), in: Circle())
+                        .contentShape(Circle())
+                }
+                .accessibilityLabel(liked ? "取消收藏" : "收藏")
+            } else {
+                Image(systemName: "heart")
                     .font(.system(size: 17, weight: .medium))
                     .foregroundStyle(.secondary)
                     .frame(width: 48, height: 48)
                     .background(.primary.opacity(0.06), in: Circle())
+                    .opacity(0.4)
             }
-            .buttonStyle(.pressable)
-            .help("不喜欢，换一首")
 
             Button {
                 player.togglePlayPause()
@@ -389,12 +397,6 @@ struct FMView: View {
             }
             .buttonStyle(.pressable)
             .help("下一首")
-
-            if let track {
-                LikeButton(trackID: track.id, size: 16)
-                    .frame(width: 48, height: 48)
-                    .background(.primary.opacity(0.06), in: Circle())
-            }
         }
     }
 

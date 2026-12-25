@@ -60,10 +60,14 @@ struct ParsedLyrics: Hashable {
 
 enum LyricsParser {
     /// Parses an LRC body into (time, text) pairs. Handles multiple timestamps
-    /// per line and both `.` / `:` millisecond separators.
+    /// per line, both `.` / `:` millisecond separators, and the `[offset:±ms]`
+    /// tag (positive offset = lyrics appear that much sooner, per the LRC spec).
     static func parseLRC(_ lrc: String) -> [(time: TimeInterval, text: String)] {
         var result: [(TimeInterval, String)] = []
         let timeTag = #/\[(\d+):(\d+)(?:[.:](\d+))?\]/#
+        let offsetTag = #/\[offset:\s*([+-]?\d+(?:\.\d+)?)\s*\]/#.ignoresCase()
+        let offset = lrc.firstMatch(of: offsetTag)
+            .flatMap { Double($0.output.1) } ?? 0
 
         for rawLine in lrc.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
@@ -80,7 +84,7 @@ enum LyricsParser {
                 if let msStr = match.output.3, let ms = Double(msStr) {
                     frac = ms / pow(10, Double(msStr.count))
                 }
-                result.append((min * 60 + sec + frac, content))
+                result.append((max(0, min * 60 + sec + frac - offset / 1000), content))
             }
         }
         return result.sorted { $0.0 < $1.0 }

@@ -65,8 +65,19 @@ private struct AppSearchField: ViewModifier {
     let placeholder: String
     var autoFocus: Bool = false
     @AppStorage("customGlass") private var customGlass = false
+    @ObservedObject private var settings = SettingsManager.shared
     @State private var editing = false
     @State private var searchPresented = false
+    @State private var handledFocusRequestID = 0
+
+    private func consumeFocusRequestIfNeeded(present: @escaping () -> Void) {
+        let reqID = settings.searchFocusRequestID
+        guard autoFocus, settings.searchAutoKeyboard, reqID > handledFocusRequestID, text.isEmpty else { return }
+        handledFocusRequestID = reqID
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+            present()
+        }
+    }
 
     func body(content: Content) -> some View {
         if !customGlass {
@@ -74,10 +85,10 @@ private struct AppSearchField: ViewModifier {
                 content
                     .searchable(text: $text, isPresented: $searchPresented, placement: .navigationBarDrawer(displayMode: .always), prompt: Text(LocalizedStringKey(placeholder)))
                     .onAppear {
-                        guard autoFocus, text.isEmpty else { return }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                            searchPresented = true
-                        }
+                        consumeFocusRequestIfNeeded { searchPresented = true }
+                    }
+                    .onChange(of: settings.searchFocusRequestID) { _ in
+                        consumeFocusRequestIfNeeded { searchPresented = true }
                     }
             } else {
                 content.searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: Text(LocalizedStringKey(placeholder)))
@@ -96,10 +107,10 @@ private struct AppSearchField: ViewModifier {
                 .padding(.horizontal, 16).padding(.vertical, 6)
             }
             .onAppear {
-                guard autoFocus, text.isEmpty else { return }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                    editing = true
-                }
+                consumeFocusRequestIfNeeded { editing = true }
+            }
+            .onChange(of: settings.searchFocusRequestID) { _ in
+                consumeFocusRequestIfNeeded { editing = true }
             }
         }
     }

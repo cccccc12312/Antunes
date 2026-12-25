@@ -115,6 +115,21 @@ struct AppleMusicLyricsColumn: View {
         }
     }
 
+    /// 开关翻译或注音时以正在播放的这句为锚点立即无动画稳住位置，让上下歌词自然让位。
+    private func keepActiveLineAnchored(proxy: ScrollViewProxy, height: CGFloat) {
+        guard let index = activeIndex ?? cursor.activeIndex, lyrics.lines.indices.contains(index) else { return }
+        movement = nil
+        seekFeedback = nil
+        scrollGeometry.followedIndex = index
+        var noAnimation = Transaction(animation: nil)
+        noAnimation.disablesAnimations = true
+        scroll(proxy, to: index, height: height, transaction: noAnimation)
+        DispatchQueue.main.async {
+            guard (activeIndex ?? cursor.activeIndex) == index, lyrics.lines.indices.contains(index) else { return }
+            scroll(proxy, to: index, height: height, transaction: noAnimation)
+        }
+    }
+
     private func primaryFontSize(width: CGFloat) -> CGFloat {
         // Whole points: a live resize must not retypeset every row each frame.
         min(48, max(36, 36 + (width - 600) * 0.035)).rounded()
@@ -264,6 +279,12 @@ struct AppleMusicLyricsColumn: View {
                     #if os(iOS)
                     lyricsInterface?.onBrowsingChange?(browsing)
                     #endif
+                }
+                .onReceive(SettingsManager.shared.$showLyricsTranslation.dropFirst()) { _ in
+                    keepActiveLineAnchored(proxy: proxy, height: viewport.size.height)
+                }
+                .onReceive(SettingsManager.shared.$lyricsAnnotation.dropFirst()) { _ in
+                    keepActiveLineAnchored(proxy: proxy, height: viewport.size.height)
                 }
                 .onDisappear {
                     seekFeedback = nil

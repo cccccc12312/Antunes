@@ -28,22 +28,44 @@ enum LyricsSourcePreference: String, CaseIterable, Identifiable {
 
 /// 五平台统一免登录兜底歌词服务 & 单曲手动指定歌词来源。
 enum FallbackLyricsService {
-    private static let trackSourcesKey = "lyrics.trackSources.v1"
+    /// v2：按「平台 + 唯一曲目标识」隔离单曲歌词来源，避免跨平台同 ID 或 id==0 串歌污染。
+    private static let trackSourcesKey = "lyrics.trackSources.v2"
 
-    static func source(for trackID: Int) -> LyricsSourcePreference {
+    @MainActor
+    static func storageKey(for track: Track) -> String? {
+        if let ps = track.platformSong {
+            let key = ps.identityKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !key.isEmpty && key != "0" {
+                return "\(ps.source.rawValue):\(key)"
+            }
+        }
+        if let qqMid = QQMusicAuth.shared.trackMeta(for: track.id)?.mid, !qqMid.isEmpty {
+            return "qq:\(qqMid)"
+        }
+        if track.id > 0 {
+            return "netease:\(track.id)"
+        }
+        return nil
+    }
+
+    @MainActor
+    static func source(for track: Track) -> LyricsSourcePreference {
+        guard let key = storageKey(for: track) else { return .auto }
         let map = UserDefaults.standard.dictionary(forKey: trackSourcesKey) as? [String: String] ?? [:]
-        guard let raw = map[String(trackID)], let pref = LyricsSourcePreference(rawValue: raw) else {
+        guard let raw = map[key], let pref = LyricsSourcePreference(rawValue: raw) else {
             return .auto
         }
         return pref
     }
 
-    static func setSource(_ source: LyricsSourcePreference, for trackID: Int) {
+    @MainActor
+    static func setSource(_ source: LyricsSourcePreference, for track: Track) {
+        guard let key = storageKey(for: track) else { return }
         var map = UserDefaults.standard.dictionary(forKey: trackSourcesKey) as? [String: String] ?? [:]
         if source == .auto {
-            map.removeValue(forKey: String(trackID))
+            map.removeValue(forKey: key)
         } else {
-            map[String(trackID)] = source.rawValue
+            map[key] = source.rawValue
         }
         UserDefaults.standard.set(map, forKey: trackSourcesKey)
     }

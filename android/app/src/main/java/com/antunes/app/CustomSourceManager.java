@@ -516,7 +516,7 @@ final class CustomSourceManager {
     private record CatalogMatch(long checkedAt, JSONObject info) {}
     private record MenuRow(String sourceId, String sourceName, String platform, String token, String quality,
                            long byteCount, String format, double bitrateKbps) {
-        List<String> key() { return List.of(sourceId, platform, token); }
+        List<String> key() { return Compat.listOf(sourceId, platform, token); }
         JSONObject json(boolean previous) throws Exception {
             JSONObject obj = new JSONObject().put("sourceID", sourceId).put("sourceName", sourceName).put("platform", platform)
                     .put("token", token).put("quality", quality).put("previous", previous)
@@ -546,7 +546,7 @@ final class CustomSourceManager {
             var option = row.menuRow();
             rows.put(option.key(), new RecentRow(now, option));
         }
-        for (var old : recentOptions.getOrDefault(key, List.of())) {
+        for (var old : recentOptions.getOrDefault(key, Compat.listOf())) {
             if (fresh(old.checkedAt(), now)) rows.putIfAbsent(old.row().key(), old);
         }
         recentOptions.put(key, new ArrayList<>(rows.values()));
@@ -556,7 +556,7 @@ final class CustomSourceManager {
     private synchronized List<MenuRow> previousOptions(LookupKey key) {
         long now = android.os.SystemClock.elapsedRealtime();
         List<MenuRow> rows = new ArrayList<>();
-        for (var old : recentOptions.getOrDefault(key, List.of())) {
+        for (var old : recentOptions.getOrDefault(key, Compat.listOf())) {
             if (fresh(old.checkedAt(), now)) rows.add(old.row());
         }
         return rows;
@@ -821,7 +821,7 @@ final class CustomSourceManager {
                 if (tier.equalsIgnoreCase(token)) { tokens.add(token); break; }
             }
         }
-        if (tokens.isEmpty()) tokens.addAll(List.of("128k", "320k", "flac", "flac24bit"));
+        if (tokens.isEmpty()) tokens.addAll(Compat.listOf("128k", "320k", "flac", "flac24bit"));
         Collections.reverse(tokens);
         List<String> candidateTokens = new ArrayList<>();
         for (String token : tokens) {
@@ -869,7 +869,7 @@ final class CustomSourceManager {
         VerifiedCandidate verified = verifiedStream(url, sourceDurationMs(track), token,
                 source.optString("name", "自定义音源"), platform);
         if (verified == null || !key.equals(lookupKey(track, api, qqAuth, extraAuth))) return null;
-        rememberOptions(key, List.of(new ProbeRow(sourceID, token, verified)));
+        rememberOptions(key, Compat.listOf(new ProbeRow(sourceID, token, verified)));
         return verified.stream();
     }
 
