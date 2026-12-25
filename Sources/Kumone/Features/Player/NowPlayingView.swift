@@ -695,7 +695,8 @@ struct NowPlayingView: View {
 
     #if os(iOS)
     private func immersiveCompactLayout(size: CGSize) -> some View {
-        let artworkDimension = min(size.width - 72, size.height * 0.36, 296)
+        // 对齐 Apple Music 播放器封面大小（略小一点以自适应留出三行歌词空间，不改变进度条及以下高度）。
+        let artworkDimension = max(160, min(size.width - 56, size.height * 0.40, 336))
         let showsExpandedArtwork = !showLyricsOnMobile
         let motionReady = motionCover.isReady(for: player.currentTrack)
         let showsMotionArtwork = showsExpandedArtwork && motionReady
@@ -718,7 +719,7 @@ struct NowPlayingView: View {
             .clipped()
             .allowsHitTesting(!showsMotionArtwork)
             .accessibilityHidden(showsMotionArtwork)
-            .padding(.bottom, showsMotionArtwork ? 0 : 14)
+            .padding(.bottom, showLyricsOnMobile ? 14 : 0)
 
             ZStack {
                 immersiveArtworkContent(
@@ -844,7 +845,7 @@ struct NowPlayingView: View {
     private var immersiveControls: some View {
         collapsingControls {
             immersiveControlsContent
-                .padding(.top, 14)
+                .padding(.top, showLyricsOnMobile ? 14 : 0)
                 .padding(.bottom, 10)
         }
         .accessibilityIdentifier("immersiveControls")
@@ -971,13 +972,22 @@ struct NowPlayingView: View {
 
     private func immersiveArtworkContent(artworkDimension: CGFloat, showsMotionArtwork: Bool = false) -> some View {
         VStack(spacing: 0) {
-            Spacer(minLength: 8)
+            if !showsMotionArtwork {
+                Spacer(minLength: 0)
+            }
             Color.clear
                 .frame(width: artworkDimension, height: artworkDimension)
                 .anchorPreference(
                     key: ImmersiveArtworkFramePreferenceKey.self,
                     value: .bounds
                 ) { [.expanded: $0] }
+                .overlay(alignment: .bottom) {
+                    if !showsMotionArtwork, motionCoverEnabled, case .downloading(let fraction) = motionCover.loadProgress {
+                        motionCoverProgressView(fraction, maxWidth: min(artworkDimension, 220))
+                            .offset(y: 34)
+                            .transition(.opacity)
+                    }
+                }
             if showsMotionArtwork {
                 Spacer(minLength: 0)
                 MiniLyricsView(
@@ -986,21 +996,16 @@ struct NowPlayingView: View {
                 )
                 .frame(maxWidth: .infinity, maxHeight: 96)
             } else {
-                if !showsMotionArtwork, motionCoverEnabled, case .downloading(let fraction) = motionCover.loadProgress {
-                    motionCoverProgressView(fraction, maxWidth: min(artworkDimension, 220))
-                        .padding(.top, 10)
-                        .transition(.opacity)
-                } else {
-                    Color.clear.frame(height: 14)
-                }
-                Spacer(minLength: 8)
+                // 三个等分 Spacer 保证：顶部标题↔放大封面、放大封面↔三行歌词、三行歌词↔进度条 三个间距严格相等；
+                // 封面暂停缩放只作用于浮层 scaleEffect，不改变占位高度，三行歌词纹丝不动。
+                Spacer(minLength: 0)
                 MiniLyricsView(
                     isVisible: !showLyricsOnMobile,
                     onOpen: showImmersiveLyrics
                 )
                 .frame(height: 96)
                 .frame(maxWidth: .infinity)
-                Spacer(minLength: 8)
+                Spacer(minLength: 0)
             }
         }
     }
@@ -1045,7 +1050,7 @@ struct NowPlayingView: View {
                 style: .continuous
             )
         )
-        .scaleEffect(isExpanded && !player.isPlaying ? 0.85 : 1.0)
+        .scaleEffect(isExpanded && !player.isPlaying ? 0.74 : 1.0)
         .animation(.spring(response: 0.42, dampingFraction: 0.78), value: player.isPlaying)
         .shadow(
             color: .black.opacity(isExpanded ? 0.45 : 0.22),
@@ -1972,6 +1977,7 @@ private struct CompactTrackHeader: View {
     @State private var showAddToPlaylist = false
     @State private var commentsTrack: Track?
     @State private var showLyricSize = false
+    @State private var showBottomActionsSettings = false
 
     let showsExpandedArtwork: Bool
     let onOpenDestination: (Destination) -> Void
@@ -2080,16 +2086,28 @@ private struct CompactTrackHeader: View {
                             Label("歌词来源", systemImage: "text.quote")
                         }
                         Divider()
-                        Button {
-                            showLyricSize = true
+                        PlayerSubmenu {
+                            Button {
+                                showLyricSize = true
+                            } label: {
+                                Label("歌词显示", systemImage: "textformat.size")
+                            }
+                            Button {
+                                showBottomActionsSettings = true
+                            } label: {
+                                Label("底部常用功能", systemImage: "slider.horizontal.3")
+                            }
+                            Toggle(isOn: $settings.appleMusicPlayerEnabled) {
+                                Label("Apple Music 播放器", systemImage: "music.note")
+                            }
+                            Toggle(isOn: $artworkFlow) {
+                                Label("背景流光", systemImage: "sparkles")
+                            }
+                            Toggle(isOn: $settings.hideTransportWhilePlaying) {
+                                Label("播放时收起操控栏", systemImage: "rectangle.compress.vertical")
+                            }
                         } label: {
-                            Label("歌词显示", systemImage: "textformat.size")
-                        }
-                        Toggle(isOn: $artworkFlow) {
-                            Label("背景流光", systemImage: "sparkles")
-                        }
-                        Toggle(isOn: $settings.hideTransportWhilePlaying) {
-                            Label("播放时收起操控栏", systemImage: "rectangle.compress.vertical")
+                            Label("美化", systemImage: "sparkles")
                         }
                         TrackDownloadActions(track: track, showsIcons: true)
                         Divider()
@@ -2188,6 +2206,17 @@ private struct CompactTrackHeader: View {
         }
         .sheet(isPresented: $showLyricSize) {
             LyricSizeSheet()
+        }
+        .sheet(isPresented: $showBottomActionsSettings) {
+            NavigationStack {
+                PlayerBottomActionsSettingsView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { showBottomActionsSettings = false }
+                        }
+                    }
+            }
+            .environmentObject(settings)
         }
         .sheet(item: $commentsTrack) { track in
             SongCommentsView(track: track)
@@ -2536,13 +2565,24 @@ private struct CompactSecondaryControls: View {
                         .padding(3)
                 }
                 .contentShape(Circle())
-        } else {
+        } else if settings.playerBottomLiquidButtons {
             icon()
                 .font(.system(size: 20, weight: .medium))
                 .foregroundStyle(selected ? selectedInk : buttonInk)
                 .frame(width: 50, height: 50)
                 .compatGlass(interactive: true, in: Circle())
                 .environment(\.colorScheme, lightBackdrop ? .light : .dark)
+                .frame(maxWidth: .infinity)
+        } else {
+            let flatLightBackdrop = backdropInk == Color.black
+            let flatInk = (backdropInk ?? .white).opacity(0.72)
+            let flatSelectedInk = flatLightBackdrop ? Theme.accentDeep : Theme.accent
+            icon()
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(selected ? flatSelectedInk : flatInk)
+                .frame(width: 50, height: 50)
+                .background((backdropInk ?? .white).opacity(0.08), in: Circle())
+                .contentShape(Circle())
                 .frame(maxWidth: .infinity)
         }
     }
@@ -3137,6 +3177,7 @@ private struct MinimalTrackInfoRow: View {
     @State private var showAddToPlaylist = false
     @State private var commentsTrack: Track?
     @State private var showLyricSize = false
+    @State private var showBottomActionsSettings = false
     @State private var airPlayRequest = 0
     let onOpenDestination: (Destination) -> Void
     let onOpenSoundEffects: () -> Void
@@ -3185,6 +3226,17 @@ private struct MinimalTrackInfoRow: View {
         }
         .sheet(isPresented: $showLyricSize) {
             LyricSizeSheet()
+        }
+        .sheet(isPresented: $showBottomActionsSettings) {
+            NavigationStack {
+                PlayerBottomActionsSettingsView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { showBottomActionsSettings = false }
+                        }
+                    }
+            }
+            .environmentObject(settings)
         }
         .sheet(item: $commentsTrack) { track in
             SongCommentsView(track: track)
@@ -3263,16 +3315,28 @@ private struct MinimalTrackInfoRow: View {
                 Label("歌词来源", systemImage: "text.quote")
             }
             Divider()
-            Button {
-                showLyricSize = true
+            PlayerSubmenu {
+                Button {
+                    showLyricSize = true
+                } label: {
+                    Label("歌词显示", systemImage: "textformat.size")
+                }
+                Button {
+                    showBottomActionsSettings = true
+                } label: {
+                    Label("底部常用功能", systemImage: "slider.horizontal.3")
+                }
+                Toggle(isOn: $settings.appleMusicPlayerEnabled) {
+                    Label("Apple Music 播放器", systemImage: "music.note")
+                }
+                Toggle(isOn: $artworkFlow) {
+                    Label("背景流光", systemImage: "sparkles")
+                }
+                Toggle(isOn: $settings.hideTransportWhilePlaying) {
+                    Label("播放时收起操控栏", systemImage: "rectangle.compress.vertical")
+                }
             } label: {
-                Label("歌词显示", systemImage: "textformat.size")
-            }
-            Toggle(isOn: $artworkFlow) {
-                Label("背景流光", systemImage: "sparkles")
-            }
-            Toggle(isOn: $settings.hideTransportWhilePlaying) {
-                Label("播放时收起操控栏", systemImage: "rectangle.compress.vertical")
+                Label("美化", systemImage: "sparkles")
             }
             TrackDownloadActions(track: track, showsIcons: true)
             Divider()

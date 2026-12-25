@@ -11,7 +11,7 @@ struct FMView: View {
     #if os(iOS)
     @ObservedObject private var wallpapers = ThemeWallpapers.shared
     @AppStorage("libraryGlass") private var libraryGlassOn = false
-    @AppStorage("libraryWallpaperAllTabs") private var libraryWallpaperAllTabs = false
+    @AppStorage("libraryWallpaperAllTabs") private var libraryWallpaperAllTabs = true
     @AppStorage("libraryWallpaper") private var libraryWallpaper = Data()
     @AppStorage("libraryWallpaperLandscape") private var libraryWallpaperLandscape = Data()
     #endif

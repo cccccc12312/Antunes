@@ -569,13 +569,13 @@ public class PlaybackService extends Service {
                 long at = intent.hasExtra("value") ? Math.max(0, intent.getLongExtra("value",0)) : Math.max(0, p.getInt("position",0));
                 PlaybackSources.Mode sourceMode = new PlaybackSources(this).mode();
                 String owner = OfflineDownload.owner(api, qqAuth, extraAuth);
-                if (trackNow != null && (sourceMode == PlaybackSources.Mode.CUSTOM || cached.startsWith("file:") || downloaded(trackNow, owner) != null
+                if (trackNow != null && (sourceMode == PlaybackSources.Mode.CUSTOM || cached.startsWith("file:") || cached.startsWith("content:") || downloaded(trackNow, owner) != null
                         || PlaybackSources.followsActiveOfficial(trackNow, sourceMode, !owner.equals("guest")))) {
                     load(at, false);
                 } else if (!cached.isEmpty() && wantId != 0 && cachedId == wantId) {
                     loading = true;
                     servedQuality = p.getString("lastUrlQuality", "");
-                    startExoPlayer(generation, cached, cached.startsWith("file://"), p.getString("lastUrlMime",""),
+                    startExoPlayer(generation, cached, cached.startsWith("file://") || cached.startsWith("content://"), p.getString("lastUrlMime",""),
                                    null, null, p.getString("lastUrlCacheKey",""), at, false);
                     changed();
                 }
@@ -644,7 +644,7 @@ public class PlaybackService extends Service {
         if ("guest".equals(owner)) return null;
         String platform = PlaybackSources.originalPlatform(track);
         String id = ""+track.optLong("id");
-        return OfflineDownload.read(OfflineDownload.directory(this, owner), "netease".equals(platform) ? id : platform+"_"+id, owner);
+        return OfflineDownload.read(this, OfflineDownload.directory(this, owner), "netease".equals(platform) ? id : platform+"_"+id, owner);
     }
 
     void switchCustomSource(JSONObject expected, CustomSourceManager.ResolvedStream stream, String requested) {
@@ -766,7 +766,7 @@ public class PlaybackService extends Service {
                 // 本地文件大于一切：当前所选音质本机已有就直接播——先本账号本曲，再跨账号/跨平台（按元数据认歌）。
                 if (!skipLocal) {
                     OfflineDownload.Entry exact = offline != null
-                            && OfflineDownload.sameLevel(OfflineDownload.quality(offline), requestedQuality) ? offline : null;
+                            && OfflineDownload.sameLevel(OfflineDownload.quality(this, offline), requestedQuality) ? offline : null;
                     if (exact == null) exact = OfflineDownload.anyAccountAnyPlatform(this, track, requestedQuality, owner);
                     if (exact == null && offline != null && disconnected()) exact = offline;
                     if (exact != null) {
@@ -832,10 +832,10 @@ public class PlaybackService extends Service {
     /** 本地离线文件：读取已确认的实际档位，交给统一起播出口。 */
     private PreparedAudio localAudio(JSONObject track, OfflineDownload.Entry offline, String origin, String originalID) {
         evictTrackCache(this, ("netease".equals(origin) ? "ne" : origin) + "_" + originalID);
-        boolean flac = isFlacFile(offline.audio());
-        return new PreparedAudio(Uri.fromFile(offline.audio()).toString(), true,
+        boolean flac = OfflineDownload.isFlac(this, offline);
+        return new PreparedAudio(offline.playbackUri(), true,
                 flac ? MimeTypes.AUDIO_FLAC : null, null, null, null,
-                OfflineDownload.quality(offline), track.optString("platform", ""), "", false, false, true);
+                OfflineDownload.quality(this, offline), track.optString("platform", ""), "", false, false, true);
     }
 
     /**
@@ -2252,14 +2252,14 @@ public class PlaybackService extends Service {
         }
         PreparedAudio resolve() throws Exception {
             var local=downloaded(song,owner);
-            if(local!=null && !OfflineDownload.sameLevel(OfflineDownload.quality(local),quality)){
+            if(local!=null && !OfflineDownload.sameLevel(OfflineDownload.quality(Engine.this, local),quality)){
                 local=null;
             }
             if(local==null){
                 local=OfflineDownload.anyAccountAnyPlatform(Engine.this,song,quality,owner);
             }
-            if(local!=null)return new PreparedAudio(Uri.fromFile(local.audio()).toString(),true,
-                isFlacFile(local.audio())?MimeTypes.AUDIO_FLAC:null,null,null,null,OfflineDownload.quality(local),song.optString("platform"),"",false,false,true);
+            if(local!=null)return new PreparedAudio(local.playbackUri(),true,
+                OfflineDownload.isFlac(Engine.this, local)?MimeTypes.AUDIO_FLAC:null,null,null,null,OfflineDownload.quality(Engine.this, local),song.optString("platform"),"",false,false,true);
             String origin=PlaybackSources.originalPlatform(song),active=activePlatform();
             boolean follows=PlaybackSources.followsActiveOfficial(song,source,!owner.equals("guest")),cross=follows&&!active.equals(origin);
             JSONObject official=song;

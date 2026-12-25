@@ -193,6 +193,7 @@ final class ExtraPlatformAuthStore: ObservableObject {
         defaults.set(accountID, forKey: Self.activeIDKey)
         restorePlatformClient(record)
         Theme.activePlatform = platform
+        HomeFeedBlock.enablePlatformForNewAccount(platform)
         publishState()
 
         let scope = AccountStore.shared.offlineScope

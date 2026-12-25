@@ -548,7 +548,7 @@ struct SearchView: View {
         // Keep the field pinned under the title. The default drawer collapses
         // until the page scrolls, and the empty search page has nothing to
         // scroll, so the field stayed hidden on the iPhone Search tab.
-        .appSearchable(text: $searchText, prompt: "搜索歌曲、歌手、专辑、歌单")
+        .appSearchable(text: $searchText, prompt: "搜索歌曲、歌手、专辑、歌单", autoFocus: SettingsManager.shared.searchAutoKeyboard)
         .onAppear { reloadHistory() }
         .onDisappear { pendingHistory?.cancel() }
         .onChange(of: historyKey) { _ in

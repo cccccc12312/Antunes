@@ -142,7 +142,9 @@ struct IOSNowPlayingPresentation<Content: View>: View {
     private let content: Content
 
     @Binding private var isPresented: Bool
-    @State private var dragOffset: CGFloat = 0
+    /// 用 `@State` 持有引用对象而非 `@StateObject`，避免 `offset` 高频变化时
+    /// 触发整个 `IOSNowPlayingPresentation` 及播放器 `content` 视图树重建。
+    @State private var dragState = NowPlayingDragState()
 
     init(
         isPresented: Binding<Bool>,
@@ -163,14 +165,22 @@ struct IOSNowPlayingPresentation<Content: View>: View {
             let landscape = proxy.size.width > proxy.size.height
             let isInteractive = landscape || (proxy.size.width < 720 && mode != .classic)
             let usesCustomDrag = isInteractive && (landscape || !usesSystemInteractiveDismissal)
+            let insets = proxy.safeAreaInsets
+            let fullHeight = proxy.size.height + insets.top + insets.bottom
+            let phone = UIDevice.current.userInterfaceIdiom == .phone
+            let maxCornerRadius = phone ? min(62, fullHeight * 0.14) : 18
+            let centerX = (proxy.size.width + insets.trailing - insets.leading) / 2
+            let centerY = (proxy.size.height + insets.bottom - insets.top) / 2
+
+            let _ = {
+                dragState.usesCustomDrag = usesCustomDrag
+                dragState.onDismiss = dismiss
+            }()
 
             ZStack(alignment: .top) {
                 content
-                    .environment(\.dismissNowPlayingAction, dismiss)
-                    .environment(
-                        \.dismissNowPlayingDragAction,
-                        dismissDragAction(usesCustomDrag: usesCustomDrag)
-                    )
+                    .environment(\.dismissNowPlayingAction, dragState.dismissAction)
+                    .environment(\.dismissNowPlayingDragAction, dragState.dragAction)
 
                 if isInteractive {
                     // 压在内容之上：歌词页的横向分页手势在下面，右滑才能稳定退出。
@@ -178,9 +188,21 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                     if !landscape { dragIndicator(landscape: false) }
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(width: proxy.size.width, height: proxy.size.height)
             .interactiveDismissDisabled(landscape && usesSystemInteractiveDismissal)
-            .onChange(of: landscape) { _ in dragOffset = 0 }
+            .onChange(of: landscape) { _ in dragState.offset = 0 }
+            .onAppear {
+                if #unavailable(iOS 17.0), isPresented, dragState.offset != 0 {
+                    dragState.offset = 0
+                }
+            }
+            .onChange(of: isPresented) { presented in
+                if #unavailable(iOS 17.0), presented, dragState.offset != 0 {
+                    withAnimation(.spring(response: 0.36, dampingFraction: 0.92)) {
+                        dragState.offset = 0
+                    }
+                }
+            }
             // 横屏歌词保持整屏高度。把手单独覆盖在最上层，不参与双栏布局。
             .overlay(alignment: .top) {
                 if landscape {
@@ -190,15 +212,19 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                         .accessibilityAction(named: Text("关闭播放页"), dismiss)
                 }
             }
-            // 先按完整屏幕裁切，再整体下移，避免裁到安全区内侧或随下拉距离改变边界。
-            .mask {
-                if landscape {
-                    landscapeTopMask(proxy)
-                } else {
-                    Rectangle().ignoresSafeArea()
-                }
-            }
-            .offset(y: usesCustomDrag ? dragOffset : 0)
+            // 外扩至完整屏幕尺寸（保留内部 content 安全区不变），让硬件加速的 .clipShape
+            // 直接按全屏边界裁切圆角，省去全屏 .mask 的离屏渲染；并将拖动偏移隔离在叶子
+            // modifier 中，跟手滑动期间零重绘播放器内部视图树。
+            .padding(insets)
+            .modifier(
+                NowPlayingDragEffect(
+                    dragState: dragState,
+                    landscape: landscape,
+                    usesCustomDrag: usesCustomDrag,
+                    maxCornerRadius: maxCornerRadius
+                )
+            )
+            .position(x: centerX, y: centerY)
         }
     }
 
@@ -221,27 +247,6 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                 }
                 finishDismissDrag(dy, value.predictedEndTranslation.height)
             }
-    }
-
-    @ViewBuilder
-    private func landscapeTopMask(_ proxy: GeometryProxy) -> some View {
-        let insets = proxy.safeAreaInsets
-        let height = proxy.size.height + insets.top + insets.bottom
-        let phone = UIDevice.current.userInterfaceIdiom == .phone
-        let estimate = phone ? min(62, height * 0.14) : 18
-        // 旧系统没有公开的屏幕半径。下拉时逐步露出圆角，归位时不裁掉直屏机型的内容。
-        let radius = min(estimate, max(0, dragOffset))
-        Group {
-            if #available(iOS 26.0, *) {
-                ConcentricRectangle(uniformTopCorners: .concentric(minimum: .fixed(radius)),
-                                    uniformBottomCorners: .fixed(0))
-            } else {
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .padding(.bottom, -estimate)
-            }
-        }
-        .padding(EdgeInsets(top: -insets.top, leading: -insets.leading,
-                            bottom: -insets.bottom, trailing: -insets.trailing))
     }
 
     @ViewBuilder
@@ -311,41 +316,14 @@ struct IOSNowPlayingPresentation<Content: View>: View {
         // oscillation between the finger and the moving hit target.
         DragGesture(minimumDistance: 3, coordinateSpace: .global)
             .onChanged { value in
-                updateDismissDrag(value.translation.height)
+                dragState.update(value.translation.height)
             }
             .onEnded { value in
-                finishDismissDrag(
+                dragState.finish(
                     value.translation.height,
                     value.predictedEndTranslation.height
                 )
             }
-    }
-
-    private func dismissDragAction(usesCustomDrag: Bool) -> NowPlayingDismissDragAction {
-        NowPlayingDismissDragAction(
-            onChanged: { translation in
-                guard usesCustomDrag else { return }
-                updateDismissDrag(translation)
-            },
-            onEnded: finishDismissDrag
-        )
-    }
-
-    private func updateDismissDrag(_ translation: CGFloat) {
-        dragOffset = max(translation, 0)
-    }
-
-    private func finishDismissDrag(_ translation: CGFloat, _ predictedTranslation: CGFloat) {
-        if NowPlayingPresentationMetrics.shouldDismiss(
-            translation: translation,
-            predictedTranslation: predictedTranslation
-        ) {
-            dismiss()
-        } else {
-            withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
-                dragOffset = 0
-            }
-        }
     }
 
     private func dismiss() {
@@ -356,6 +334,70 @@ struct IOSNowPlayingPresentation<Content: View>: View {
             }
         } else {
             isPresented = false
+        }
+    }
+}
+
+@MainActor
+private final class NowPlayingDragState: ObservableObject {
+    @Published var offset: CGFloat = 0
+    var usesCustomDrag = false
+    var onDismiss: (() -> Void)?
+
+    lazy var dismissAction: () -> Void = { [weak self] in
+        self?.onDismiss?()
+    }
+
+    lazy var dragAction: NowPlayingDismissDragAction = NowPlayingDismissDragAction(
+        onChanged: { [weak self] translation in
+            guard let self, self.usesCustomDrag else { return }
+            self.update(translation)
+        },
+        onEnded: { [weak self] translation, predicted in
+            self?.finish(translation, predicted)
+        }
+    )
+
+    func update(_ translation: CGFloat) {
+        let clamped = max(translation, 0)
+        guard clamped != offset else { return }
+        offset = clamped
+    }
+
+    func finish(_ translation: CGFloat, _ predictedTranslation: CGFloat) {
+        if NowPlayingPresentationMetrics.shouldDismiss(
+            translation: translation,
+            predictedTranslation: predictedTranslation
+        ) {
+            onDismiss?()
+        } else {
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                offset = 0
+            }
+        }
+    }
+}
+
+private struct NowPlayingDragEffect: ViewModifier {
+    @ObservedObject var dragState: NowPlayingDragState
+    let landscape: Bool
+    let usesCustomDrag: Bool
+    let maxCornerRadius: CGFloat
+
+    func body(content: Content) -> some View {
+        let offset = usesCustomDrag ? dragState.offset : 0
+        if landscape {
+            // radius = min(maxCornerRadius, offset) <= offset，底边已下移出屏幕至少 offset，
+            // 故仅顶部两角在屏内平滑变圆；静止态 radius == 0 保持完整直角。
+            // 使用 RoundedRectangle 的 .clipShape 直接走 CALayer.cornerRadius 硬件裁切，
+            // 无需 .mask 的全屏离屏合成。
+            let radius = min(maxCornerRadius, max(0, offset))
+            content
+                .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+                .offset(y: offset)
+        } else {
+            content
+                .offset(y: offset)
         }
     }
 }

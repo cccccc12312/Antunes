@@ -93,6 +93,7 @@ extension QQMusicAuth {
         let name: String
         let artistName: String
         let coverURL: String
+        var publishYear: String = ""
     }
 
     struct ArtistSummary: Identifiable, Hashable, Sendable, Codable {
@@ -112,5 +113,6 @@ extension QQMusicAuth {
         let artist: ArtistSummary
         let hotSongs: [Track]
         let albums: [AlbumSummary]
+        var totalSongCount: Int = 0
     }
 }

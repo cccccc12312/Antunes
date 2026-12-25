@@ -393,6 +393,35 @@ final class BodianMusicAPI {
                         account: [String: String]? = nil) async throws
         -> (playlist: ProviderPlaylist?, songs: [ProviderSong]) {
         let id = reference.playlistID
+        if let aiIndex = reference.aiIndex {
+            let detail = try await aiPlaylist(index: aiIndex, passRecName: reference.passRecName ?? "", account: account)
+            var playlist = ProviderPlaylist(
+                id: 0,
+                name: detail.title,
+                coverURL: detail.songs.first?.coverURL,
+                trackCount: detail.songs.count,
+                source: .bodian
+            )
+            playlist.bodian = reference
+            playlist.kugouIntro = detail.subtitle.isEmpty ? nil : detail.subtitle
+            return (playlist, detail.songs)
+        }
+        if id.hasPrefix("ai:") {
+            let parts = id.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
+            let aiIndex = parts.count > 1 ? (Int(parts[1]) ?? 0) : 0
+            let passRecName = parts.count > 2 ? String(parts[2]) : ""
+            let detail = try await aiPlaylist(index: aiIndex, passRecName: passRecName, account: account)
+            var playlist = ProviderPlaylist(
+                id: 0,
+                name: detail.title,
+                coverURL: detail.songs.first?.coverURL,
+                trackCount: detail.songs.count,
+                source: .bodian
+            )
+            playlist.bodian = reference
+            playlist.kugouIntro = detail.subtitle.isEmpty ? nil : detail.subtitle
+            return (playlist, detail.songs)
+        }
         async let info = data("service/playlist/info/\(id)", [("source", String(reference.source))], account: account)
         async let rows = allPages("service/playlist/\(id)/musicList", extra: [("source", String(reference.source))],
                                   field: "list", firstPage: 1, account: account)
@@ -418,8 +447,22 @@ final class BodianMusicAPI {
         async let page = data("service/artist/music/\(id)", Self.page(limit: 100, offset: 0, firstPage: 0))
         let (metadata, songs) = try await (try? info, page)
         let artist = (metadata?["artistInfo"] as? [String: Any]).flatMap(Self.artist)
-        let rows = songs["resultList"] as? [[String: Any]] ?? []
-        return (artist, Self.string((metadata?["artistInfo"] as? [String: Any])?["desc"]), rows.compactMap(Self.song))
+        var allSongs = (songs["resultList"] as? [[String: Any]] ?? []).compactMap(Self.song)
+        var seen = Set(allSongs.map(\.identityKey))
+        var nextOffset = allSongs.count
+        var pageIndex = 1
+        while allSongs.count < 50 && !allSongs.isEmpty && pageIndex < 4 {
+            guard let extra = try? await artistSongs(id, limit: 50, offset: nextOffset), !extra.songs.isEmpty else { break }
+            var added = 0
+            for s in extra.songs where seen.insert(s.identityKey).inserted {
+                allSongs.append(s)
+                added += 1
+            }
+            if added == 0 || !extra.hasMore { break }
+            nextOffset += extra.songs.count
+            pageIndex += 1
+        }
+        return (artist, Self.string((metadata?["artistInfo"] as? [String: Any])?["desc"]), allSongs)
     }
 
     func artistSongs(_ id: String, limit: Int, offset: Int) async throws -> (songs: [ProviderSong], hasMore: Bool) {

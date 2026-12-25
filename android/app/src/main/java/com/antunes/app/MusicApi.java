@@ -41,7 +41,7 @@ final class MusicApi {
         "/login/qrcode/unikey", "/login/qrcode/client/login", "/nuser/account/get", "/login/token/refresh",
         "/sms/captcha/sent", "/w/login/cellphone", "/logout", "/user/playlist", "/song/like/get",         "/album/sublist", "/artist/sublist", "/playmode/intelligence/list",
         "/playlist/create", "/playlist/desc/update", "/playlist/remove", "/playlist/subscribe", "/playlist/unsubscribe", "/playlist/manipulate/tracks",
-        "/album/sub", "/album/unsub", "/artist/sub", "/artist/unsub", "/v1/discovery/simiSong",
+        "/album/sub", "/album/unsub", "/artist/sub", "/artist/unsub", "/v1/artist/songs", "/v1/discovery/simiSong",
         "/v1/radio/get", "/radio/trash/add", "/v1/play/record", "/msg/private/users", "/msg/private/history", "/msg/private/send",
         "/v1/comment/like", "/v1/comment/unlike", "/radio/like", "/like", "/cloud/get", "/cloud/del", "/play-record/song/list", "/feedback/weblog");
     MusicApi(Context context) throws Exception {
@@ -370,6 +370,24 @@ final class MusicApi {
         return res;
     }
 
+    /** 同步当前网易云账号自建歌单内歌曲顺序到官方服务器。 */
+    JSONObject reorderPlaylistTracks(long pid, JSONArray trackIds) throws Exception {
+        if (!loggedIn()) throw new IOException("请先登录网易云音乐");
+        if (pid <= 0 || trackIds == null || trackIds.length() == 0) throw new IOException("参数无效");
+        JSONObject payload = new JSONObject()
+            .put("op", "update")
+            .put("pid", pid)
+            .put("trackIds", trackIds.toString())
+            .put("imme", "true");
+        JSONObject res = transport("/playlist/manipulate/tracks", payload, cookies, -1, false, false);
+        int code = res.optInt("code", 200);
+        if (code != 200) {
+            String msg = res.optString("message", "").trim();
+            throw new IOException(msg.isEmpty() ? ("歌单排序同步失败 (" + code + ")") : msg);
+        }
+        return res;
+    }
+
     synchronized int savedAccountCount() {
         try { return readAccounts().length(); } catch (Exception e) { return 0; }
     }
@@ -409,6 +427,18 @@ final class MusicApi {
 
     synchronized long activeAccountId() {
         return loggedIn() ? activeAccountId : 0L;
+    }
+
+    synchronized String activeAccountNickname() {
+        if (!loggedIn() || activeAccountId <= 0) return "";
+        try {
+            JSONArray saved = readAccounts();
+            for (int i = 0; i < saved.length(); i++) {
+                JSONObject entry = saved.getJSONObject(i);
+                if (entry.getLong("id") == activeAccountId) return entry.optString("nickname", "").trim();
+            }
+        } catch (Exception ignored) {}
+        return "";
     }
 
     synchronized void deactivateForSwitch() throws Exception {

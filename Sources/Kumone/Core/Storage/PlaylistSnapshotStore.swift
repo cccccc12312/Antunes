@@ -70,6 +70,10 @@ actor PlaylistSnapshotStore {
         memory.object(forKey: file(id: id, scope: scope).absoluteString as NSString)?.value
     }
 
+    nonisolated func seedMemory(_ snapshot: PlaylistSnapshot, scope: String) {
+        memory.setObject(SnapshotBox(snapshot), forKey: file(id: snapshot.detail.id, scope: scope).absoluteString as NSString)
+    }
+
     func load(id: Int, scope: String) -> PlaylistSnapshot? {
         guard let data = try? Data(contentsOf: file(id: id, scope: scope)),
               let snapshot = try? JSONDecoder().decode(PlaylistSnapshot.self, from: data),
@@ -117,6 +121,14 @@ actor PlaylistSnapshotStore {
             snapshot.replaceRecommendation(id, with: replacement)
         }
         if let removed = removedTracks[url], !removed.isEmpty { snapshot.remove(removed) }
+        try write(snapshot, to: url)
+    }
+
+    /// Persists a server-accepted track reorder. While a refresh owns the file, its own
+    /// completion writes the snapshot instead of racing this local edit.
+    func updateTrackOrder(_ snapshot: PlaylistSnapshot, scope: String) throws {
+        let url = file(id: snapshot.detail.id, scope: scope)
+        guard refreshes[url] == nil else { return }
         try write(snapshot, to: url)
     }
 

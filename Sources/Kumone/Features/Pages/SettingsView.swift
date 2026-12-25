@@ -157,7 +157,7 @@ fileprivate enum SettingsCategory: String, CaseIterable, Codable {
             ("锁屏全屏封面", "锁屏封面"),
             ("系统播放器歌词", "锁屏歌词 控制中心歌词"),
             ("Apple Music播放器", "AppleMusic 播放器风格"),
-            ("底部常用功能管理", "底部按钮"),
+            ("底部常用功能管理", "底部按钮 液态按钮 扁平化"),
             ("竖屏歌单封面风格", "经典 渐变"),
             ("横屏歌单封面风格", "Cover Flow 流光")
         ]
@@ -184,6 +184,7 @@ fileprivate enum SettingsCategory: String, CaseIterable, Codable {
         ]
         case .general: return [
             ("触控反馈", "振动"),
+            ("点击搜索自动弹出键盘", "搜索 键盘 自动聚焦"),
             ("CarPlay", "车载 车机"),
             ("iCloud 同步", "数据同步 登录同步")
         ]
@@ -415,7 +416,6 @@ struct SettingsView: View {
     #endif
     #if os(iOS)
     @AppStorage("customGlass") private var customGlass = false
-    @AppStorage(CustomGlassStrength.key) private var customGlassStrength = CustomGlassStrength.original
     #endif
     @AppStorage("libraryGlass") private var libraryGlassOn = false
     @AppStorage("lyricBarAlignment") private var lyricBarAlignment = "center"
@@ -571,6 +571,7 @@ struct SettingsView: View {
                 guard !located, let searchTarget else { return }
                 if category == .sections {
                     let groups = ["底栏风格": "homeTabs",
+                                  "底栏歌词对齐": "homeTabs",
                                   "推荐页板块": "recommendedSections", "我的音乐板块": "libraryRows",
                                   "主页歌单展示": "libraryPlaylists", "右上角功能管理": "quickActions"]
                     if let group = groups[searchTarget] { expandedGroups.insert(group) }
@@ -647,7 +648,7 @@ struct SettingsView: View {
         #endif
     }
     private var matchesAppleMusicPlayerRow: Bool { matchesSearch("Apple Music播放器", "AppleMusic", "Apple Music") }
-    private var matchesBottomActionsRow: Bool { matchesSearch("底部常用功能管理", "底部常用功能", "底部按钮", "底部", "默认播放器", "原生布局") }
+    private var matchesBottomActionsRow: Bool { matchesSearch("底部常用功能管理", "底部常用功能", "底部按钮", "底部", "默认播放器", "原生布局", "液态按钮", "扁平化") }
     #if os(iOS)
     private var carPlaySetting: some View {
         let available = carPlayAccess.state == .available
@@ -1447,14 +1448,6 @@ struct SettingsView: View {
             .id("冷启动板块")
             }
             if matchesBottomBarLyricsRow {
-            Picker("底栏歌词对齐", selection: $lyricBarAlignment) {
-                Text("居左").tag("left")
-                Text("居中").tag("center")
-                Text("居右").tag("right")
-            }
-            .id("底栏歌词对齐")
-            }
-            if matchesBottomBarLyricsRow {
             Toggle("歌词进度填充", isOn: $settings.lyricProgressFillEnabled)
             .id("歌词进度填充")
             VStack(alignment: .leading, spacing: 6) {
@@ -1491,6 +1484,15 @@ struct SettingsView: View {
                 .pickerStyle(.menu)
                 .moveDisabled(true)
                 .id("底栏风格")
+                if bottomBarStyle.wrappedValue == .lyrics && matchesBottomBarLyricsRow {
+                    Picker("底栏歌词对齐", selection: $lyricBarAlignment) {
+                        Text("居左").tag("left")
+                        Text("居中").tag("center")
+                        Text("居右").tag("right")
+                    }
+                    .moveDisabled(true)
+                    .id("底栏歌词对齐")
+                }
                 if dualPlayerBar {
                     Text("轻点一行选中播放器，长按右下角统一播放键可调节音量、平衡或互换主副。")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -1566,6 +1568,8 @@ struct SettingsView: View {
                     if enabled { AppTouchFeedback.perform() }
                 }
                 .id("触控反馈")
+            Toggle("点击搜索自动弹出键盘", isOn: $settings.searchAutoKeyboard)
+                .id("点击搜索自动弹出键盘")
             carPlaySetting
                 .id("CarPlay")
         }
@@ -1678,6 +1682,11 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            .onChange(of: libraryGlassOn) { enabled in
+                if enabled && UserDefaults.standard.object(forKey: "libraryWallpaperAllTabs") == nil {
+                    UserDefaults.standard.set(true, forKey: "libraryWallpaperAllTabs")
+                }
+            }
             .id("全局玻璃以及壁纸")
             }
             if matchesCustomGlassRow {
@@ -1691,26 +1700,7 @@ struct SettingsView: View {
                 .accessibilityIdentifier("customGlassToggle")
                 .id("自建玻璃")
                 if customGlass {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("磨砂强度")
-                            Spacer()
-                            Text(customGlassStrength, format: .percent.precision(.fractionLength(0)))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                        }
-                        Slider(value: $customGlassStrength, in: 0...1) {
-                            Text("磨砂强度")
-                        }
-                        .accessibilityIdentifier("customGlassStrengthSlider")
-                        HStack {
-                            Text("全透明")
-                            Spacer()
-                            Text("完全不透明")
-                        }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    }
+                    CustomGlassStrengthRow()
                 }
             }
             #endif
@@ -2351,6 +2341,120 @@ private struct SettingsFormMarker: UIViewRepresentable {
             if let list = formList(in: child, behind: marker) { return list }
         }
         return nil
+    }
+}
+
+/// 隔离 `@AppStorage(CustomGlassStrength.key)` 的监听范围，避免拖动时触发整个设置页 `Form` 重建；
+/// iOS 16 下进一步改用原生 `UISlider`，解决 `Form` cell 刷新打断 SwiftUI `Slider` 拖动手势的问题。
+private struct CustomGlassStrengthRow: View {
+    @AppStorage(CustomGlassStrength.key) private var customGlassStrength = CustomGlassStrength.original
+    @State private var ios16Draft: Double = CustomGlassStrength.original
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("磨砂强度")
+                Spacer()
+                if #unavailable(iOS 17.0) {
+                    Text(ios16Draft, format: .percent.precision(.fractionLength(0)))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text(customGlassStrength, format: .percent.precision(.fractionLength(0)))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if #unavailable(iOS 17.0) {
+                IOS16NativeSlider(
+                    value: ios16Draft,
+                    onChanged: { next in
+                        ios16Draft = next
+                        customGlassStrength = next
+                    },
+                    onEnded: { final in
+                        ios16Draft = final
+                        customGlassStrength = final
+                    }
+                )
+                .frame(height: 32)
+                .accessibilityLabel("磨砂强度")
+                .accessibilityIdentifier("customGlassStrengthSlider")
+                .onAppear { ios16Draft = customGlassStrength }
+                .onChange(of: customGlassStrength) { updated in
+                    if abs(ios16Draft - updated) > 0.001 {
+                        ios16Draft = updated
+                    }
+                }
+            } else {
+                Slider(value: $customGlassStrength, in: 0...1) {
+                    Text("磨砂强度")
+                }
+                .accessibilityIdentifier("customGlassStrengthSlider")
+            }
+            HStack {
+                Text("全透明")
+                Spacer()
+                Text("完全不透明")
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct IOS16NativeSlider: UIViewRepresentable {
+    let value: Double
+    let onChanged: (Double) -> Void
+    let onEnded: (Double) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onChanged: onChanged, onEnded: onEnded)
+    }
+
+    func makeUIView(context: Context) -> UISlider {
+        let slider = UISlider()
+        slider.minimumValue = 0
+        slider.maximumValue = 1
+        slider.isContinuous = true
+        slider.value = Float(min(1, max(0, value)))
+        slider.addTarget(context.coordinator, action: #selector(Coordinator.valueChanged(_:)), for: .valueChanged)
+        slider.addTarget(context.coordinator, action: #selector(Coordinator.editingEnded(_:)), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        return slider
+    }
+
+    func updateUIView(_ slider: UISlider, context: Context) {
+        context.coordinator.onChanged = onChanged
+        context.coordinator.onEnded = onEnded
+        // 拖动期间绝不回写 slider.value，避免 SwiftUI 刷新打断或拉回滑块。
+        guard !slider.isTracking else { return }
+        let target = Float(min(1, max(0, value)))
+        if abs(slider.value - target) > 0.001 {
+            slider.value = target
+        }
+    }
+
+    final class Coordinator: NSObject {
+        var onChanged: (Double) -> Void
+        var onEnded: (Double) -> Void
+        private var lastCommitAt: TimeInterval = 0
+
+        init(onChanged: @escaping (Double) -> Void, onEnded: @escaping (Double) -> Void) {
+            self.onChanged = onChanged
+            self.onEnded = onEnded
+        }
+
+        @objc func valueChanged(_ sender: UISlider) {
+            let now = CACurrentMediaTime()
+            guard now - lastCommitAt >= 0.032 else { return }
+            lastCommitAt = now
+            onChanged(Double(sender.value))
+        }
+
+        @objc func editingEnded(_ sender: UISlider) {
+            lastCommitAt = CACurrentMediaTime()
+            onEnded(Double(sender.value))
+        }
     }
 }
 #endif

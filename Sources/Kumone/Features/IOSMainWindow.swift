@@ -8,9 +8,21 @@ public struct IOSMainWindow: View {
     public var body: some View { IOSPlaybackWindow(player: decks.focused) }
 }
 
+private var isIOS16System: Bool {
+    if #available(iOS 17.0, *) { return false }
+    return true
+}
+
 private struct IOSPlaybackWindow: View {
     @ObservedObject var player: PlayerService
-    init(player: PlayerService) { self.player = player }
+    init(player: PlayerService) {
+        self.player = player
+        if #unavailable(iOS 17.0) {
+            let saved = UserDefaults.standard.string(forKey: "startTab") ?? "library"
+            _selectedTab = State(initialValue: IOSTab(rawValue: saved) ?? .library)
+            _interfaceSize = State(initialValue: UIScreen.main.bounds.size)
+        }
+    }
     @AppStorage("dualPlayerBar") private var dualBar = false
     @ObservedObject private var account = AccountStore.shared
     @ObservedObject private var qqAuth = QQMusicAuth.shared
@@ -73,6 +85,11 @@ private struct IOSPlaybackWindow: View {
     @State private var previousTab: IOSTab = .home
     @State private var libraryPath: [Destination] = []
     @State private var iPadPath: [Destination] = []
+    @State private var pendingPlaylistPushTask: Task<Void, Never>?
+    @State private var pendingDestination: Destination?
+    @State private var lastCommittedDestination: Destination?
+    @State private var lastCommittedAt: Date = .distantPast
+    @State private var ios16ColdStartSettled = false
 
     var body: some View {
         gatedBody
@@ -109,6 +126,11 @@ private struct IOSPlaybackWindow: View {
             .onAppear {
                 applyStartupTab()
                 if !usesIPadSidebar { player.startsWithCurrentOfficial = followsCurrentOfficial }
+                if isIOS16System && !ios16ColdStartSettled {
+                    DispatchQueue.main.async {
+                        ios16ColdStartSettled = true
+                    }
+                }
             }
             .onChange(of: followsCurrentOfficial) { value in
                 if !usesIPadSidebar { player.startsWithCurrentOfficial = value }
@@ -132,6 +154,7 @@ private struct IOSPlaybackWindow: View {
                 await Task.yield()
                 await DownloadManager.shared.start()
                 await account.bootstrap()
+                DailyRefreshCoordinator.shared.updateScenePhase(scenePhase)
             }
             .task(id: scenePhase == .active ? account.offlineScope : nil) {
                 guard scenePhase == .active, let scope = account.offlineScope, scope != "guest" else { return }
@@ -141,6 +164,7 @@ private struct IOSPlaybackWindow: View {
                 }
             }
             .onChange(of: scenePhase) { phase in
+                DailyRefreshCoordinator.shared.updateScenePhase(phase)
                 guard phase == .active else { return }
                 // 这里**不再**重写 window.backgroundColor：那会让整窗失效、底栏玻璃
                 // 重采样，而它恰好发生在切回前台的那一帧，是「偶发白屏」的直接嫌疑。
@@ -200,7 +224,7 @@ private struct IOSPlaybackWindow: View {
     @AppStorage("libraryGlass") private var libraryGlassOn = false
     @AppStorage("libraryWallpaper") private var libraryWallpaper = Data()
     @AppStorage("libraryWallpaperLandscape") private var libraryWallpaperLandscape = Data()
-    @AppStorage("libraryWallpaperAllTabs") private var libraryWallpaperAllTabs = false
+    @AppStorage("libraryWallpaperAllTabs") private var libraryWallpaperAllTabs = true
 
     private var presentationRoot: some View {
         // 最外层永远先铺一页不透明底色：无论是板块页、播放页的
@@ -218,27 +242,46 @@ private struct IOSPlaybackWindow: View {
         if UIDevice.current.userInterfaceIdiom == .phone {
             if #available(iOS 26.0, *) {
                 zoomNowPlayingRoot
-            } else {
+            } else if #available(iOS 17.0, *) {
                 // 旧系统全屏 cover 拖动时可能移除下层主页。让主页一直留在原位，
-                // 只移动独立覆盖层，按完整窗口高度退出，避免改变底层布局。
+                // 只移动独立覆盖层，按完整窗口高度退出，避免改变底层布局；
+                // 避免内层 GeometryReader 随状态变化重复布局，并使用轻快弹簧减少进出卡顿。
+                let travelHeight = max(UIScreen.main.bounds.height, UIScreen.main.bounds.width)
                 ZStack {
                     appContent
                         .allowsHitTesting(!player.showNowPlaying)
                         .accessibilityHidden(player.showNowPlaying)
-                    GeometryReader { geometry in
-                        ZStack {
-                            if player.showNowPlaying {
-                                nowPlayingPresentation(usesSystemInteractiveDismissal: false)
-                                    .environment(\.colorScheme, .dark)
-                                    .transition(reduceTabMotion ? .opacity : .offset(
-                                        y: geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom
-                                    ))
-                            }
+                    ZStack {
+                        if player.showNowPlaying {
+                            nowPlayingPresentation(usesSystemInteractiveDismissal: false)
+                                .environment(\.colorScheme, .dark)
+                                .transition(reduceTabMotion ? .opacity : .offset(y: travelHeight))
                         }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .animation(reduceTabMotion ? nil : NowPlayingPresentationMetrics.presentationAnimation,
-                                   value: player.showNowPlaying)
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .animation(reduceTabMotion ? nil : .spring(response: 0.36, dampingFraction: 0.92),
+                               value: player.showNowPlaying)
+                    .allowsHitTesting(player.showNowPlaying)
+                }
+            } else {
+                // iOS 16 专用隔离方案：用显式 offset + 受控挂载替代条件 `.transition(.offset(y:))`，
+                // 避免 iOS 16 上条件转场中途停滞或复用未清零的拖动偏移导致后续打开卡在半屏。
+                let travelHeight = max(UIScreen.main.bounds.height, UIScreen.main.bounds.width)
+                ZStack {
+                    appContent
+                        .allowsHitTesting(!player.showNowPlaying)
+                        .accessibilityHidden(player.showNowPlaying)
+                    IOS16NowPlayingOverlay(
+                        isPresented: player.showNowPlaying,
+                        reduceMotion: reduceTabMotion,
+                        travelHeight: travelHeight
+                    ) {
+                        nowPlayingPresentation(usesSystemInteractiveDismissal: false)
+                            .tint(Theme.accent)
+                            .environment(\.dynamicTypeSize, settings.uiDynamicTypeSize)
+                            .environment(\.colorScheme, .dark)
+                    }
+                    .ignoresSafeArea()
                     .allowsHitTesting(player.showNowPlaying)
                 }
             }
@@ -452,6 +495,10 @@ private struct IOSPlaybackWindow: View {
             }
         }
         .tint(Theme.accent)
+        .background {
+            IOS26SafariTabBarSync(colorScheme: resolvedColorScheme)
+                .allowsHitTesting(false)
+        }
     }
 
     // The system accessory draws its own glass. Keep the same TabView and
@@ -472,6 +519,7 @@ private struct IOSPlaybackWindow: View {
                         .padding(.horizontal, 18)
                         .padding(.bottom, 6)
                         .frame(maxWidth: .infinity)
+                        .modifier(IOS26DockColorSync(colorScheme: resolvedColorScheme))
                 }
             }
             .onDisappear { customSafariCollapsed = false }
@@ -587,11 +635,18 @@ private struct IOSPlaybackWindow: View {
                 ? Theme.Layout.FloatingChrome.miniPlayerHeight
                 : barHeight + (!horizontal && hasTrack && showsBottomBar
                     ? Theme.Layout.FloatingChrome.miniPlayerHeight + Theme.Layout.FloatingChrome.barSpacing : 0)
-            let clearance = isReadingConversation
-                ? 0 : dualBar ? CGFloat(isLandscape && size.width >= 600 ? 82 : 132)
-                : (verticalTabBar || hasTrack || showsBottomBar
-                    ? chromeHeight + (isLandscape || verticalTabBar ? 0 : bottomOffset) + Theme.Layout.FloatingChrome.extraPadding
-                    : Theme.Layout.scrollBreathingMargin)
+            let landscapeBreathing: CGFloat = 8
+            let clearance: CGFloat = {
+                if isReadingConversation { return 0 }
+                if dualBar { return isLandscape && size.width >= 600 ? 64 : 132 }
+                guard verticalTabBar || hasTrack || showsBottomBar else {
+                    return Theme.Layout.scrollBreathingMargin
+                }
+                if isLandscape {
+                    return chromeHeight + landscapeBreathing
+                }
+                return chromeHeight + (verticalTabBar ? 0 : bottomOffset) + Theme.Layout.FloatingChrome.extraPadding
+            }()
 
             ZStack {
                 // 最底层永远是当前板块的底色：即使某一帧所有页面都被 opacity 置 0
@@ -671,6 +726,12 @@ private struct IOSPlaybackWindow: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 .modifier(IOS26DockColorSync(colorScheme: resolvedColorScheme))
+                .animation(
+                    isIOS16System
+                        ? (ios16ColdStartSettled && size.width > 0 && player.activeQishuiScene == nil ? AppAnimation.standard : nil)
+                        : nil,
+                    value: player.miniPlayerTrack != nil
+                )
                 // 键盘可覆盖两条底栏，但不改变它们的位置或横竖布局。
                 .ignoresSafeArea(.keyboard, edges: .bottom)
                 .ignoresSafeArea(.container, edges: isLandscape ? .bottom : [])
@@ -679,7 +740,7 @@ private struct IOSPlaybackWindow: View {
             // 铺一层当前 tab 的底色并 ignore 安全区，才能和页面里一致。
             .background(pageBackground(activeTab).ignoresSafeArea())
         }
-        .animation(player.activeQishuiScene == nil ? AppAnimation.standard : nil, value: player.miniPlayerTrack != nil)
+        .animation(!isIOS16System && player.activeQishuiScene == nil ? AppAnimation.standard : nil, value: player.miniPlayerTrack != nil)
     }
 
     /// The bottom row, laid out the way Android's `.bar-row` does it. The two
@@ -893,7 +954,11 @@ private struct IOSPlaybackWindow: View {
     /// The collapsed nav: the user's avatar in a glass circle. Tapping it brings
     /// the tab bar back; tapping the lyric strip on the left puts it away again.
     private func avatarButton(setExpanded: @escaping (Bool) -> Void) -> some View {
-        Button {
+        let isIOS26 = ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 26
+        let fallbackIconColor: Color = isIOS26
+            ? IOS26DockPalette.secondaryForeground(for: resolvedColorScheme)
+            : .secondary
+        return Button {
             setExpanded(true)
         } label: {
             ZStack {
@@ -901,7 +966,7 @@ private struct IOSPlaybackWindow: View {
                 if let only = singleTabIcon {
                     (only == "dot.radiowaves.right" ? Image(uiImage: GlassTabBar.radioImage) : Image(systemName: only))
                         .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(fallbackIconColor)
                 } else if let raw = account.profile?.avatarUrl, let url = URL(string: raw) {
                     CachedAsyncImage(url: url, animated: false) {
                         Color.clear
@@ -913,7 +978,7 @@ private struct IOSPlaybackWindow: View {
                 } else {
                     Image(systemName: "person.fill")
                         .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(fallbackIconColor)
                 }
             }
             .frame(width: 54, height: 54)
@@ -1058,15 +1123,87 @@ private struct IOSPlaybackWindow: View {
 
     private func openDestination(_ destination: Destination) {
         player.showNowPlaying = false
-        if usesIPadSidebar {
-            iPadPath.appendIfNotCurrent(destination)
+        let currentTop: Destination? = usesIPadSidebar ? iPadPath.last : binding(for: activeTab).wrappedValue.last
+        // 连点保护：当前已在目标页、正在预加载同一目标、或刚提交过同一目标，直接忽略重复点击。
+        if currentTop == destination { return }
+        if pendingPlaylistPushTask != nil && pendingDestination == destination { return }
+        if lastCommittedDestination == destination && Date().timeIntervalSince(lastCommittedAt) < 0.8 { return }
+
+        let commit: () -> Void = {
+            lastCommittedDestination = destination
+            lastCommittedAt = Date()
+            if usesIPadSidebar {
+                iPadPath.appendIfNotCurrent(destination)
+                return
+            }
+            let path = binding(for: activeTab)
+            var destinations = path.wrappedValue
+            destinations.appendIfNotCurrent(destination)
+            path.wrappedValue = destinations
+        }
+        if case .album(let albumID) = destination {
+            if AlbumDetailMemoryCache.shared.cached(id: albumID) != nil {
+                pendingPlaylistPushTask?.cancel()
+                pendingPlaylistPushTask = nil
+                pendingDestination = nil
+                PreloadingDestinationStore.shared.clear()
+                commit()
+                return
+            }
+            let originTab = activeTab
+            pendingPlaylistPushTask?.cancel()
+            pendingDestination = destination
+            PreloadingDestinationStore.shared.begin(destination)
+            pendingPlaylistPushTask = Task { @MainActor in
+                await Self.preloadAlbum(id: albumID)
+                guard !Task.isCancelled else { return }
+                await PreloadingDestinationStore.shared.waitForCurrentCyclePeak(ifMatching: destination)
+                guard !Task.isCancelled else { return }
+                pendingPlaylistPushTask = nil
+                pendingDestination = nil
+                PreloadingDestinationStore.shared.clear(ifMatching: destination)
+                guard activeTab == originTab || usesIPadSidebar else { return }
+                commit()
+            }
             return
         }
-
-        let path = binding(for: activeTab)
-        var destinations = path.wrappedValue
-        destinations.appendIfNotCurrent(destination)
-        path.wrappedValue = destinations
+        guard let target = Self.playlistPreloadTarget(for: destination),
+              let accountScope = account.offlineScope else {
+            pendingPlaylistPushTask?.cancel()
+            pendingPlaylistPushTask = nil
+            pendingDestination = nil
+            PreloadingDestinationStore.shared.clear()
+            commit()
+            return
+        }
+        let storageScope = PlaylistContent.resolvedStorageScope(
+            accountScope: accountScope,
+            sourcePlatform: target.platform,
+            savedOwnerScope: target.otherOwner.map { "saved:\($0.platform.rawValue):\($0.accountID)" }
+        )
+        if PlaylistSnapshotStore.shared.cachedSnapshot(id: target.id, scope: storageScope) != nil {
+            pendingPlaylistPushTask?.cancel()
+            pendingPlaylistPushTask = nil
+            pendingDestination = nil
+            PreloadingDestinationStore.shared.clear()
+            commit()
+            return
+        }
+        let originTab = activeTab
+        pendingPlaylistPushTask?.cancel()
+        pendingDestination = destination
+        PreloadingDestinationStore.shared.begin(destination)
+        pendingPlaylistPushTask = Task { @MainActor in
+            await Self.preloadPlaylistSnapshot(target: target, storageScope: storageScope)
+            guard !Task.isCancelled else { return }
+            await PreloadingDestinationStore.shared.waitForCurrentCyclePeak(ifMatching: destination)
+            guard !Task.isCancelled else { return }
+            pendingPlaylistPushTask = nil
+            pendingDestination = nil
+            PreloadingDestinationStore.shared.clear(ifMatching: destination)
+            guard activeTab == originTab || usesIPadSidebar else { return }
+            commit()
+        }
     }
 
     @ViewBuilder
@@ -1074,22 +1211,28 @@ private struct IOSPlaybackWindow: View {
         _ tab: IOSTab,
         @ViewBuilder _ content: () -> Content
     ) -> some View {
-        NavigationStack(path: binding(for: tab)) {
+        let path = binding(for: tab)
+        let isTabSwitching = departingTab != nil
+        NavigationStack(path: path) {
             content()
+                .modifier(IOS16LargeTitleRootModifier())
                 .appDestinations()
                 .background {
                     // 在导航栈内把壁纸放在不透明底色上，否则底色会盖住壁纸。
                     ZStack {
                         pageBackground(tab)
                         if libraryGlassOn && (libraryWallpaperAllTabs || tab == .library) {
-                            // NavigationStack has an opaque backing. Counter the page translation
-                            // inside its clipped viewport, keeping the wallpaper in window coordinates.
+                            // 仅在切换 Tab 时抵消 tabViewport 平移；同一 Tab 内进入/退出歌单（push/pop）
+                            // 时保持 offset 为 0，避免把壁纸推离左侧露出白条。
                             GeometryReader { geo in
+                                let counterX: CGFloat = (isTabSwitching && path.wrappedValue.isEmpty)
+                                    ? -geo.frame(in: .named("tabViewport")).minX
+                                    : 0
                                 LibraryWallpaperBackground(
                                     portrait: libraryWallpaper, landscape: libraryWallpaperLandscape,
                                     enabled: true
                                 )
-                                .offset(x: -geo.frame(in: .named("tabViewport")).minX)
+                                .offset(x: counterX)
                                 .transaction { $0.animation = nil }
                             }
                             .clipped()
@@ -1122,7 +1265,12 @@ private struct IOSPlaybackWindow: View {
         return content()
             .environment(\.pageBaseColor, pageBackground(tab))
             .offset(x: activeTab == tab ? 0 : side * width)
-            .animation(reduceTabMotion ? nil : .timingCurve(0.32, 0.72, 0, 1, duration: 0.38), value: activeTab)
+            .animation(
+                reduceTabMotion || (isIOS16System && !ios16ColdStartSettled)
+                    ? nil
+                    : .timingCurve(0.32, 0.72, 0, 1, duration: 0.38),
+                value: activeTab
+            )
             .opacity(activeTab == tab || departingTab == tab ? 1 : 0)
             .allowsHitTesting(activeTab == tab)
             .accessibilityHidden(activeTab != tab)
@@ -1133,12 +1281,97 @@ private struct IOSPlaybackWindow: View {
     }
 
     private func binding(for tab: IOSTab) -> Binding<[Destination]> {
+        let raw: Binding<[Destination]>
         switch tab {
-        case .home: return $homePath
-        case .explore: return $explorePath
-        case .fm: return $fmPath
-        case .search: return $searchPath
-        case .library: return $libraryPath
+        case .home: raw = $homePath
+        case .explore: raw = $explorePath
+        case .fm: raw = $fmPath
+        case .search: raw = $searchPath
+        case .library: raw = $libraryPath
+        }
+        return Binding(
+            get: { raw.wrappedValue },
+            set: { newValue in
+                // 防止 NavigationLink 在主页加载期被连点时连续 push 两个相同页面。
+                var deduped: [Destination] = []
+                deduped.reserveCapacity(newValue.count)
+                for item in newValue where deduped.last != item {
+                    deduped.append(item)
+                }
+                raw.wrappedValue = deduped
+            }
+        )
+    }
+
+    private struct PlaylistPreloadTarget {
+        let id: Int
+        let platform: MusicPlatform?
+        let otherOwner: OtherAccountPlaylist?
+    }
+
+    private static func playlistPreloadTarget(for destination: Destination) -> PlaylistPreloadTarget? {
+        switch destination {
+        case .playlist(let id), .createdPlaylist(let id), .chartPlaylist(let id), .radarPlaylist(let id):
+            return PlaylistPreloadTarget(id: id, platform: nil, otherOwner: nil)
+        case .recommendedPlaylist(let id, let platform, _, _):
+            return PlaylistPreloadTarget(id: id, platform: platform, otherOwner: nil)
+        case .otherCreatedPlaylist(let entry):
+            return PlaylistPreloadTarget(id: entry.playlist.id, platform: entry.platform, otherOwner: entry)
+        default:
+            return nil
+        }
+    }
+
+    private static func preloadPlaylistSnapshot(target: PlaylistPreloadTarget, storageScope: String) async {
+        // 先查本地磁盘快照（微秒~毫秒级）。
+        if let disk = await PlaylistSnapshotStore.shared.load(id: target.id, scope: storageScope) {
+            if let cover = disk.detail.coverImgUrl?.resizedImageURL(960),
+               ImageCache.shared.memoryImageOrVariant(for: cover) == nil {
+                _ = await ImageCache.shared.image(for: cover)
+            }
+            return
+        }
+        // 磁盘未命中：留在当前主页短暂等待网络返回歌单详情 + 封面（最长 1.5s，防止弱网卡死）。
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                let response: MusicAPI.PlaylistDetailResponse?
+                if let other = target.otherOwner {
+                    response = try? await other.detail()
+                } else {
+                    response = try? await MusicAPI.playlistDetail(id: target.id, sourcePlatform: target.platform)
+                }
+                guard let response, !Task.isCancelled else { return }
+                let privileges = Dictionary(uniqueKeysWithValues: (response.privileges ?? []).map { ($0.id, $0) })
+                let snapshot = PlaylistSnapshot(detail: response.playlist, privileges: privileges)
+                PlaylistSnapshotStore.shared.seedMemory(snapshot, scope: storageScope)
+                if let cover = response.playlist.coverImgUrl?.resizedImageURL(960),
+                   ImageCache.shared.memoryImageOrVariant(for: cover) == nil {
+                    _ = await ImageCache.shared.image(for: cover)
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(for: .milliseconds(1500))
+            }
+            _ = await group.next()
+            group.cancelAll()
+        }
+    }
+
+    private static func preloadAlbum(id: Int) async {
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                guard let response = try? await MusicAPI.album(id: id), !Task.isCancelled else { return }
+                AlbumDetailMemoryCache.shared.store(response, for: id)
+                if let cover = response.album.picUrl?.resizedImageURL(960),
+                   ImageCache.shared.memoryImageOrVariant(for: cover) == nil {
+                    _ = await ImageCache.shared.image(for: cover)
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(for: .milliseconds(1500))
+            }
+            _ = await group.next()
+            group.cancelAll()
         }
     }
 }
@@ -1211,6 +1444,148 @@ private struct PlayerGlassMerger: ViewModifier {
     }
 }
 
+/// 仅针对 iOS 26.x Safari 底栏：将原生 TabView 的 UITabBar（及其独立圆钮）
+/// 同步锁定为与板块/歌词/竖式底栏一致的主题颜色与透明度；iOS 27+ 完全不介入。
+private struct IOS26SafariTabBarSync: UIViewRepresentable {
+    let colorScheme: ColorScheme
+
+    private static let isIOS26 = ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 26
+
+    func makeUIView(context: Context) -> SyncView {
+        let view = SyncView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        view.isDark = colorScheme == .dark
+        return view
+    }
+
+    func updateUIView(_ uiView: SyncView, context: Context) {
+        guard Self.isIOS26 else { return }
+        uiView.isDark = colorScheme == .dark
+        uiView.applyToTabBar()
+    }
+
+    final class SyncView: UIView {
+        var isDark = false
+        private weak var syncedTabBar: UITabBar?
+        private var boundsObserver: NSKeyValueObservation?
+        private static let backingTag = 26_09_26
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard IOS26SafariTabBarSync.isIOS26 else { return }
+            applyToTabBar()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard IOS26SafariTabBarSync.isIOS26 else { return }
+            applyToTabBar()
+        }
+
+        func applyToTabBar() {
+            guard IOS26SafariTabBarSync.isIOS26 else { return }
+            guard let tabBar = findTabBar() else { return }
+            if syncedTabBar !== tabBar {
+                syncedTabBar = tabBar
+                boundsObserver = tabBar.observe(\.bounds, options: [.new]) { [weak self] _, _ in
+                    MainActor.assumeIsolated { self?.syncPlatterBackings() }
+                }
+            }
+            let style: UIUserInterfaceStyle = isDark ? .dark : .light
+            if tabBar.overrideUserInterfaceStyle != style {
+                tabBar.overrideUserInterfaceStyle = style
+            }
+            tabBar.unselectedItemTintColor = IOS26DockPalette.uiPrimaryForeground(isDark: isDark)
+            syncPlatterBackings()
+        }
+
+        private func findTabBar() -> UITabBar? {
+            var responder: UIResponder? = self
+            while let current = responder {
+                if let tbc = current as? UITabBarController {
+                    return tbc.tabBar
+                }
+                responder = current.next
+            }
+            return nil
+        }
+
+        private func syncPlatterBackings() {
+            guard let tabBar = syncedTabBar else { return }
+            let color = IOS26DockPalette.uiBackingColor(isDark: isDark)
+            var foundPlatter = false
+            func walk(_ v: UIView, depth: Int) {
+                guard depth <= 4, !v.isHidden, v.alpha > 0.01, v.tag != Self.backingTag else { return }
+                let cls = String(describing: type(of: v)).lowercased()
+                let isPlatter = depth > 0
+                    && v.bounds.height >= 40 && v.bounds.height <= 74
+                    && v.bounds.width >= 40
+                    && (v.layer.cornerRadius >= 18 || cls.contains("platter") || cls.contains("glass"))
+                if isPlatter {
+                    foundPlatter = true
+                    let backing: UIView
+                    if let existing = v.subviews.first(where: { $0.tag == Self.backingTag }) {
+                        backing = existing
+                    } else {
+                        let b = UIView()
+                        b.tag = Self.backingTag
+                        b.isUserInteractionEnabled = false
+                        b.clipsToBounds = true
+                        b.layer.cornerCurve = .continuous
+                        v.insertSubview(b, at: 0)
+                        backing = b
+                    }
+                    backing.frame = v.bounds
+                    backing.layer.cornerRadius = v.layer.cornerRadius > 0 ? v.layer.cornerRadius : v.bounds.height / 2
+                    backing.backgroundColor = color
+                    return
+                }
+                for sub in v.subviews { walk(sub, depth: depth + 1) }
+            }
+            walk(tabBar, depth: 0)
+            if !foundPlatter {
+                DispatchQueue.main.async { [weak self] in
+                    self?.syncPlatterBackingsOnceAfterLayout()
+                }
+            }
+        }
+
+        private func syncPlatterBackingsOnceAfterLayout() {
+            guard let tabBar = syncedTabBar else { return }
+            let color = IOS26DockPalette.uiBackingColor(isDark: isDark)
+            func walk(_ v: UIView, depth: Int) {
+                guard depth <= 4, !v.isHidden, v.alpha > 0.01, v.tag != Self.backingTag else { return }
+                let cls = String(describing: type(of: v)).lowercased()
+                let isPlatter = depth > 0
+                    && v.bounds.height >= 40 && v.bounds.height <= 74
+                    && v.bounds.width >= 40
+                    && (v.layer.cornerRadius >= 18 || cls.contains("platter") || cls.contains("glass"))
+                if isPlatter {
+                    let backing: UIView
+                    if let existing = v.subviews.first(where: { $0.tag == Self.backingTag }) {
+                        backing = existing
+                    } else {
+                        let b = UIView()
+                        b.tag = Self.backingTag
+                        b.isUserInteractionEnabled = false
+                        b.clipsToBounds = true
+                        b.layer.cornerCurve = .continuous
+                        v.insertSubview(b, at: 0)
+                        backing = b
+                    }
+                    backing.frame = v.bounds
+                    backing.layer.cornerRadius = v.layer.cornerRadius > 0 ? v.layer.cornerRadius : v.bounds.height / 2
+                    backing.backgroundColor = color
+                    return
+                }
+                for sub in v.subviews { walk(sub, depth: depth + 1) }
+            }
+            walk(tabBar, depth: 0)
+        }
+    }
+}
+
 /// 仅针对 iOS 26.x：把底栏与迷你播放控制器统一到同一个深浅色环境，
 /// 避免两片相邻玻璃在同模式下出现一深一浅；不影响全局其他玻璃，也不触碰 iOS 27+。
 private struct IOS26DockColorSync: ViewModifier {
@@ -1220,7 +1595,9 @@ private struct IOS26DockColorSync: ViewModifier {
 
     func body(content: Content) -> some View {
         if Self.isIOS26 {
-            content.environment(\.colorScheme, colorScheme)
+            content
+                .environment(\.colorScheme, colorScheme)
+                .environment(\.ios26DockLockedColorScheme, colorScheme)
         } else {
             content
         }
@@ -1362,15 +1739,17 @@ private struct VerticalBottomDock: View {
                     .padding(.trailing, inset)
                     .padding(.bottom, triggerBottom)
 
-                if expanded {
-                    VerticalGlassRail(items: items, selection: $selection, onReselect: onReselect,
-                                      available: size.height - railBottom - 12)
-                        .background(VerticalDockAnchorReporter { dismissAnchors.railView = $0 }.allowsHitTesting(false))
-                        .accessibilityAction(.escape) { expanded = false }
-                        .transition(reduceMotion ? .opacity : .scale(scale: 0.15, anchor: .bottom).combined(with: .opacity))
-                        .padding(.trailing, inset - (Theme.Layout.FloatingChrome.tabBarHeight - diameter) / 2)
-                        .padding(.bottom, railBottom)
-                }
+                // 常驻预热 UITabBarController 及其原生 Liquid Glass 背景，避免展开瞬间图标先出、背景晚一拍。
+                VerticalGlassRail(items: items, selection: $selection, onReselect: onReselect,
+                                  available: size.height - railBottom - 12)
+                    .background(VerticalDockAnchorReporter { dismissAnchors.railView = $0 }.allowsHitTesting(false))
+                    .accessibilityAction(.escape) { expanded = false }
+                    .scaleEffect(expanded ? 1 : (reduceMotion ? 1 : 0.15), anchor: .bottom)
+                    .opacity(expanded ? 1 : 0)
+                    .allowsHitTesting(expanded)
+                    .accessibilityHidden(!expanded)
+                    .padding(.trailing, inset - (Theme.Layout.FloatingChrome.tabBarHeight - diameter) / 2)
+                    .padding(.bottom, railBottom)
 
                 if accounts {
                     QuickAccountList(showQuickAccountPopover: $accounts, hugsContent: true)
@@ -1629,6 +2008,7 @@ private struct MiniPlayerAccessoryModifier: ViewModifier {
     private var accessory: some View {
         IOSMiniPlayerAccessory(transitionNamespace: transitionNamespace, inline: $inline)
             .environment(\.colorScheme, colorScheme)
+            .modifier(IOS26DockColorSync(colorScheme: colorScheme))
     }
 }
 
@@ -1671,8 +2051,19 @@ private struct IOSMiniPlayerAccessory: View {
 private struct KumoneSafariMiniPlayer: View {
     let presentation: IOSMiniPlayerBar.Presentation
     @EnvironmentObject private var player: PlayerService
+    @Environment(\.ios26DockLockedColorScheme) private var dockScheme
 
     private var isInline: Bool { presentation == .inlineAccessory }
+
+    private var primaryForeground: Color {
+        guard let dockScheme else { return .primary }
+        return IOS26DockPalette.primaryForeground(for: dockScheme)
+    }
+
+    private var secondaryForeground: Color {
+        guard let dockScheme else { return .secondary }
+        return IOS26DockPalette.secondaryForeground(for: dockScheme)
+    }
 
     var body: some View {
         HStack(spacing: 4) {
@@ -1691,7 +2082,7 @@ private struct KumoneSafariMiniPlayer: View {
                     symbol: "backward.fill",
                     size: 14,
                     weight: .semibold,
-                    tint: .secondary,
+                    tint: secondaryForeground,
                     label: "上一首",
                     action: player.previous
                 )
@@ -1703,7 +2094,7 @@ private struct KumoneSafariMiniPlayer: View {
                 symbol: player.isPlaying ? "pause.fill" : "play.fill",
                 size: 15,
                 weight: .bold,
-                tint: .primary,
+                tint: primaryForeground,
                 label: player.isPlaying ? "暂停" : "播放",
                 action: player.togglePlayPause
             )
@@ -1713,7 +2104,7 @@ private struct KumoneSafariMiniPlayer: View {
                     symbol: "forward.fill",
                     size: 14,
                     weight: .semibold,
-                    tint: .secondary,
+                    tint: secondaryForeground,
                     label: "下一首",
                     action: player.next
                 )
@@ -1723,6 +2114,11 @@ private struct KumoneSafariMiniPlayer: View {
         .padding(.trailing, 6)
         .padding(.vertical, 4)
         .frame(maxWidth: .infinity)
+        .background {
+            if let dockScheme {
+                Capsule().fill(Color(IOS26DockPalette.uiBackingColor(isDark: dockScheme == .dark)))
+            }
+        }
         .contentShape(Rectangle())
         .simultaneousGesture(expandGesture)
     }
@@ -1737,12 +2133,12 @@ private struct KumoneSafariMiniPlayer: View {
             VStack(alignment: .leading, spacing: metadataSpacing) {
                 Text(player.miniPlayerTrack?.name ?? "")
                     .font(.system(size: isInline ? 10 : 13, weight: .semibold))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(primaryForeground)
                     .lineLimit(1)
 
                 Text(player.miniPlayerTrack?.artistNames ?? "")
                     .font(.system(size: isInline ? 8 : 10))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryForeground)
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1759,7 +2155,7 @@ private struct KumoneSafariMiniPlayer: View {
         symbol: String,
         size: CGFloat,
         weight: Font.Weight,
-        tint: HierarchicalShapeStyle,
+        tint: Color,
         label: String,
         action: @escaping () -> Void
     ) -> some View {
@@ -1829,7 +2225,18 @@ struct IOSMiniPlayerBar: View {
 
     @EnvironmentObject private var player: PlayerService
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.ios26DockLockedColorScheme) private var dockScheme
     @Environment(\.openDestination) private var openDestination
+
+    private var primaryForeground: Color {
+        guard let dockScheme else { return .primary }
+        return IOS26DockPalette.primaryForeground(for: dockScheme)
+    }
+
+    private var secondaryForeground: Color {
+        guard let dockScheme else { return .secondary }
+        return IOS26DockPalette.secondaryForeground(for: dockScheme)
+    }
     let presentation: Presentation
     var overlayHeight: CGFloat? = nil
     var verticalWidth: CGFloat? = nil
@@ -1915,7 +2322,7 @@ struct IOSMiniPlayerBar: View {
                 Button(action: player.isFMMode ? player.fmTrash : player.previous) {
                     Image(systemName: player.isFMMode ? "trash" : "backward.fill")
                         .font(.system(size: transportWidth < 40 ? 16 : 19, weight: .heavy))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(primaryForeground)
                         .frame(width: transportWidth, height: 44)
                         .contentShape(Rectangle())
                 }
@@ -1926,7 +2333,7 @@ struct IOSMiniPlayerBar: View {
             Button(action: player.togglePlayPause) {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: transportWidth < 40 ? 16 : 19, weight: .heavy))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(primaryForeground)
                     .frame(width: transportWidth, height: 44)
                     .contentShape(Rectangle())
             }
@@ -1937,7 +2344,7 @@ struct IOSMiniPlayerBar: View {
                 Button(action: player.next) {
                     Image(systemName: "forward.fill")
                         .font(.system(size: transportWidth < 40 ? 16 : 19, weight: .heavy))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(primaryForeground)
                         .frame(width: transportWidth, height: 44)
                         .contentShape(Rectangle())
                 }
@@ -1949,7 +2356,7 @@ struct IOSMiniPlayerBar: View {
                 } label: {
                     Image(systemName: "list.bullet")
                         .font(.system(size: 18, weight: .heavy))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(primaryForeground)
                         .frame(width: transportWidth, height: 44)
                         .contentShape(Rectangle())
                 }
@@ -1987,12 +2394,12 @@ struct IOSMiniPlayerBar: View {
             VStack(alignment: .leading, spacing: metadataSpacing) {
                 Text(track?.name ?? "")
                     .font(titleFont)
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(primaryForeground)
                     .lineLimit(1)
 
                 Text(track?.artistNames ?? "")
                     .font(artistFont)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryForeground)
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -2223,6 +2630,7 @@ struct IOSLibraryView: View {
     @AppStorage("libraryGlass") private var libraryGlassOn = false
     @Binding var showLogin: Bool
     @EnvironmentObject private var account: AccountStore
+    @Environment(\.openDestination) private var openDestination
     @ObservedObject private var extraAuth = ExtraPlatformAuthStore.shared
     @ObservedObject private var allLikedModel = AllPlatformLikedModel.shared
     @Environment(\.scenePhase) private var scenePhase
@@ -2392,7 +2800,7 @@ struct IOSLibraryView: View {
         let item = row.sortItem(ownSource: ownCreatedPlatformSource)
         switch row {
         case .allPlatformLiked:
-            NavigationLink(value: Destination.allPlatformLiked) {
+            libraryNavigationRow(destination: .allPlatformLiked) {
                 HStack(spacing: 12) {
                     Group {
                         if let url = allLikedModel.rowCoverURL {
@@ -2432,38 +2840,81 @@ struct IOSLibraryView: View {
             }
             .buttonStyle(.plain)
         case .local(let playlist):
-            NavigationLink(value: Destination.localPlaylist(playlist.id)) {
+            libraryNavigationRow(destination: .localPlaylist(playlist.id)) {
                 libraryCreatedLabel(item)
             }
             .modifier(LocalPlaylistDeletionMenu(playlist: playlist))
         case .own(let playlist):
-            NavigationLink(value: Destination.createdPlaylist(playlist.id)) {
-                libraryCreatedLabel(item)
+            let destination = Destination.createdPlaylist(playlist.id)
+            libraryPlaylistButton(destination: destination) {
+                libraryCreatedLabel(item, breathingDestination: destination)
                     .task(id: playlist.coverURL) { await ImageCache.shared.prefetch(playlist.coverURL?.resizedImageURL(512)) }
             }
         case .other(let entry):
-            NavigationLink(value: Destination.otherCreatedPlaylist(entry)) {
-                libraryCreatedLabel(item)
+            let destination = Destination.otherCreatedPlaylist(entry)
+            libraryPlaylistButton(destination: destination) {
+                libraryCreatedLabel(item, breathingDestination: destination)
                     .task(id: entry.playlist.coverURL) { await ImageCache.shared.prefetch(entry.playlist.coverURL?.resizedImageURL(512)) }
             }
         case .ownQQ(let playlist):
-            NavigationLink(value: Destination.createdQQPlaylist(playlist)) {
-                libraryCreatedLabel(item)
+            let destination = Destination.createdQQPlaylist(playlist)
+            libraryPlaylistButton(destination: destination) {
+                libraryCreatedLabel(item, breathingDestination: destination)
             }
         case .otherQQ(let row):
-            NavigationLink(value: Destination.createdQQSavedPlaylist(row)) {
-                libraryCreatedLabel(item)
+            let destination = Destination.createdQQSavedPlaylist(row)
+            libraryPlaylistButton(destination: destination) {
+                libraryCreatedLabel(item, breathingDestination: destination)
             }
         }
     }
 
     @ScaledMetric(relativeTo: .body) private var libraryMusicSize: CGFloat = 17
 
-    private func libraryCreatedLabel(_ item: NamedPlaylist) -> some View {
+    private func libraryPlaylistButton<Label: View>(
+        destination: Destination,
+        @ViewBuilder label: () -> Label
+    ) -> some View {
+        Button {
+            openDestination(destination)
+        } label: {
+            HStack(spacing: 8) {
+                label()
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// iOS 16 上 List 内 `NavigationLink(value:)` 跳转到 `.inline` 二级页再返回时，
+    /// cell 取消选中转场会触发导航栏大标题先居中缩小再跳回居左放大；改走与「我喜欢的音乐」
+    /// 相同的 `openDestination` 路径可彻底避免。iOS 17+ 维持原 `NavigationLink`。
+    @ViewBuilder
+    private func libraryNavigationRow<Label: View>(
+        destination: Destination,
+        @ViewBuilder label: () -> Label
+    ) -> some View {
+        if #unavailable(iOS 17.0) {
+            libraryPlaylistButton(destination: destination, label: label)
+        } else {
+            NavigationLink(value: destination, label: label)
+        }
+    }
+
+    private func libraryCreatedLabel(_ item: NamedPlaylist, breathingDestination: Destination? = nil) -> some View {
         HStack(spacing: 12) {
-            CachedAsyncImage(url: item.coverURL, animated: false)
+            let thumb = CachedAsyncImage(url: item.coverURL, animated: false)
                 .frame(width: 40, height: 40)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            if let breathingDestination {
+                thumb.playlistPreloadBreathing(for: breathingDestination)
+            } else {
+                thumb
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.name).font(.subheadline).lineLimit(1)
                 Group {
@@ -2532,7 +2983,7 @@ struct IOSLibraryView: View {
         switch key {
         case "liked":
             if let liked = account.likedSongsPlaylist {
-                NavigationLink(value: Destination.playlist(liked.id)) {
+                libraryPlaylistButton(destination: .playlist(liked.id)) {
                     HStack {
                         Label {
                             Text("我喜欢的音乐").foregroundStyle(.primary)
@@ -2547,7 +2998,7 @@ struct IOSLibraryView: View {
                 }
             }
         case "localPlaylists":
-            NavigationLink(value: Destination.localPlaylists) {
+            libraryNavigationRow(destination: .localPlaylists) {
                 HStack {
                     Label("本地聚合", systemImage: "square.stack.3d.up.fill")
                     Spacer()
@@ -2560,20 +3011,20 @@ struct IOSLibraryView: View {
             }
         case "daily":
             if account.activePlatform != .qishui {
-                NavigationLink(value: Destination.daily) {
+                libraryNavigationRow(destination: .daily) {
                     Label("每日推荐", systemImage: "calendar")
                 }
             }
         case "recents":
-            NavigationLink(value: Destination.recents) {
+            libraryNavigationRow(destination: .recents) {
                 Label("最近播放", systemImage: "clock.fill")
             }
         case "rank":
-            NavigationLink(value: Destination.listeningRank) {
+            libraryNavigationRow(destination: .listeningRank) {
                 Label("听歌排行", systemImage: "chart.bar.xaxis")
             }
         case "collections":
-            NavigationLink(value: Destination.collections) {
+            libraryNavigationRow(destination: .collections) {
                 Label("我的收藏", systemImage: "star.fill")
             }
         case "downloads":
@@ -2582,7 +3033,7 @@ struct IOSLibraryView: View {
             }
         case "cloud":
             if account.activePlatform == .netease || account.activePlatform == .kugou {
-                NavigationLink(value: Destination.cloud) {
+                libraryNavigationRow(destination: .cloud) {
                     Label("音乐云盘", systemImage: "icloud.fill")
                 }
             }
@@ -2605,27 +3056,36 @@ struct IOSLibraryView: View {
     /// QQ 账号那一段的歌单排序面板（键前缀 `qq:`）。
     @State private var showQQPlaylistSort = false
     @State private var newPlaylistName = ""
+    #if os(iOS)
+    @State private var ios16LayoutSize: CGSize = UIScreen.main.bounds.size
+    #endif
 
     var body: some View {
         Group {
             #if os(iOS)
-            GeometryReader { geo in
-                let split = HomeView.splitsLandscape(geo.size)
+            if #unavailable(iOS 17.0) {
+                let split = HomeView.splitsLandscape(ios16LayoutSize)
                 Group {
                     if split {
-                        // 横屏：左栏用户信息 + 我的音乐，右栏创建/收藏的歌单，
-                        // 两栏各是独立 List，滚动互不影响（与「推荐」页同一套判断）。
                         HStack(alignment: .top, spacing: 0) {
                             libraryList(columns: .left)
-                                .frame(width: Self.libraryColumnWidth(in: geo.size))
+                                .frame(width: Self.libraryColumnWidth(in: ios16LayoutSize))
                             libraryList(columns: .right)
                         }
                     } else {
                         libraryList(columns: .all)
                     }
                 }
-                // 横竖屏切换时列结构会重建，其他账号的歌单经常在这一下没跟上
-                // （表现为「只显示当前平台，转一次竖屏再回来才齐」）。这里强制重取一次。
+                .background {
+                    GeometryReader { geo in
+                        Color.clear.preference(key: IOS16LibraryLayoutSizeKey.self, value: geo.size)
+                    }
+                    .allowsHitTesting(false)
+                }
+                .onPreferenceChange(IOS16LibraryLayoutSizeKey.self) { size in
+                    guard size.width > 0, size.height > 0, size != ios16LayoutSize else { return }
+                    ios16LayoutSize = size
+                }
                 .onChange(of: split) { _ in
                     Task {
                         await otherAccountPlaylists.reload(
@@ -2635,6 +3095,36 @@ struct IOSLibraryView: View {
                             signature: otherAccountsTaskKey,
                             force: true
                         )
+                    }
+                }
+            } else {
+                GeometryReader { geo in
+                    let split = HomeView.splitsLandscape(geo.size)
+                    Group {
+                        if split {
+                            // 横屏：左栏用户信息 + 我的音乐，右栏创建/收藏的歌单，
+                            // 两栏各是独立 List，滚动互不影响（与「推荐」页同一套判断）。
+                            HStack(alignment: .top, spacing: 0) {
+                                libraryList(columns: .left)
+                                    .frame(width: Self.libraryColumnWidth(in: geo.size))
+                                libraryList(columns: .right)
+                            }
+                        } else {
+                            libraryList(columns: .all)
+                        }
+                    }
+                    // 横竖屏切换时列结构会重建，其他账号的歌单经常在这一下没跟上
+                    // （表现为「只显示当前平台，转一次竖屏再回来才齐」）。这里强制重取一次。
+                    .onChange(of: split) { _ in
+                        Task {
+                            await otherAccountPlaylists.reload(
+                                enabled: libraryShowsOtherAccountsPlaylists,
+                                hiddenScopes: OtherAccountPlaylistsModel.hiddenScopes(from: libraryHiddenOtherAccountScopes),
+                                excludingAccountKey: activeAccountKey,
+                                signature: otherAccountsTaskKey,
+                                force: true
+                            )
+                        }
                     }
                 }
             }
@@ -2802,7 +3292,7 @@ struct IOSLibraryView: View {
         } else {
             List {
                 librarySections(columns: columns)
-                if columns != .left {
+                if columns == .all {
                     Section {
                         PlayerClearanceSpacer()
                             .listRowBackground(Color.clear)
@@ -2812,6 +3302,12 @@ struct IOSLibraryView: View {
             .environment(\.defaultMinListRowHeight, 54)
             .scrollContentBackground(libraryGlassOn ? .hidden : .automatic)
             .modifier(LibraryRowSpacing(enabled: libraryGlassOn))
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if columns != .all {
+                    PlayerClearanceSpacer()
+                        .allowsHitTesting(false)
+                }
+            }
         }
     }
 
@@ -2847,12 +3343,18 @@ struct IOSLibraryView: View {
                         }
                     }
                 }
-                if columns != .left {
+                if columns == .all {
                     PlayerClearanceSpacer()
                 }
             }
             .padding(.horizontal, 20)
             .padding(.top, 8)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if columns != .all {
+                PlayerClearanceSpacer()
+                    .allowsHitTesting(false)
+            }
         }
     }
 
@@ -2986,7 +3488,7 @@ struct IOSLibraryView: View {
                             switch key {
                             case "liked":
                                 if libraryShowsLiked, let liked = qqAuth.likedPlaylist {
-                                    NavigationLink(value: Destination.createdQQPlaylist(liked)) {
+                                    libraryPlaylistButton(destination: .createdQQPlaylist(liked)) {
                                         HStack {
                                             Label {
                                                 Text("我喜欢的音乐")
@@ -3004,7 +3506,7 @@ struct IOSLibraryView: View {
                                 }
                             case "localPlaylists":
                                 if libraryShowsLocalPlaylists {
-                                    NavigationLink(value: Destination.localPlaylists) {
+                                    libraryNavigationRow(destination: .localPlaylists) {
                                         HStack {
                                             Label { Text("本地聚合") } icon: { Image(systemName: "square.stack.3d.up.fill").foregroundStyle(.primary) }
                                             Spacer()
@@ -3018,25 +3520,25 @@ struct IOSLibraryView: View {
                                 }
                             case "daily":
                                 if libraryShowsDaily {
-                                    NavigationLink(value: Destination.daily) {
+                                    libraryNavigationRow(destination: .daily) {
                                         Label { Text("每日推荐") } icon: { Image(systemName: "calendar").foregroundStyle(.primary) }
                                     }
                                 }
                             case "recents":
                                 if libraryShowsRecents {
-                                    NavigationLink(value: Destination.recents) {
+                                    libraryNavigationRow(destination: .recents) {
                                         Label { Text("最近播放") } icon: { Image(systemName: "clock.fill").foregroundStyle(.primary) }
                                     }
                                 }
                             case "rank":
                                 if libraryShowsRank {
-                                    NavigationLink(value: Destination.listeningRank) {
+                                    libraryNavigationRow(destination: .listeningRank) {
                                         Label { Text("听歌排行") } icon: { Image(systemName: "chart.bar.xaxis").foregroundStyle(.primary) }
                                     }
                                 }
                             case "collections":
                                 if libraryShowsCollections {
-                                    NavigationLink(value: Destination.collections) {
+                                    libraryNavigationRow(destination: .collections) {
                                         Label { Text("我的收藏") } icon: { Image(systemName: "star.fill").foregroundStyle(.primary) }
                                     }
                                 }
@@ -3088,11 +3590,13 @@ struct IOSLibraryView: View {
                 if columns != .left, libraryShowsCollectedPlaylists, !qqAuth.collectedPlaylists.isEmpty {
                     Section("收藏的歌单") {
                         ForEach(qqAuth.collectedPlaylists) { playlist in
-                            NavigationLink(value: Destination.createdQQPlaylist(playlist)) {
+                            let destination = Destination.createdQQPlaylist(playlist)
+                            libraryPlaylistButton(destination: destination) {
                                 HStack(spacing: 12) {
                                     CachedAsyncImage(url: URL(string: playlist.coverURL), animated: false)
                                         .frame(width: 40, height: 40)
                                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                        .playlistPreloadBreathing(for: destination)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(playlist.name)
                                             .font(.subheadline)
@@ -3154,12 +3658,14 @@ struct IOSLibraryView: View {
                 if columns != .left, libraryShowsCollectedPlaylists, !account.subscribedPlaylists.isEmpty {
                     Section("收藏的歌单") {
                         ForEach(account.subscribedPlaylists) { playlist in
-                            NavigationLink(value: Destination.playlist(playlist.id)) {
+                            let destination = Destination.playlist(playlist.id)
+                            libraryPlaylistButton(destination: destination) {
                                 HStack(spacing: 12) {
                                     CachedAsyncImage(url: playlist.coverURL?.resizedImageURL(120), animated: false)
                                         .task(id: playlist.coverURL) { await ImageCache.shared.prefetch(playlist.coverURL?.resizedImageURL(512)) }
                                         .frame(width: 40, height: 40)
                                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                        .playlistPreloadBreathing(for: destination)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(playlist.name)
                                             .font(.subheadline)
@@ -3324,6 +3830,17 @@ private struct LyricStripPill: View {
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var lyricsCursor = PlayerService.shared.lyricsCursor
     @AppStorage("lyricBarAlignment") private var lyricBarAlignment = "center"
+    @Environment(\.ios26DockLockedColorScheme) private var dockScheme
+
+    private var primaryForeground: Color {
+        guard let dockScheme else { return .primary }
+        return IOS26DockPalette.primaryForeground(for: dockScheme)
+    }
+
+    private var secondaryForeground: Color {
+        guard let dockScheme else { return .secondary }
+        return IOS26DockPalette.secondaryForeground(for: dockScheme)
+    }
 
     private static let fontSize: CGFloat = 15
     private static let rowHeight: CGFloat = 24
@@ -3407,7 +3924,7 @@ private struct LyricStripPill: View {
             if rows.isEmpty {
                 Text(placeholderText)
                     .font(Font(lyricFont))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryForeground)
                     .frame(maxWidth: .infinity, alignment: rowAlignment)
                     .frame(height: Self.rowHeight * 2, alignment: .center)
             } else {
@@ -3442,7 +3959,7 @@ private struct LyricStripPill: View {
     @ViewBuilder private func rowView(_ row: Row, isCurrent: Bool) -> some View {
         if isCurrent, row.words.count > 1 {
             KaraokeLyricLine(line: row.line, words: row.words, size: Self.fontSize,
-                             weight: .semibold, color: .primary,
+                             weight: .semibold, color: primaryForeground,
                              alignment: textAlignment,
                              // 三条停摆条件：不在播、底栏正在形变、播放页盖在上面。
                              // 停下时 `update` 会重绘一次，画面冻在当前进度，落位后接着走。
@@ -3450,7 +3967,7 @@ private struct LyricStripPill: View {
         } else {
             Text(row.text.isEmpty ? " " : row.text)
                 .font(Font(lyricFont))
-                .foregroundStyle(isCurrent ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                .foregroundStyle(isCurrent ? primaryForeground : secondaryForeground)
                 .lineLimit(1)
         }
     }
@@ -3703,5 +4220,310 @@ private struct TouchFeedbackHost: UIViewRepresentable {
 
     func makeUIView(context: Context) -> Host { Host() }
     func updateUIView(_ uiView: Host, context: Context) {}
+}
+
+private struct IOS16LibraryLayoutSizeKey: PreferenceKey {
+    static var defaultValue: CGSize { .zero }
+    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
+        let next = nextValue()
+        if next.width > 0 && next.height > 0 { value = next }
+    }
+}
+
+private struct IOS16LargeTitleRootModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #unavailable(iOS 17.0) {
+            content
+                .navigationBarTitleDisplayMode(.large)
+                .background(IOS16LargeTitleRootEnforcer().allowsHitTesting(false))
+        } else {
+            content
+        }
+    }
+}
+
+/// iOS 16 上从 `.inline` 二级页退回主界面时，SwiftUI NavigationStack 常把根页
+/// `largeTitleDisplayMode` 退回 `.automatic` 或短暂关闭 `prefersLargeTitles`，
+/// 导致标题先居中变小、卡顿后再跳回居左大标题。在转场前强制钉住根页为 `.always`。
+private struct IOS16LargeTitleRootEnforcer: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ uiViewController: Controller, context: Context) {
+        uiViewController.enforceLargeTitle()
+    }
+
+    final class Controller: UIViewController {
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            enforceLargeTitle()
+        }
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            enforceLargeTitle()
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            enforceLargeTitle()
+        }
+
+        func enforceLargeTitle() {
+            guard let nav = navigationController else { return }
+            if !nav.navigationBar.prefersLargeTitles {
+                nav.navigationBar.prefersLargeTitles = true
+            }
+            if let root = nav.viewControllers.first,
+               root.navigationItem.largeTitleDisplayMode != .always {
+                root.navigationItem.largeTitleDisplayMode = .always
+            }
+        }
+    }
+}
+
+/// iOS 16 专用播放器覆盖层：用常驻预热的独立 `UIHostingController` + Core Animation
+/// `CGAffineTransform` 位移替代 SwiftUI 条件 `.transition`/`.offset`，避免每次进出
+/// 重建整个播放器与 Metal 背景视图树，也避免动画期间触发主窗口重绘；关闭后移出视图树
+/// 自动暂停 Metal 渲染，再次打开零构建成本、全程 GPU 合成跟手顺滑。
+private struct IOS16NowPlayingOverlay<Content: View>: UIViewControllerRepresentable {
+    let isPresented: Bool
+    let reduceMotion: Bool
+    let travelHeight: CGFloat
+    @ViewBuilder let content: () -> Content
+
+    func makeUIViewController(context: Context) -> ContainerController {
+        ContainerController()
+    }
+
+    func updateUIViewController(_ controller: ContainerController, context: Context) {
+        controller.apply(
+            isPresented: isPresented,
+            reduceMotion: reduceMotion,
+            travelHeight: travelHeight,
+            makeRootView: { AnyView(content()) }
+        )
+    }
+
+    final class ContainerController: UIViewController {
+        private var host: UIHostingController<AnyView>?
+        private var dismissSnapshot: UIView?
+        private var currentPresented = false
+        private var currentTravelHeight: CGFloat = max(UIScreen.main.bounds.height, UIScreen.main.bounds.width)
+        private var animationToken = 0
+
+        override func loadView() {
+            let v = PassthroughView()
+            v.backgroundColor = .clear
+            v.clipsToBounds = true
+            v.isUserInteractionEnabled = false
+            view = v
+        }
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleMemoryWarning),
+                name: UIApplication.didReceiveMemoryWarningNotification,
+                object: nil
+            )
+        }
+
+        deinit {
+            NotificationCenter.default.removeObserver(self)
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            syncHostGeometry()
+        }
+
+        override func viewSafeAreaInsetsDidChange() {
+            super.viewSafeAreaInsetsDidChange()
+            syncHostGeometry()
+        }
+
+        @objc private func handleMemoryWarning() {
+            guard !currentPresented, let host, host.view.superview == nil else { return }
+            self.host = nil
+        }
+
+        private func syncHostGeometry() {
+            guard let host, host.view.superview === view else { return }
+            let size = view.bounds.size
+            guard size.width > 0, size.height > 0 else { return }
+            if host.view.bounds.size != size {
+                host.view.bounds = CGRect(origin: .zero, size: size)
+            }
+            let center = CGPoint(x: size.width / 2, y: size.height / 2)
+            if host.view.center != center {
+                host.view.center = center
+            }
+            // `.ignoresSafeArea()` 会让 SwiftUI 把代表视图控制器的 safeAreaInsets 归零，
+            // 这里按窗口真实安全区补回差值，确保播放页顶部避让灵动岛/状态栏且横竖屏自动同步。
+            if let windowInsets = view.window?.safeAreaInsets {
+                let current = view.safeAreaInsets
+                let target = UIEdgeInsets(
+                    top: max(0, windowInsets.top - current.top),
+                    left: max(0, windowInsets.left - current.left),
+                    bottom: max(0, windowInsets.bottom - current.bottom),
+                    right: max(0, windowInsets.right - current.right)
+                )
+                if host.additionalSafeAreaInsets != target {
+                    host.additionalSafeAreaInsets = target
+                }
+            }
+        }
+
+        func apply(isPresented: Bool, reduceMotion: Bool, travelHeight: CGFloat, makeRootView: () -> AnyView) {
+            currentTravelHeight = max(travelHeight, max(view.bounds.height, view.bounds.width))
+            view.isUserInteractionEnabled = isPresented
+            (view as? PassthroughView)?.passesThrough = !isPresented
+
+            let wasPresented = currentPresented
+            currentPresented = isPresented
+
+            if isPresented {
+                let resumeOffsetY: CGFloat? = {
+                    guard let snap = dismissSnapshot else { return nil }
+                    let currentY = snap.layer.presentation()?.affineTransform().ty ?? snap.transform.ty
+                    snap.removeFromSuperview()
+                    dismissSnapshot = nil
+                    return currentY
+                }()
+
+                let rootView = makeRootView()
+                let isColdMount = (host == nil)
+                let hosting = host ?? {
+                    let h = UIHostingController(rootView: rootView)
+                    h.view.backgroundColor = .clear
+                    h.view.clipsToBounds = false
+                    self.host = h
+                    return h
+                }()
+
+                if !isColdMount {
+                    hosting.rootView = rootView
+                }
+
+                let wasDetached = (hosting.view.superview == nil)
+                if wasDetached {
+                    addChild(hosting)
+                    view.addSubview(hosting.view)
+                    hosting.didMove(toParent: self)
+                    syncHostGeometry()
+                }
+
+                if !wasPresented {
+                    animationToken += 1
+                    let startY = resumeOffsetY ?? currentTravelHeight
+                    if wasDetached {
+                        UIView.performWithoutAnimation {
+                            hosting.view.alpha = reduceMotion ? 0 : 1
+                            hosting.view.transform = reduceMotion
+                                ? .identity
+                                : CGAffineTransform(translationX: 0, y: startY)
+                            if isColdMount {
+                                hosting.view.layoutIfNeeded()
+                            }
+                        }
+                    }
+                    if reduceMotion {
+                        UIView.animate(
+                            withDuration: 0.22,
+                            delay: 0,
+                            options: [.beginFromCurrentState, .allowUserInteraction]
+                        ) {
+                            hosting.view.alpha = 1
+                            hosting.view.transform = .identity
+                        }
+                    } else {
+                        UIView.animate(
+                            withDuration: 0.36,
+                            delay: 0,
+                            usingSpringWithDamping: 0.92,
+                            initialSpringVelocity: 0,
+                            options: [.beginFromCurrentState, .allowUserInteraction]
+                        ) {
+                            hosting.view.alpha = 1
+                            hosting.view.transform = .identity
+                        }
+                    }
+                }
+            } else if wasPresented, let hosting = host, hosting.view.superview === view {
+                // 下拉/关闭退出时先截取 Render Server 静态快照并立即移出活体宿主视图：
+                // 1. 立即暂停 Metal 背景流光（CAMetalLayer）与 SwiftUI 内部更新，消除双层不同步造成的残影；
+                // 2. 全程只平移一张 GPU 静态纹理，零掉帧、无拖影。
+                animationToken += 1
+                let token = animationToken
+                let travel = currentTravelHeight
+
+                dismissSnapshot?.removeFromSuperview()
+                dismissSnapshot = nil
+
+                if !reduceMotion, let snap = hosting.view.snapshotView(afterScreenUpdates: false) {
+                    snap.frame = view.bounds
+                    snap.transform = hosting.view.transform
+                    snap.isUserInteractionEnabled = false
+                    view.addSubview(snap)
+                    dismissSnapshot = snap
+
+                    hosting.willMove(toParent: nil)
+                    hosting.view.removeFromSuperview()
+                    hosting.removeFromParent()
+
+                    UIView.animate(
+                        withDuration: 0.26,
+                        delay: 0,
+                        options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction],
+                        animations: {
+                            snap.transform = CGAffineTransform(translationX: 0, y: travel)
+                        },
+                        completion: { [weak self, weak snap] _ in
+                            snap?.removeFromSuperview()
+                            if let self, self.dismissSnapshot === snap {
+                                self.dismissSnapshot = nil
+                            }
+                        }
+                    )
+                } else {
+                    let finishDismiss: () -> Void = { [weak self, weak hosting] in
+                        guard let self, let hosting, self.animationToken == token, !self.currentPresented else { return }
+                        hosting.willMove(toParent: nil)
+                        hosting.view.removeFromSuperview()
+                        hosting.removeFromParent()
+                    }
+                    if reduceMotion {
+                        UIView.animate(
+                            withDuration: 0.2,
+                            delay: 0,
+                            options: [.beginFromCurrentState, .allowUserInteraction],
+                            animations: {
+                                hosting.view.alpha = 0
+                            },
+                            completion: { _ in finishDismiss() }
+                        )
+                    } else {
+                        UIView.animate(
+                            withDuration: 0.26,
+                            delay: 0,
+                            options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction],
+                            animations: {
+                                hosting.view.transform = CGAffineTransform(translationX: 0, y: travel)
+                            },
+                            completion: { _ in finishDismiss() }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private final class PassthroughView: UIView {
+        var passesThrough = true
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            guard !passesThrough else { return nil }
+            return super.hitTest(point, with: event)
+        }
+    }
 }
 #endif

@@ -90,7 +90,11 @@ private struct NativeGlassTabBarRepresentable: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> ContainerController {
         let container = ContainerController()
         if Self.isIOS26 {
-            container.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light
+            let style: UIUserInterfaceStyle = colorScheme == .dark ? .dark : .light
+            container.overrideUserInterfaceStyle = style
+            container.tabController.overrideUserInterfaceStyle = style
+            container.tabController.tabBar.overrideUserInterfaceStyle = style
+            container.updateIOS26Backing(isDark: colorScheme == .dark)
         }
         container.tabController.delegate = context.coordinator
         if verticalPress != nil {
@@ -112,8 +116,13 @@ private struct NativeGlassTabBarRepresentable: UIViewControllerRepresentable {
         context.coordinator.parent = self
         if Self.isIOS26 {
             let style: UIUserInterfaceStyle = colorScheme == .dark ? .dark : .light
-            if container.overrideUserInterfaceStyle != style {
+            container.updateIOS26Backing(isDark: colorScheme == .dark)
+            if container.overrideUserInterfaceStyle != style
+                || container.tabController.overrideUserInterfaceStyle != style
+                || container.tabController.tabBar.overrideUserInterfaceStyle != style {
                 container.overrideUserInterfaceStyle = style
+                container.tabController.overrideUserInterfaceStyle = style
+                container.tabController.tabBar.overrideUserInterfaceStyle = style
                 container.tabController.tabBar.setNeedsLayout()
             }
         }
@@ -127,15 +136,40 @@ private struct NativeGlassTabBarRepresentable: UIViewControllerRepresentable {
     /// 并将 `LockedTabBarController` 铺满 SwiftUI 给定的 `navTargetWidth × 64` 槽位。
     final class ContainerController: UIViewController {
         let tabController = LockedTabBarController()
+        /// iOS 26.x 专用胶囊底衬：固定 UITabBar 背后的采样亮度，防止深色封面/壁纸
+        /// 导致原生 Liquid Glass 胶囊在浅色模式下翻黑、或在深色模式下翻白。
+        private var ios26BackingView: UIView?
 
         func invalidateBarMeasurement() {
             tabController.invalidateBarMeasurement()
+        }
+
+        func updateIOS26Backing(isDark: Bool) {
+            let backing: UIView
+            if let existing = ios26BackingView {
+                backing = existing
+            } else {
+                let v = UIView()
+                v.isUserInteractionEnabled = false
+                v.clipsToBounds = true
+                v.layer.cornerCurve = .continuous
+                ios26BackingView = v
+                if isViewLoaded {
+                    view.insertSubview(v, at: 0)
+                }
+                backing = v
+            }
+            backing.backgroundColor = IOS26DockPalette.uiBackingColor(isDark: isDark)
         }
 
         override func viewDidLoad() {
             super.viewDidLoad()
             view.backgroundColor = .clear
             view.clipsToBounds = false
+
+            if let backing = ios26BackingView, backing.superview == nil {
+                view.insertSubview(backing, at: 0)
+            }
 
             addChild(tabController)
             // 锁定 traitOverrides 为竖屏 iPhone 规格，防止横屏（verticalSizeClass == .compact
@@ -170,6 +204,15 @@ private struct NativeGlassTabBarRepresentable: UIViewControllerRepresentable {
             cancelParentSafeArea()
             let bounds = view.bounds
             guard bounds.width > 0, bounds.height > 0 else { return }
+            if let backing = ios26BackingView {
+                if backing.frame != bounds {
+                    backing.frame = bounds
+                }
+                let radius = bounds.height / 2
+                if backing.layer.cornerRadius != radius {
+                    backing.layer.cornerRadius = radius
+                }
+            }
             if tabController.view.frame != bounds {
                 tabController.view.frame = bounds
             }
@@ -365,7 +408,14 @@ private struct NativeGlassTabBarRepresentable: UIViewControllerRepresentable {
                 controller.tabBar.overrideUserInterfaceStyle = style
             }
             controller.tabBar.tintColor = parent.accentColor
-            controller.tabBar.unselectedItemTintColor = UIColor.label
+            if NativeGlassTabBarRepresentable.isIOS26 {
+                // iOS 26.x 使用显式非自适应前景色，防止 Liquid Glass vibrancy 随背后封面翻转图标颜色。
+                controller.tabBar.unselectedItemTintColor = IOS26DockPalette.uiPrimaryForeground(
+                    isDark: parent.colorScheme == .dark
+                )
+            } else {
+                controller.tabBar.unselectedItemTintColor = UIColor.label
+            }
 
             let nextTabs = parent.items.map(\.tab)
             let accentHex = parent.accentColor.description
@@ -653,10 +703,104 @@ private struct LegacyGlassTabBar: View {
 
 // MARK: - Shared Liquid Glass Modifiers
 
-private struct NativeGlassCircle: ViewModifier {
+private struct IOS26DockLockedColorSchemeKey: EnvironmentKey {
+    static let defaultValue: ColorScheme? = nil
+}
+
+extension EnvironmentValues {
+    /// 仅在 iOS 26.x 底栏与迷你播放器子树内设置，用于锁定原生 Liquid Glass 严格跟随主题深浅，
+    /// 不随背后内容明暗自动翻色；默认 nil，不影响全局其他页面与控件。
+    var ios26DockLockedColorScheme: ColorScheme? {
+        get { self[IOS26DockLockedColorSchemeKey.self] }
+        set { self[IOS26DockLockedColorSchemeKey.self] = newValue }
+    }
+}
+
+/// iOS 26.x 底栏与迷你播放器统一色板：全部底栏样式（横式、竖式、歌词底栏、Safari 底栏）
+/// 与迷你播放器共用同一套玻璃底色、磨砂通透度与前景色，严格跟随应用深浅主题，不受背后封面/壁纸干扰。
+enum IOS26DockPalette {
+    /// 供 .clear.tint(...) 使用的柔和玻璃着色（与 UITabBar 原生玻璃层叠加后保持一致通透度）。
+    static func glassTint(for scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color(white: 0.08, opacity: 0.38)
+            : Color(white: 0.96, opacity: 0.36)
+    }
+
+    /// 供迷你播放器 / 歌词胶囊 / 「词」圆钮使用的磨砂底衬，与 UITabBar 的自带磨砂 + 底衬视觉通透度对齐。
+    static func frostedFill(for scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color(white: 0.08, opacity: 0.38)
+            : Color(white: 0.96, opacity: 0.36)
+    }
+
+    /// 供原生 UITabBar 底层使用的底衬：既锁死采样亮度不翻色，又与迷你播放器保持一致的通透度。
+    static func uiBackingColor(isDark: Bool) -> UIColor {
+        isDark
+            ? UIColor(white: 0.08, alpha: 0.56)
+            : UIColor(white: 0.96, alpha: 0.52)
+    }
+
+    static func primaryForeground(for scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(white: 0.96) : Color(white: 0.08)
+    }
+
+    static func secondaryForeground(for scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(white: 0.72) : Color(white: 0.35)
+    }
+
+    static func uiPrimaryForeground(isDark: Bool) -> UIColor {
+        isDark ? UIColor(white: 0.96, alpha: 1) : UIColor(white: 0.08, alpha: 1)
+    }
+}
+
+private struct NativeGlassShape<S: Shape>: ViewModifier {
+    let shape: S
+    @Environment(\.ios26DockLockedColorScheme) private var dockScheme
+
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
-            content.appGlassEffect(.regular.interactive(), in: Circle())
+            if let dockScheme {
+                // iOS 26 的 .regular 玻璃会按背后像素亮度自动在黑白间翻色；
+                // 使用锁定深浅的薄磨砂底 + 非自适应 .clear.tint(...)，
+                // 既保留原生 Liquid Glass 折射/高光与按压交互，又与 UITabBar 保持一致的磨砂通透度。
+                content
+                    .foregroundStyle(IOS26DockPalette.primaryForeground(for: dockScheme))
+                    .background {
+                        ZStack {
+                            shape.fill(.thinMaterial)
+                            shape.fill(IOS26DockPalette.frostedFill(for: dockScheme))
+                        }
+                    }
+                    .environment(\.colorScheme, dockScheme)
+                    .appGlassEffect(.clear.tint(IOS26DockPalette.glassTint(for: dockScheme)).interactive(), in: shape)
+            } else {
+                content.appGlassEffect(.regular.interactive(), in: shape)
+            }
+        } else {
+            content.appMaterial(.regularMaterial, in: shape)
+        }
+    }
+}
+
+private struct NativeGlassCircle: ViewModifier {
+    @Environment(\.ios26DockLockedColorScheme) private var dockScheme
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            if let dockScheme {
+                content
+                    .foregroundStyle(IOS26DockPalette.primaryForeground(for: dockScheme))
+                    .background {
+                        ZStack {
+                            Circle().fill(.thinMaterial)
+                            Circle().fill(IOS26DockPalette.frostedFill(for: dockScheme))
+                        }
+                    }
+                    .environment(\.colorScheme, dockScheme)
+                    .appGlassEffect(.clear.tint(IOS26DockPalette.glassTint(for: dockScheme)).interactive(), in: Circle())
+            } else {
+                content.appGlassEffect(.regular.interactive(), in: Circle())
+            }
         } else {
             content.appMaterial(.regularMaterial, in: Circle())
         }
@@ -677,13 +821,8 @@ private struct GlassMorphID: ViewModifier {
 }
 
 extension View {
-    @ViewBuilder
     func nativeGlass(in shape: some Shape) -> some View {
-        if #available(iOS 26.0, *) {
-            appGlassEffect(.regular.interactive(), in: shape)
-        } else {
-            appMaterial(.regularMaterial, in: shape)
-        }
+        modifier(NativeGlassShape(shape: shape))
     }
 
     func nativeGlassCapsule() -> some View { nativeGlass(in: Capsule()) }

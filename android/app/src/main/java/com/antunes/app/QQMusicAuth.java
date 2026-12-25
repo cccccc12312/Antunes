@@ -2495,7 +2495,7 @@ final class QQMusicAuth {
     }
 
     JSONObject search(String query, int antunesType, int limit, PlaybackSources.Account account) throws Exception {
-        int searchType = antunesType == 10 ? 2 : antunesType == 1000 ? 3 : antunesType == 100 ? 1 : 0;
+        int searchType = antunesType == 10 ? 2 : antunesType == 1000 ? 3 : antunesType == 100 ? 9 : 0;
         JSONObject payload = new JSONObject()
             .put("comm", new JSONObject().put("ct", 19).put("cv", 1859).put("uin", 0))
             .put("req", new JSONObject()
@@ -2512,7 +2512,7 @@ final class QQMusicAuth {
         JSONObject reqObj = res != null ? res.optJSONObject("req") : null;
         JSONObject body = reqObj != null && reqObj.optJSONObject("data") != null
             ? reqObj.optJSONObject("data").optJSONObject("body") : null;
-        String kind = searchType == 0 ? "song" : searchType == 1 ? "singer" : "album";
+        String kind = searchType == 0 ? "song" : searchType == 9 ? "singer" : "album";
         JSONObject group = body == null ? null : body.optJSONObject(kind);
         JSONArray fullList = group == null ? null : group.optJSONArray("list");
         if (searchType != 3 && (fullList == null || fullList.length() == 0)) {
@@ -2526,7 +2526,7 @@ final class QQMusicAuth {
                     JSONObject row = rows.optJSONObject(i);
                     if (row == null) continue;
                     String singer = row.optString("singer");
-                    row.put("singerName", searchType == 1 ? row.optString("name") : singer);
+                    row.put("singerName", searchType == 9 ? row.optString("name") : singer);
                     if (searchType == 0) {
                         JSONArray artists = new JSONArray();
                         for (String name : singer.split("/")) artists.put(new JSONObject().put("name", name));
@@ -2594,13 +2594,18 @@ final class QQMusicAuth {
                 for (int i = 0; i < raw.length(); i++) {
                     JSONObject s = raw.optJSONObject(i);
                     if (s == null) continue;
-                    String mid = s.optString("singerMID", s.optString("mid", "")).trim();
+                    String mid = s.optString("singerMID", "").trim();
+                    if (mid.isEmpty()) mid = s.optString("mid", "").trim();
                     if (mid.isEmpty()) continue;
+                    String sname = s.optString("singerName", "").trim();
+                    if (sname.isEmpty()) sname = s.optString("name", "未知歌手").trim();
+                    String spic = s.optString("singerPic", "").trim();
+                    if (spic.isEmpty()) spic = "https://y.gtimg.cn/music/photo_new/T001R800x800M000" + mid + ".jpg";
                     artists.put(new JSONObject()
                         .put("id", mid)
                         .put("mid", mid)
-                        .put("name", s.optString("singerName", s.optString("name", "未知歌手")))
-                        .put("picUrl", QQMusicCatalog.httpsUrl(s.optString("singerPic", "https://y.gtimg.cn/music/photo_new/T001R800x800M000" + mid + ".jpg")))
+                        .put("name", sname)
+                        .put("picUrl", QQMusicCatalog.httpsUrl(spic))
                         .put("platform", "qq"));
                 }
             }
@@ -2665,6 +2670,8 @@ final class QQMusicAuth {
         }
         String singerName = "";
         JSONArray hotSongs = new JSONArray();
+        Set<Long> seenSongIds = new HashSet<>();
+        int totalSongs = sData != null ? sData.optInt("totalNum", 0) : 0;
         for (int i = 0; i < sList.length(); i++) {
             JSONObject item = sList.optJSONObject(i);
             JSONObject info = item != null ? item.optJSONObject("songInfo") : null;
@@ -2684,35 +2691,149 @@ final class QQMusicAuth {
                     }
                 }
             }
-            hotSongs.put(QQMusicCatalog.normalizeQQSong(info, i));
+            JSONObject normalized = QQMusicCatalog.normalizeQQSong(info, i);
+            long sid = normalized.optLong("id", 0L);
+            if (sid <= 0 || seenSongIds.add(sid)) hotSongs.put(normalized);
+        }
+        // QQ 音乐 GetSingerSongList 单页上限为 30 首，若首屏不足 50 首自动补拉下一页。
+        int songBegin = sList.length();
+        while (hotSongs.length() < 50 && (totalSongs <= 0 || songBegin < totalSongs)) {
+            JSONObject nextPayload = new JSONObject()
+                .put("comm", new JSONObject().put("ct", 24).put("cv", 0))
+                .put("songs", new JSONObject()
+                    .put("module", "musichall.song_list_server")
+                    .put("method", "GetSingerSongList")
+                    .put("param", new JSONObject()
+                        .put("singerMid", smid)
+                        .put("order", 1)
+                        .put("number", 30)
+                        .put("begin", songBegin)));
+            JSONObject nextMu = postMusicu(nextPayload);
+            JSONObject nReq = nextMu != null ? nextMu.optJSONObject("songs") : null;
+            JSONObject nData = nReq != null ? nReq.optJSONObject("data") : null;
+            JSONArray nList = nData != null ? nData.optJSONArray("songList") : null;
+            if (nList == null || nList.length() == 0) break;
+            int added = 0;
+            for (int i = 0; i < nList.length(); i++) {
+                JSONObject item = nList.optJSONObject(i);
+                JSONObject info = item != null ? item.optJSONObject("songInfo") : null;
+                if (info == null) continue;
+                JSONObject normalized = QQMusicCatalog.normalizeQQSong(info, songBegin + i);
+                long sid = normalized.optLong("id", 0L);
+                if (sid <= 0 || seenSongIds.add(sid)) {
+                    hotSongs.put(normalized);
+                    added++;
+                }
+            }
+            if (added == 0) break;
+            songBegin += nList.length();
         }
         if (singerName.isEmpty()) singerName = "未知歌手";
         JSONObject artist = new JSONObject()
             .put("id", smid)
             .put("mid", smid)
             .put("name", singerName)
+            .put("musicSize", Math.max(totalSongs, hotSongs.length()))
             .put("picUrl", "https://y.gtimg.cn/music/photo_new/T001R800x800M000" + smid + ".jpg")
             .put("platform", "qq");
         JSONArray albums = new JSONArray();
+        Set<String> seenAlbumMids = new HashSet<>();
         JSONObject aReq = mu != null ? mu.optJSONObject("albums") : null;
         JSONObject aData = aReq != null ? aReq.optJSONObject("data") : null;
         JSONArray aList = aData != null ? aData.optJSONArray("albumList") : null;
+        int totalAlbums = aData != null ? aData.optInt("total", 0) : 0;
         if (aList != null) {
             for (int i = 0; i < aList.length(); i++) {
                 JSONObject a = aList.optJSONObject(i);
                 if (a == null) continue;
                 String amid = a.optString("albumMid", a.optString("mid", "")).trim();
-                if (amid.isEmpty()) continue;
+                if (amid.isEmpty() || !seenAlbumMids.add(amid)) continue;
+                String rawDate = a.optString("publishDate", a.optString("pubTime", a.optString("publicTime", ""))).trim();
+                String pubYear = rawDate.length() >= 4 && rawDate.substring(0, 4).matches("[0-9]{4}") ? rawDate.substring(0, 4) : "";
                 albums.put(new JSONObject()
                     .put("id", amid)
                     .put("mid", amid)
                     .put("name", a.optString("albumName", a.optString("name", "未知专辑")))
                     .put("picUrl", "https://y.gtimg.cn/music/photo_new/T002R800x800M000" + amid + ".jpg")
+                    .put("publishYear", pubYear)
                     .put("artist", new JSONObject().put("name", singerName))
                     .put("platform", "qq"));
             }
         }
+        int begin = aList != null ? aList.length() : 0;
+        for (int page = 1; begin > 0 && page < 25 && (totalAlbums <= 0 || albums.length() < totalAlbums); page++) {
+            JSONObject pagePayload = new JSONObject()
+                .put("comm", new JSONObject().put("ct", 24).put("cv", 0))
+                .put("albums", new JSONObject()
+                    .put("module", "music.musichallAlbum.AlbumListServer")
+                    .put("method", "GetAlbumList")
+                    .put("param", new JSONObject()
+                        .put("singerMid", smid)
+                        .put("order", 0)
+                        .put("number", 50)
+                        .put("begin", begin)));
+            JSONObject pageMu = postMusicu(pagePayload);
+            JSONObject pReq = pageMu != null ? pageMu.optJSONObject("albums") : null;
+            JSONObject pData = pReq != null ? pReq.optJSONObject("data") : null;
+            JSONArray pList = pData != null ? pData.optJSONArray("albumList") : null;
+            if (pList == null || pList.length() == 0) break;
+            int added = 0;
+            for (int i = 0; i < pList.length(); i++) {
+                JSONObject a = pList.optJSONObject(i);
+                if (a == null) continue;
+                String amid = a.optString("albumMid", a.optString("mid", "")).trim();
+                if (amid.isEmpty() || !seenAlbumMids.add(amid)) continue;
+                String rawDate = a.optString("publishDate", a.optString("pubTime", a.optString("publicTime", ""))).trim();
+                String pubYear = rawDate.length() >= 4 && rawDate.substring(0, 4).matches("[0-9]{4}") ? rawDate.substring(0, 4) : "";
+                albums.put(new JSONObject()
+                    .put("id", amid)
+                    .put("mid", amid)
+                    .put("name", a.optString("albumName", a.optString("name", "未知专辑")))
+                    .put("picUrl", "https://y.gtimg.cn/music/photo_new/T002R800x800M000" + amid + ".jpg")
+                    .put("publishYear", pubYear)
+                    .put("artist", new JSONObject().put("name", singerName))
+                    .put("platform", "qq"));
+                added++;
+            }
+            if (added == 0) break;
+            begin += pList.length();
+        }
         return new JSONObject().put("artist", artist).put("hotSongs", hotSongs).put("hotAlbums", albums);
+    }
+
+    /** 分页拉取 QQ 音乐歌手热门歌曲（用于歌手页「查看全部」）。 */
+    JSONObject fetchArtistSongs(String singerMid, int begin, int number) throws Exception {
+        String smid = singerMid == null ? "" : singerMid.trim();
+        if (smid.isEmpty()) return new JSONObject().put("songs", new JSONArray()).put("hasMore", false);
+        int count = Math.max(1, Math.min(100, number));
+        int offset = Math.max(0, begin);
+        JSONObject payload = new JSONObject()
+            .put("comm", new JSONObject().put("ct", 24).put("cv", 0))
+            .put("songs", new JSONObject()
+                .put("module", "musichall.song_list_server")
+                .put("method", "GetSingerSongList")
+                .put("param", new JSONObject()
+                    .put("singerMid", smid)
+                    .put("order", 1)
+                    .put("number", count)
+                    .put("begin", offset)));
+        JSONObject mu = postMusicu(payload);
+        JSONObject sReq = mu != null ? mu.optJSONObject("songs") : null;
+        JSONObject sData = sReq != null ? sReq.optJSONObject("data") : null;
+        JSONArray sList = sData != null ? sData.optJSONArray("songList") : null;
+        int total = sData != null ? sData.optInt("totalNum", 0) : 0;
+        JSONArray songs = new JSONArray();
+        if (sList != null) {
+            for (int i = 0; i < sList.length(); i++) {
+                JSONObject item = sList.optJSONObject(i);
+                JSONObject info = item != null ? item.optJSONObject("songInfo") : null;
+                if (info == null) continue;
+                songs.put(QQMusicCatalog.normalizeQQSong(info, offset + i));
+            }
+        }
+        int fetched = sList != null ? sList.length() : 0;
+        boolean hasMore = fetched > 0 && (total <= 0 ? fetched >= 20 : offset + fetched < total);
+        return new JSONObject().put("songs", songs).put("hasMore", hasMore);
     }
 
     JSONObject fetchComments(long songId) throws Exception {
@@ -2768,6 +2889,7 @@ final class QQMusicAuth {
             .put("ct", 11)
             .put("cv", 14090008)
             .put("v", 14090008)
+            .put("chid", "10003505")
             .put("tmeAppID", "qqmusic")
             .put("format", "json")
             .put("inCharset", "utf-8")
@@ -2902,10 +3024,17 @@ final class QQMusicAuth {
     }
 
     private JSONObject modifyPlaylistSongsForAccount(String uin, JSONObject customCookies, int dirid, long tid, JSONArray songIds, boolean add) throws Exception {
+        JSONObject cookiesObj = customCookies;
+        if (cookiesObj == null) {
+            synchronized (this) {
+                JSONObject rec = findRecord(uin);
+                cookiesObj = rec != null ? rec.optJSONObject("cookies") : null;
+            }
+        }
         int resolvedDirId = dirid;
-        if (resolvedDirId <= 0 && tid > 0 && customCookies != null) {
+        if (resolvedDirId <= 0 && tid > 0 && cookiesObj != null) {
             try {
-                JSONObject created = createdPlaylistsFor(uin, customCookies);
+                JSONObject created = createdPlaylistsFor(uin, cookiesObj);
                 JSONArray rows = created.optJSONArray("playlists");
                 if (rows != null) {
                     for (int i = 0; i < rows.length(); i++) {
@@ -2927,24 +3056,121 @@ final class QQMusicAuth {
         if (vSongInfo.length() == 0) throw new IOException("没有有效的歌曲 ID");
         JSONObject param = new JSONObject()
             .put("dirId", resolvedDirId)
-            .put("tid", tid)
+            .put("tid", tid == resolvedDirId ? 0 : tid)
             .put("bFmtUtf8", true)
             .put("v_songInfo", vSongInfo);
-        JSONObject comm = customCookies != null ? buildAndroidComm(uin, customCookies) : buildAndroidComm();
+        JSONObject comm = cookiesObj != null ? buildAndroidComm(uin, cookiesObj) : buildAndroidComm();
         JSONObject payload = new JSONObject()
             .put("comm", comm)
             .put("req_0", new JSONObject()
                 .put("module", "music.musicasset.PlaylistDetailWrite")
                 .put("method", add ? "AddSonglist" : "DelSonglist")
                 .put("param", param));
-        String cookieHeader = customCookies != null ? buildCookieHeader(customCookies) : null;
-        JSONObject res = postMusicu(payload, cookieHeader);
-        JSONObject req0 = res != null ? res.optJSONObject("req_0") : null;
-        JSONObject data = req0 != null ? req0.optJSONObject("data") : null;
-        if (req0 == null || req0.optInt("code", -1) != 0 || (data != null && data.optInt("retCode", 0) != 0)) {
-            throw new IOException(add ? "添加到 QQ 音乐歌单失败" : "从 QQ 音乐歌单移除失败");
+        String appCk = cookiesObj != null ? appCookieHeader(uin, cookiesObj) : "";
+        String webCk = customCookies != null ? buildCookieHeader(customCookies) : null;
+        String lastMsg = "";
+        for (int attempt = 0; attempt < 2; attempt++) {
+            JSONObject res = (attempt == 0 && !appCk.isEmpty())
+                ? postMusicuRaw(payload, appCk, "QQMusic 14090008(android 10)")
+                : postMusicu(payload, webCk);
+            JSONObject req0 = res != null ? res.optJSONObject("req_0") : null;
+            JSONObject data = req0 != null ? req0.optJSONObject("data") : null;
+            if (req0 != null && req0.optInt("code", -1) == 0 && (data == null || data.optInt("retCode", 0) == 0)) {
+                return new JSONObject().put("ok", true);
+            }
+            if (data != null) {
+                String m = data.optString("msg", "").trim();
+                if (m.isEmpty()) m = data.optString("errMsg", "").trim();
+                if (!m.isEmpty()) lastMsg = m;
+            }
+            if (lastMsg.isEmpty() && req0 != null) {
+                String m = req0.optString("msg", "").trim();
+                if (!m.isEmpty()) lastMsg = m;
+            }
+            if (attempt == 0 && appCk.isEmpty()) break;
         }
-        return new JSONObject().put("ok", true);
+        throw new IOException(!lastMsg.isEmpty() ? lastMsg : (add ? "添加到 QQ 音乐歌单失败" : "从 QQ 音乐歌单移除失败"));
+    }
+
+    /** 同步 QQ 音乐自建歌单内歌曲顺序到官方服务器。 */
+    JSONObject reorderPlaylistTracks(String playlistId, int dirid, JSONArray songIds) throws Exception {
+        if (!isLoggedIn()) throw new IOException("请先登录 QQ 音乐");
+        if (songIds == null || songIds.length() == 0) return new JSONObject().put("ok", true);
+        int resolvedDirId = dirid;
+        long tid = 0L;
+        if (playlistId != null && !playlistId.isEmpty()) {
+            try { tid = Long.parseLong(playlistId.trim()); } catch (Exception ignored) {}
+        }
+        if (resolvedDirId <= 0 && tid > 0 && tid <= 10000) resolvedDirId = (int) tid;
+        if (resolvedDirId <= 0) throw new IOException("未获取到有效的歌单 dirId，请先刷新歌单后重试");
+        JSONArray vSongInfo = new JSONArray();
+        JSONArray vSongPair = new JSONArray();
+        for (int i = 0; i < songIds.length(); i++) {
+            long sid = songIds.optLong(i, 0L);
+            if (sid > 0) {
+                vSongInfo.put(new JSONObject().put("songId", sid).put("songType", 0));
+                vSongPair.put(new JSONObject().put("songId", sid).put("songType", 0).put("order", vSongPair.length() + 1));
+            }
+        }
+        if (vSongInfo.length() == 0) throw new IOException("没有有效的歌曲 ID");
+        long tidParam = tid == resolvedDirId ? 0L : tid;
+        String uin;
+        JSONObject cookiesObj;
+        synchronized (this) {
+            uin = activeUin;
+            JSONObject rec = findRecord(activeUin);
+            cookiesObj = rec != null ? rec.optJSONObject("cookies") : null;
+        }
+        JSONObject comm = cookiesObj != null ? buildAndroidComm(uin, cookiesObj) : buildAndroidComm();
+        String appCk = cookiesObj != null ? appCookieHeader(uin, cookiesObj) : "";
+        String lastMsg = "";
+        String lastCodes = "";
+        Object[][] variants = new Object[][] {
+            { "SeqSonglist", "v_songInfo", vSongInfo },
+            { "SeqSonglist", "v_songPair", vSongPair },
+            { "OrderSonglist", "v_songInfo", vSongInfo },
+        };
+        for (Object[] variant : variants) {
+            String method = (String) variant[0];
+            String field = (String) variant[1];
+            JSONArray list = (JSONArray) variant[2];
+            JSONObject param = new JSONObject()
+                .put("dirId", resolvedDirId)
+                .put("tid", tidParam)
+                .put("bFmtUtf8", true)
+                .put(field, list);
+            JSONObject payload = new JSONObject()
+                .put("comm", comm)
+                .put("req_0", new JSONObject()
+                    .put("module", "music.musicasset.PlaylistDetailWrite")
+                    .put("method", method)
+                    .put("param", param));
+            for (int attempt = 0; attempt < 2; attempt++) {
+                JSONObject res = (attempt == 0 && !appCk.isEmpty())
+                    ? postMusicuRaw(payload, appCk, "QQMusic 14090008(android 10)")
+                    : postMusicu(payload, null);
+                JSONObject req0 = res != null ? res.optJSONObject("req_0") : null;
+                JSONObject data = req0 != null ? req0.optJSONObject("data") : null;
+                int reqCode = req0 != null ? req0.optInt("code", -1) : -1;
+                int retCode = data != null ? data.optInt("retCode", 0) : 0;
+                if (req0 != null && reqCode == 0 && retCode == 0) {
+                    return new JSONObject().put("ok", true);
+                }
+                lastCodes = method + " code=" + reqCode + ", ret=" + retCode + ", dirId=" + resolvedDirId;
+                if (data != null) {
+                    String m = data.optString("msg", "").trim();
+                    if (m.isEmpty()) m = data.optString("errMsg", "").trim();
+                    if (!m.isEmpty()) lastMsg = m;
+                }
+                if (lastMsg.isEmpty() && req0 != null) {
+                    String m = req0.optString("msg", "").trim();
+                    if (!m.isEmpty()) lastMsg = m;
+                }
+                if (attempt == 0 && appCk.isEmpty()) break;
+            }
+        }
+        String detail = !lastMsg.isEmpty() ? lastMsg : (!lastCodes.isEmpty() ? ("QQ 音乐接口拒绝（" + lastCodes + "）") : "QQ 音乐歌单排序同步失败");
+        throw new IOException(detail);
     }
 
     JSONObject subscribePlaylist(String dissid, boolean subscribe) throws Exception {

@@ -15,6 +15,7 @@ struct CollectionsView: View {
     @State private var qqArtists: [QQMusicAuth.ArtistSummary] = []
 
     @EnvironmentObject private var account: AccountStore
+    @Environment(\.openDestination) private var openDestination
     @ObservedObject private var qqAuth = QQMusicAuth.shared
 
     private var isQQMode: Bool { !account.hasAuthCookie && qqAuth.isLoggedIn }
@@ -101,7 +102,10 @@ struct CollectionsView: View {
                         } else {
                             CardGrid {
                                 ForEach(account.likedAlbums) { album in
-                                    NavigationLink(value: Destination.album(album.id)) {
+                                    let destination = Destination.album(album.id)
+                                    Button {
+                                        openDestination(destination)
+                                    } label: {
                                         CoverCardBody(
                                             coverURL: album.picUrl?.resizedImageURL(384),
                                             title: album.name,
@@ -109,6 +113,7 @@ struct CollectionsView: View {
                                         )
                                     }
                                     .buttonStyle(.interactiveCard)
+                                    .playlistPreloadBreathing(for: destination)
                                 }
                             }
                             .padding(.horizontal, Theme.Layout.contentInset)

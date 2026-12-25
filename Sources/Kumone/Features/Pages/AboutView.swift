@@ -45,6 +45,8 @@ struct AboutView: View {
                     actionRow(icon: "arrow.down.circle", title: "检查更新") { showsUpdate = true }
                     Divider().padding(.leading, 46)
                     #endif
+                    contactQQRow
+                    Divider().padding(.leading, 46)
                     linkRow(icon: "bubble.left.and.bubble.right",
                             title: "交流群", value: "Telegram", url: AboutView.communityURL)
                     Divider().padding(.leading, 46)
@@ -79,6 +81,52 @@ struct AboutView: View {
 
     static let repositoryURL = URL(string: "https://github.com/Anyu1014/Antunes")!
     static let communityURL = URL(string: "https://t.me/+uQ0220lWShpjYTE1")!
+    static let contactQQUIN = "2164206282"
+    static let contactQQCardURL = URL(string: "mqqapi://card/show_pslcard?src_type=internal&version=1&uin=2164206282&card_type=person&source=sharecard")!
+    static let contactQQWpaURL = URL(string: "mqq://im/chat?chat_type=wpa&uin=2164206282&version=1&src_type=web")!
+
+    private var contactQQRow: some View {
+        Button {
+            openContactQQ()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "person.badge.plus")
+                    .font(.system(size: 17, weight: .regular))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22)
+                Text("联系我")
+                Spacer(minLength: 8)
+                Text("QQ")
+                    .foregroundStyle(.secondary)
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 13)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func openContactQQ() {
+        #if os(iOS)
+        UIApplication.shared.open(Self.contactQQCardURL, options: [:]) { opened in
+            if !opened {
+                UIApplication.shared.open(Self.contactQQWpaURL, options: [:]) { fallbackOpened in
+                    if !fallbackOpened {
+                        UIPasteboard.general.string = Self.contactQQUIN
+                        Task { @MainActor in
+                            ToastCenter.shared.show("未检测到 QQ，已复制 QQ 号：\(Self.contactQQUIN)")
+                        }
+                    }
+                }
+            }
+        }
+        #else
+        Platform.open(Self.contactQQCardURL)
+        #endif
+    }
 
     private func actionRow(icon: String, title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {

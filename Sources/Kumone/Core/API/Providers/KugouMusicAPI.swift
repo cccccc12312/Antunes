@@ -949,6 +949,19 @@ final class KugouMusicAPI {
                 }
             }
         }
+        // 酷狗部分接口单页上限为 30 首：首屏不足 50 首时自动补拉下一页。
+        if page == 1 && target >= 50 && !songs.isEmpty && songs.count < 50 {
+            for nextPage in 2...3 {
+                let more = (try? await upstreamArtistSongs(authorID: authorID, page: nextPage, limit: target)) ?? []
+                if more.isEmpty { break }
+                var added = 0
+                for song in more where seen.insert(song.identityKey).inserted {
+                    songs.append(song)
+                    added += 1
+                }
+                if added == 0 || songs.count >= 50 { break }
+            }
+        }
 
         return Array(songs.prefix(target))
     }

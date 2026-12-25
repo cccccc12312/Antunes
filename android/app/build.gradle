@@ -6,7 +6,7 @@ android {
     namespace 'com.antunes.app'
     compileSdk 36
     buildFeatures { buildConfig true }
-    defaultConfig { applicationId 'com.antunes.app'; minSdk 29; targetSdk 36; versionCode 48; versionName '4.8' }
+    defaultConfig { applicationId 'com.antunes.app'; minSdk 29; targetSdk 36; versionCode 50; versionName '5.0' }
     signingConfigs { release { if (signingFile.exists()) { storeFile rootProject.file('.signing/release.jks'); storePassword signing['storePassword']; keyAlias signing['keyAlias']; keyPassword signing['keyPassword'] } } }
     buildTypes {
         // debug 用 release 证书签名：模拟器里那份是 release 签名的旧包，这样 adb install -r 可直接覆盖、不丢登录态

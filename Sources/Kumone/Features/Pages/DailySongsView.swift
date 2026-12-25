@@ -9,6 +9,7 @@ struct DailySongsView: View {
     private let requestedPlatform: MusicPlatform?
     private let roaming: Bool
     @EnvironmentObject private var account: AccountStore
+    @ObservedObject private var dailyRefresh = DailyRefreshCoordinator.shared
     @State private var publicList = false
 
     private var platform: MusicPlatform { requestedPlatform ?? account.activePlatform }
@@ -51,6 +52,9 @@ struct DailySongsView: View {
         }
         .task { await load() }
         .refreshable { await load(force: true) }
+        .onChange(of: dailyRefresh.refreshToken) { _ in
+            Task { await load(force: true) }
+        }
     }
 
     #if os(iOS)
@@ -255,7 +259,11 @@ enum RecommendationSongLists {
     }
 
     private static var daily: [MusicPlatform: Entry] = [:]
-    private static var day: Date { Calendar.current.startOfDay(for: Date().addingTimeInterval(-6 * 3600)) }
+    private static var day: Date { Calendar.current.startOfDay(for: Date()) }
+
+    static func invalidateDailyCache() {
+        daily.removeAll()
+    }
 
     static func scope(for platform: MusicPlatform) -> String {
         switch platform {

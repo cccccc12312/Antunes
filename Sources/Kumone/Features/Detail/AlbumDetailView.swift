@@ -1,13 +1,36 @@
 import SwiftUI
 
+@MainActor
+final class AlbumDetailMemoryCache {
+    static let shared = AlbumDetailMemoryCache()
+
+    private var entries: [Int: AlbumDetailResponse] = [:]
+    private var order: [Int] = []
+    private let capacity = 40
+
+    func cached(id: Int) -> AlbumDetailResponse? {
+        entries[id]
+    }
+
+    func store(_ response: AlbumDetailResponse, for id: Int) {
+        entries[id] = response
+        order.removeAll { $0 == id }
+        order.append(id)
+        if order.count > capacity, let oldest = order.first {
+            order.removeFirst()
+            entries.removeValue(forKey: oldest)
+        }
+    }
+}
+
 struct AlbumDetailView: View {
     let albumID: Int
 
     @State private var album: AlbumDetail?
-    @State private var tracks: [Track] = []
+    @State private var tracks: [Track]
     @State private var otherAlbums: [AlbumSummary] = []
     @State private var isSubscribed = false
-    @State private var isLoading = true
+    @State private var isLoading: Bool
     @State private var errorMessage: String?
     @State private var showFullDescription = false
     #if os(iOS)
@@ -20,8 +43,17 @@ struct AlbumDetailView: View {
 
     private var player: PlayerService { PlayerService.shared }
     @EnvironmentObject private var account: AccountStore
+    @Environment(\.openDestination) private var openDestination
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    init(albumID: Int) {
+        self.albumID = albumID
+        let cached = AlbumDetailMemoryCache.shared.cached(id: albumID)
+        _album = State(initialValue: cached?.album)
+        _tracks = State(initialValue: cached?.songs ?? [])
+        _isLoading = State(initialValue: cached == nil)
+    }
 
     private var isCompact: Bool {
         #if os(iOS)
@@ -63,9 +95,19 @@ struct AlbumDetailView: View {
         #if os(iOS)
         GeometryReader { geo in
             let coverStyle = coverPreference.style(landscape: geo.size.width > geo.size.height)
-            if let style = CollectionGradientStyle(rawValue: coverStyle), let album {
+            let gradientStyle = CollectionGradientStyle(rawValue: coverStyle)
+            if let style = gradientStyle, let album {
                 gradientContent(album, width: geo.size.width, style: style,
                                 landscapeLeftWidth: HomeView.splitsLandscape(geo.size) ? leftColumnWidth(geo.size.width) : nil)
+            } else if gradientStyle != nil {
+                Color.clear
+                    .overlay {
+                        if isLoading {
+                            ProgressView()
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .toolbarBackground(.hidden, for: .navigationBar)
             } else if HomeView.splitsLandscape(geo.size) {
                 landscapeContents(width: geo.size.width)
                     .frostedNavigationBar(isWideLayout: true)
@@ -120,7 +162,10 @@ struct AlbumDetailView: View {
                     HStack(spacing: 16) {
                         Spacer().frame(width: (isCompact ? 16 : Theme.Layout.contentInset) - 16)
                         ForEach(otherAlbums) { item in
-                            NavigationLink(value: Destination.album(item.id)) {
+                            let destination = Destination.album(item.id)
+                            Button {
+                                openDestination(destination)
+                            } label: {
                                 CoverCardBody(
                                     coverURL: item.picUrl?.resizedImageURL(640),
                                     title: item.name,
@@ -128,10 +173,14 @@ struct AlbumDetailView: View {
                                 )
                             }
                             .buttonStyle(.interactiveCard)
+                            .playlistPreloadBreathing(for: destination)
                         }
                         Spacer().frame(width: (isCompact ? 16 : Theme.Layout.contentInset) - 16)
                     }
+                    .padding(.vertical, 6)
                 }
+                .compatScrollClipDisabled()
+                .shelfEdgeClip()
             }
             PlayerClearanceSpacer()
         }
@@ -146,11 +195,7 @@ struct AlbumDetailView: View {
         return ScrollViewReader { proxy in
             let search = {
                 showGradientSearch.toggle()
-                if showGradientSearch {
-                    withAnimation(AppAnimation.standard) { proxy.scrollTo("albumTrackList", anchor: .top) }
-                } else {
-                    gradientQuery = ""
-                }
+                if !showGradientSearch { gradientQuery = "" }
             }
             GradientCollectionPage(
                 width: width, landscapeLeftWidth: landscapeLeftWidth, coverURL: album.picUrl?.resizedImageURL(960),
@@ -162,7 +207,10 @@ struct AlbumDetailView: View {
                 play: { player.play(tracks: tracks, source: .album(albumID), context: .album(id: albumID, name: album.name)) },
                 favorite: account.isLoggedIn ? { toggleSubscribe() } : nil,
                 shuffle: { playShuffled(album) },
-                searchLabel: "在专辑内查找", search: search
+                searchLabel: "在专辑内查找", search: search,
+                floatingSearchText: $gradientQuery,
+                floatingSearchActive: $showGradientSearch,
+                floatingSearchPlaceholder: "搜索专辑内歌曲"
             ) {
                 HStack(spacing: 10) {
                     Text("\(tracks.count) 首 · \(Formatters.date(fromMS: album.publishTime))")
@@ -173,9 +221,6 @@ struct AlbumDetailView: View {
                 .padding(.vertical, 8)
             } rows: {
                 VStack(spacing: isCompact ? 16 : 20) {
-                    if showGradientSearch {
-                        AppInlineSearch(placeholder: "搜索专辑内歌曲", text: $gradientQuery).padding(.horizontal, 16)
-                    }
                     albumTrackRows(visible, queue: query.isEmpty ? nil : tracks)
                     albumTrackFooter
                 }
@@ -234,7 +279,10 @@ struct AlbumDetailView: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 16) {
                                 ForEach(otherAlbums) { item in
-                                    NavigationLink(value: Destination.album(item.id)) {
+                                    let destination = Destination.album(item.id)
+                                    Button {
+                                        openDestination(destination)
+                                    } label: {
                                         CoverCardBody(
                                             coverURL: item.picUrl?.resizedImageURL(640),
                                             title: item.name,
@@ -242,9 +290,13 @@ struct AlbumDetailView: View {
                                         )
                                     }
                                     .buttonStyle(.interactiveCard)
+                                    .playlistPreloadBreathing(for: destination)
                                 }
                             }
+                            .padding(.vertical, 6)
                         }
+                        .compatScrollClipDisabled()
+                        .shelfEdgeClip()
                     }
                 }
                 .padding(.bottom, Theme.Layout.playerChromeClearance)
@@ -279,6 +331,7 @@ struct AlbumDetailView: View {
         do {
             let response = try await MusicAPI.album(id: albumID)
             guard generation == loadGeneration, !Task.isCancelled else { return }
+            AlbumDetailMemoryCache.shared.store(response, for: albumID)
             album = response.album
             tracks = response.songs
             isLoading = false

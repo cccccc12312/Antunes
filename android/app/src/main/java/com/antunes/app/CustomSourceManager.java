@@ -613,6 +613,10 @@ final class CustomSourceManager {
     }
 
     /** 同曲同档位已经整首落在本地缓存里的文件（跨进程重启需索引配合），没有就返回 null。 */
+    void evictTrackCache(long trackId) {
+        audioFiles.evictTrack(trackId);
+    }
+
     void clearCachedAudio(String activePath) { audioFiles.clearCachedAudio(activePath); }
 
     CustomAudioFiles.Lease cachedAudio(JSONObject track, String requested, String owner) {
@@ -673,13 +677,28 @@ final class CustomSourceManager {
         HttpURLConnection connection = null;
         boolean keep = false;
         try {
-            connection = (HttpURLConnection) new URL(stream.url).openConnection();
-            connection.setConnectTimeout(15000);
-            connection.setReadTimeout(30000);
-            connection.setRequestProperty("Accept-Encoding", "identity");
-            connection.setRequestProperty("User-Agent", "Mozilla/5.0");
+            URL currentUrl = new URL(stream.url);
+            int status = -1;
+            for (int hop = 0; hop < 5; hop++) {
+                connection = (HttpURLConnection) currentUrl.openConnection();
+                connection.setInstanceFollowRedirects(false);
+                connection.setConnectTimeout(15000);
+                connection.setReadTimeout(30000);
+                connection.setRequestProperty("Accept-Encoding", "identity");
+                connection.setRequestProperty("User-Agent", "Mozilla/5.0");
+                status = connection.getResponseCode();
+                if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+                    String location = connection.getHeaderField("Location");
+                    connection.disconnect();
+                    connection = null;
+                    if (location == null || location.trim().isEmpty()) throw new IOException("服务端重定向无效");
+                    currentUrl = new URL(currentUrl, location.trim());
+                    continue;
+                }
+                break;
+            }
+            if (connection == null) throw new IOException("服务端重定向过多");
             long bytes = 0, expected = connection.getContentLengthLong();
-            int status = connection.getResponseCode();
             long limit = 600L * 1024 * 1024;
             if (expected > limit || (status != 200 && (status != 206 ||
                     !OfflineDownload.completeRange(connection.getHeaderField("Content-Range"), expected))))

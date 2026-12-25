@@ -25,16 +25,71 @@ final class ExploreViewModel: ObservableObject {
 
     func syncScope(_ scope: String?) async {
         if loadedScope == scope && (!playlists.isEmpty || !toplists.isEmpty) { return }
+        await reload(scope: scope, clearBeforeLoad: true)
+    }
+
+    func refresh(scope: String?) async {
+        await reload(scope: scope, clearBeforeLoad: false)
+    }
+
+    private func reload(scope: String?, clearBeforeLoad: Bool) async {
         loadedScope = scope
-        playlists = []
-        toplists = []
         offset = 0
         highQualityBefore = 0
         hasMore = true
         loadTask?.cancel()
         loadVersion += 1
         isLoading = false
-        await loadMore()
+        if clearBeforeLoad {
+            playlists = []
+            toplists = []
+            await loadMore()
+            return
+        }
+        let version = loadVersion
+        let category = selectedCategory
+        isLoading = true
+        defer { if version == loadVersion { isLoading = false } }
+        switch category {
+        case "排行榜":
+            let lists = try? await MusicAPI.withNeteaseRecommendationSession {
+                try await MusicAPI.toplists(provider: .netease)
+            }
+            guard version == loadVersion, !Task.isCancelled else { return }
+            if let lists, !lists.isEmpty {
+                withAnimation(.easeInOut(duration: 0.22)) { toplists = lists }
+            }
+            hasMore = false
+        case "推荐歌单":
+            let result = try? await MusicAPI.withNeteaseRecommendationSession {
+                try await MusicAPI.personalizedPlaylists(limit: 40, provider: .netease)
+            }
+            guard version == loadVersion, !Task.isCancelled else { return }
+            if let result, !result.isEmpty {
+                withAnimation(.easeInOut(duration: 0.22)) { playlists = result }
+            }
+            hasMore = false
+        case "精品歌单":
+            let page = try? await MusicAPI.withNeteaseRecommendationSession {
+                try await MusicAPI.highQualityPlaylists(limit: 30, before: 0, provider: .netease)
+            }
+            guard version == loadVersion, !Task.isCancelled else { return }
+            if let page, !page.playlists.isEmpty {
+                withAnimation(.easeInOut(duration: 0.22)) { playlists = page.playlists }
+                highQualityBefore = page.lasttime ?? 0
+                hasMore = page.more ?? false
+            }
+        default:
+            let page = try? await MusicAPI.withNeteaseRecommendationSession {
+                try await MusicAPI.topPlaylists(category: category, limit: 30, offset: 0, provider: .netease)
+            }
+            guard version == loadVersion, !Task.isCancelled else { return }
+            if let page, !page.playlists.isEmpty {
+                withAnimation(.easeInOut(duration: 0.22)) { playlists = page.playlists }
+                offset = page.playlists.count
+                hasMore = page.more ?? false
+            }
+        }
     }
 
     func select(_ category: String) {
@@ -128,20 +183,35 @@ struct ExploreView: View {
             }
             return platforms.first ?? account.activePlatform
         }()
-        VStack(spacing: 0) {
-            DiscoveryPlatformTabs(platforms: platforms, selected: platform, label: "精选与探索平台") {
-                selectedPlatform = $0
+        let isIOS26 = ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 26
+        let content = Group {
+            switch platform {
+            case .netease: NeteaseExploreView()
+            case .qq: QQExploreView()
+            case .qishui: QishuiExploreView()
+            case .kugou: KugouExploreView()
+            case .bodian: BodianExploreView()
             }
-            Group {
-                switch platform {
-                case .netease: NeteaseExploreView()
-                case .qq: QQExploreView()
-                case .qishui: QishuiExploreView()
-                case .kugou: KugouExploreView()
-                case .bodian: BodianExploreView()
+        }
+        .id(platform)
+        let tabs = DiscoveryPlatformTabs(platforms: platforms, selected: platform, label: "精选与探索平台") {
+            selectedPlatform = $0
+        }
+        Group {
+            if isIOS26 {
+                // 仅限 iOS 26.x：用 safeAreaInset 让内部 ScrollView 直接贴合导航栏底部，
+                // 下滑时大标题才会丝滑收缩为居中显示的小标题；iOS 27+ 保持原样不动。
+                content
+                    .safeAreaInset(edge: .top, spacing: 0) { tabs }
+                    #if os(iOS)
+                    .navigationBarTitleDisplayMode(.large)
+                    #endif
+            } else {
+                VStack(spacing: 0) {
+                    tabs
+                    content
                 }
             }
-            .id(platform)
         }
         .navigationTitle(platform.isExtraPlatform ? "探索" : "精选")
     }
@@ -149,8 +219,10 @@ struct ExploreView: View {
 
 private struct NeteaseExploreView: View {
     @ObservedObject private var model = ExploreViewModel.shared
+    @ObservedObject private var dailyRefresh = DailyRefreshCoordinator.shared
     @EnvironmentObject private var player: PlayerService
     @EnvironmentObject private var account: AccountStore
+    @Environment(\.openDestination) private var openDestination
 
     private var scope: String {
         if account.hasAuthCookie { return account.offlineScope ?? "netease:active" }
@@ -169,7 +241,10 @@ private struct NeteaseExploreView: View {
                 } else {
                     CardGrid {
                         ForEach(Array(model.playlists.enumerated()), id: \.element.id) { index, playlist in
-                            NavigationLink(value: Destination.recommendedPlaylist(playlist.id, .netease)) {
+                            let destination = Destination.recommendedPlaylist(playlist.id, .netease)
+                            Button {
+                                openDestination(destination)
+                            } label: {
                                 CoverCardBody(
                                     coverURL: playlist.coverURL?.resizedImageURL(576),
                                     title: playlist.name,
@@ -179,6 +254,7 @@ private struct NeteaseExploreView: View {
                                 }
                             }
                             .buttonStyle(.plain)
+                            .playlistPreloadBreathing(for: destination)
                             .staggeredAppearance(index: index % 10, id: "explore-\(playlist.id)")
                         }
                     }
@@ -205,6 +281,9 @@ private struct NeteaseExploreView: View {
         }
         .task(id: scope) {
             await model.syncScope(scope)
+        }
+        .onChange(of: dailyRefresh.refreshToken) { _ in
+            Task { await model.refresh(scope: scope) }
         }
     }
 
@@ -246,6 +325,7 @@ private struct NeteaseExploreView: View {
 struct ToplistGrid: View {
     let toplists: [ToplistItem]
     var sourcePlatform: MusicPlatform? = nil
+    @Environment(\.openDestination) private var openDestination
 
     var body: some View {
         LazyVGrid(
@@ -253,7 +333,10 @@ struct ToplistGrid: View {
             alignment: .leading, spacing: 20
         ) {
             ForEach(toplists) { toplist in
-                NavigationLink(value: sourcePlatform.map { Destination.recommendedPlaylist(toplist.id, $0, chart: true) } ?? .chartPlaylist(toplist.id)) {
+                let destination = sourcePlatform.map { Destination.recommendedPlaylist(toplist.id, $0, chart: true) } ?? .chartPlaylist(toplist.id)
+                Button {
+                    openDestination(destination)
+                } label: {
                     HStack(spacing: 14) {
                         CachedAsyncImage(url: toplist.coverImgUrl?.resizedImageURL(256))
                             .frame(width: 110, height: 110)
@@ -283,6 +366,7 @@ struct ToplistGrid: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .playlistPreloadBreathing(for: destination)
             }
         }
     }

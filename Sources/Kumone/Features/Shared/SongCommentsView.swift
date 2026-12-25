@@ -182,7 +182,9 @@ struct SongCommentsList: View {
         .accessibilityHidden(menuComment != nil)
         .overlay(alignment: .bottom) {
             if let comment = menuComment {
-                Color.black.opacity(0.18).onTapGesture { menuComment = nil }
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { menuComment = nil }
                     .accessibilityHidden(true)
                 VStack(spacing: 2) {
                     HStack {

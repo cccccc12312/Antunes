@@ -58,6 +58,8 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
     /// 当前歌曲是否在本页列表里；不在时导航栏那颗定位键隐藏。
     var canLocateCurrent = false
     let title: String
+    /// 非 nil 时表示当前为歌手页：尝试按 `title` 与别名加载透明 PNG 艺术字 Logo，失败或无图时回落为纯文本标题。
+    var artistLogoAliases: [String]? = nil
     let author: String?
     var authorLink: Destination? = nil
     let description: String?
@@ -69,6 +71,9 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
     let shuffle: () -> Void
     var searchLabel: LocalizedStringKey = "在歌单内查找"
     var search: (() -> Void)? = nil
+    var floatingSearchText: Binding<String>? = nil
+    var floatingSearchActive: Binding<Bool>? = nil
+    var floatingSearchPlaceholder: String = String(localized: "搜索歌曲")
     @ViewBuilder var tools: () -> Tools
     @ViewBuilder var rows: () -> Rows
 
@@ -102,6 +107,7 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
         locateCurrent: (() -> Void)? = nil,
         canLocateCurrent: Bool = false,
         title: String,
+        artistLogoAliases: [String]? = nil,
         author: String?,
         authorLink: Destination? = nil,
         description: String?,
@@ -113,6 +119,9 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
         shuffle: @escaping () -> Void,
         searchLabel: LocalizedStringKey = "在歌单内查找",
         search: (() -> Void)? = nil,
+        floatingSearchText: Binding<String>? = nil,
+        floatingSearchActive: Binding<Bool>? = nil,
+        floatingSearchPlaceholder: String = String(localized: "搜索歌曲"),
         @ViewBuilder tools: @escaping () -> Tools,
         @ViewBuilder rows: @escaping () -> Rows
     ) {
@@ -128,6 +137,7 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
         self.locateCurrent = locateCurrent
         self.canLocateCurrent = canLocateCurrent
         self.title = title
+        self.artistLogoAliases = artistLogoAliases
         self.author = author
         self.authorLink = authorLink
         self.description = description
@@ -139,6 +149,9 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
         self.shuffle = shuffle
         self.searchLabel = searchLabel
         self.search = search
+        self.floatingSearchText = floatingSearchText
+        self.floatingSearchActive = floatingSearchActive
+        self.floatingSearchPlaceholder = floatingSearchPlaceholder
         self.tools = tools
         self.rows = rows
 
@@ -156,7 +169,7 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
         var resolvedPalette: ArtworkColors = .collectionFallback
         var resolved = false
         if let coverURL {
-            if let mem = ImageCache.shared.memoryImage(for: coverURL) {
+            if let mem = ImageCache.shared.memoryImageOrVariant(for: coverURL) {
                 resolvedImage = mem
             } else if coverURL.isFileURL, let data = try? Data(contentsOf: coverURL), let img = PlatformImage(data: data) {
                 resolvedImage = img
@@ -299,12 +312,39 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
                 .ignoresSafeArea(.container, edges: .top)
             }
         }
-        .background(surface.ignoresSafeArea())
+        .background(
+            surface
+                .ignoresSafeArea()
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: hasPalette)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: palette)
+        )
         .environment(\.colorScheme, artworkColorScheme ?? systemColorScheme)
         .preference(key: CoverFlowSurfacePreference.self, value: showsCoverFlow)
         .toolbarBackground(.hidden, for: .navigationBar)
         .modifier(CollectionNavigationBarScheme(scheme: artworkColorScheme))
         .compatSymmetricTopEdgeEffect()
+        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .overlay(alignment: .top) {
+            if let active = floatingSearchActive, let textBinding = floatingSearchText {
+                let isActive = active.wrappedValue
+                FloatingCollectionSearchBar(
+                    text: textBinding,
+                    isActive: isActive,
+                    placeholder: floatingSearchPlaceholder
+                ) {
+                    textBinding.wrappedValue = ""
+                    active.wrappedValue = false
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 6)
+                .frame(maxWidth: 680)
+                .opacity(isActive ? 1 : 0)
+                .offset(y: isActive ? 0 : -10)
+                .allowsHitTesting(isActive)
+                .accessibilityHidden(!isActive)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: isActive)
+            }
+        }
         .toolbar {
             if showsCoverFlow {
                 ToolbarItem(placement: .principal) {
@@ -354,7 +394,7 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
                 if image !== decoded { image = decoded }
                 return
             }
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) {
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) {
                 image = decoded
                 palette = nextPalette
                 hasPalette = decoded != nil
@@ -575,15 +615,27 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
         } else {
             palette.secondary
         }
+        let isArtistPage = artistLogoAliases != nil
         return VStack(spacing: landscapeLeftWidth == nil ? (portraitSquareCover ? 8 : 13) : 7) {
-            Text(title)
-                .font(.system(size: landscapeLeftWidth == nil ? 28 : 24, weight: .bold))
-                .lineLimit(landscapeLeftWidth == nil && !portraitSquareCover ? nil : 2)
-                .foregroundStyle(titleColor)
-                .multilineTextAlignment(.center)
-                .accessibilityAddTraits(.isHeader)
+            if let aliases = artistLogoAliases {
+                ArtistWordmarkTitle(
+                    name: title,
+                    aliases: aliases,
+                    titleColor: titleColor,
+                    fontSize: landscapeLeftWidth == nil ? 36 : 30,
+                    maxHeight: landscapeLeftWidth == nil ? 128 : 92,
+                    lineLimit: landscapeLeftWidth == nil && !portraitSquareCover ? nil : 2
+                )
+            } else {
+                Text(title)
+                    .font(.system(size: landscapeLeftWidth == nil ? 28 : 24, weight: .bold))
+                    .lineLimit(landscapeLeftWidth == nil && !portraitSquareCover ? nil : 2)
+                    .foregroundStyle(titleColor)
+                    .multilineTextAlignment(.center)
+                    .accessibilityAddTraits(.isHeader)
+            }
             let hasDescription = !(description ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            if author?.isEmpty == false || (!hasDescription && editDescription != nil) {
+            if !isArtistPage && (author?.isEmpty == false || (!hasDescription && editDescription != nil)) {
                 HStack(spacing: 5) {
                     if let author, !author.isEmpty {
                         Text(verbatim: "by").foregroundStyle(.secondary)
@@ -688,7 +740,7 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
                 .overlay(alignment: .bottom) {
                     collectionCopy
                         .padding(.horizontal, 20)
-                        .padding(.bottom, 14)
+                        .padding(.bottom, artistLogoAliases != nil ? 10 : 14)
                 }
             actionPills
                 .padding(.bottom, 6)
@@ -823,8 +875,10 @@ private struct CollectionFlowBackdrop: View {
                             .clipped()
                             .compositingGroup()
                             .opacity(0.94)
+                            .transition(.opacity)
                     }
                 }
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: texture != nil)
                 .task(id: input) {
                     texture = ArtworkPalette.flowTexture(input.edges, viewport: input.viewport,
                                                          cover: input.cover, isLight: input.isLight)
@@ -851,6 +905,249 @@ private struct CollectionFlowBackdrop: View {
             LinearGradient(stops: [.init(color: .clear, location: y),
                                    .init(color: .black, location: min(1, y + 0.18))],
                            startPoint: .top, endPoint: .bottom)
+        }
+    }
+}
+
+/// 歌手页透明 PNG 艺术字 Logo 永久缓存与下载（命中结果与 PNG 文件长期保存在 Application Support/Kumone/ArtistLogos，仅未命中缓存 3 天）。
+private actor ArtistLogoStore {
+    static let shared = ArtistLogoStore()
+
+    private struct CacheEntry: Codable {
+        let url: String
+        let fetchedAt: TimeInterval
+    }
+
+    private let defaultsKey = "artist.wordmark.logo.cache.v1"
+    private var memory: [String: CacheEntry] = [:]
+    private var imageMemory: [String: PlatformImage] = [:]
+    private var loaded = false
+
+    private static var logoDirectory: URL {
+        let dir = KumonePaths.applicationSupport.appendingPathComponent("ArtistLogos", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private static func fileName(for cacheKey: String) -> String {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in cacheKey.utf8 { hash = (hash ^ UInt64(byte)) &* 0x0000_0100_0000_01b3 }
+        return String(hash, radix: 16) + ".png"
+    }
+
+    private static func fileURL(for cacheKey: String) -> URL {
+        logoDirectory.appendingPathComponent(fileName(for: cacheKey))
+    }
+
+    private func loadIfNeeded() {
+        guard !loaded else { return }
+        loaded = true
+        if let data = UserDefaults.standard.data(forKey: defaultsKey),
+           let decoded = try? JSONDecoder().decode([String: CacheEntry].self, from: data) {
+            memory = decoded
+        }
+    }
+
+    private func save() {
+        if let data = try? JSONEncoder().encode(memory) {
+            UserDefaults.standard.set(data, forKey: defaultsKey)
+        }
+    }
+
+    private static func normalize(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .joined()
+    }
+
+    /// 优先从内存/永久磁盘读取已缓存的艺术字 PNG（零网络、无进度条闪烁）。
+    func cachedImage(name: String) -> PlatformImage? {
+        let cacheKey = Self.normalize(name)
+        guard !cacheKey.isEmpty else { return nil }
+        if let hit = imageMemory[cacheKey] { return hit }
+        let file = Self.fileURL(for: cacheKey)
+        guard let data = try? Data(contentsOf: file), let img = PlatformImage(data: data) else { return nil }
+        imageMemory[cacheKey] = img
+        return img
+    }
+
+    /// 解析并下载缓存艺术字 PNG，通过 `onProgress` 回调下载进度（`nil` 表示不确定进度，0...1 表示确定进度）。
+    func fetchAndCacheImage(
+        name: String,
+        aliases: [String],
+        onProgress: @escaping @Sendable (Double?) async -> Void
+    ) async -> PlatformImage? {
+        loadIfNeeded()
+        if let cached = cachedImage(name: name) { return cached }
+        guard let url = await resolveLogoURL(name: name, aliases: aliases) else { return nil }
+        let cacheKey = Self.normalize(name)
+        await onProgress(0)
+
+        var req = URLRequest(url: url, timeoutInterval: 20)
+        req.setValue("Antunes", forHTTPHeaderField: "User-Agent")
+        do {
+            let (bytes, resp) = try await URLSession.shared.bytes(for: req)
+            guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+            let expected = resp.expectedContentLength
+            var data = Data()
+            if expected > 0 && expected < 20_000_000 { data.reserveCapacity(Int(expected)) }
+            var received: Int64 = 0
+            var lastReported = Date.distantPast
+            for try await chunk in bytes {
+                if Task.isCancelled { return nil }
+                data.append(chunk)
+                received += 1
+                if received % 4096 == 0 || Date().timeIntervalSince(lastReported) >= 0.08 {
+                    lastReported = Date()
+                    if expected > 0 {
+                        await onProgress(min(1, Double(received) / Double(expected)))
+                    } else {
+                        await onProgress(nil)
+                    }
+                }
+            }
+            guard !data.isEmpty, let img = PlatformImage(data: data) else { return nil }
+            await onProgress(1)
+            let dest = Self.fileURL(for: cacheKey)
+            try? data.write(to: dest, options: .atomic)
+            imageMemory[cacheKey] = img
+            return img
+        } catch {
+            return nil
+        }
+    }
+
+    private func resolveLogoURL(name: String, aliases: [String]) async -> URL? {
+        var candidates: [String] = []
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedName.isEmpty { candidates.append(trimmedName) }
+        for alias in aliases {
+            let t = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !t.isEmpty && !candidates.contains(t) { candidates.append(t) }
+        }
+        guard !candidates.isEmpty else { return nil }
+
+        let cacheKey = Self.normalize(trimmedName)
+        let now = Date().timeIntervalSince1970
+        if let hit = memory[cacheKey] {
+            // 命中结果长期保留；仅未命中记录 3 天后重试。
+            if !hit.url.isEmpty {
+                return URL(string: hit.url)
+            }
+            if now - hit.fetchedAt < 3 * 86400 {
+                return nil
+            }
+        }
+
+        let targetKeys = Set(candidates.map(Self.normalize).filter { !$0.isEmpty })
+        for query in candidates.prefix(3) {
+            guard let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+                  let reqURL = URL(string: "https://www.theaudiodb.com/api/v1/json/123/search.php?s=\(encoded)") else { continue }
+            var req = URLRequest(url: reqURL, timeoutInterval: 8)
+            req.setValue("Antunes", forHTTPHeaderField: "User-Agent")
+            guard let (data, resp) = try? await URLSession.shared.data(for: req),
+                  (resp as? HTTPURLResponse)?.statusCode == 200,
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let artists = root["artists"] as? [[String: Any]] else { continue }
+
+            for item in artists {
+                guard let rawLogo = item["strArtistLogo"] as? String,
+                      !rawLogo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                let strArtist = Self.normalize(item["strArtist"] as? String ?? "")
+                let alternates = (item["strArtistAlternate"] as? String ?? "")
+                    .components(separatedBy: CharacterSet(charactersIn: ",;/|"))
+                    .map(Self.normalize)
+                let matched = (!strArtist.isEmpty && targetKeys.contains(strArtist))
+                    || alternates.contains { !$0.isEmpty && targetKeys.contains($0) }
+                if matched {
+                    let secure = rawLogo.trimmingCharacters(in: .whitespacesAndNewlines)
+                        .replacingOccurrences(of: "http://", with: "https://")
+                    if let url = URL(string: secure) {
+                        memory[cacheKey] = CacheEntry(url: secure, fetchedAt: now)
+                        save()
+                        return url
+                    }
+                }
+            }
+        }
+        memory[cacheKey] = CacheEntry(url: "", fetchedAt: now)
+        save()
+        return nil
+    }
+}
+
+private struct ArtistWordmarkTitle: View {
+    let name: String
+    let aliases: [String]
+    let titleColor: Color
+    let fontSize: CGFloat
+    let maxHeight: CGFloat
+    let lineLimit: Int?
+
+    @State private var logoImage: PlatformImage?
+    @State private var isDownloading = false
+    @State private var downloadProgress: Double?
+
+    var body: some View {
+        VStack(spacing: 6) {
+            if let logoImage {
+                Image(platformImage: logoImage)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: 390, maxHeight: maxHeight)
+                    .shadow(color: .black.opacity(0.28), radius: 10, y: 2)
+                    .accessibilityLabel(name)
+                    .accessibilityAddTraits(.isHeader)
+            } else {
+                Text(name)
+                    .font(.system(size: fontSize, weight: .bold))
+                    .lineLimit(lineLimit)
+                    .foregroundStyle(titleColor)
+                    .multilineTextAlignment(.center)
+                    .accessibilityAddTraits(.isHeader)
+                if isDownloading {
+                    VStack(spacing: 3) {
+                        if let progress = downloadProgress {
+                            ProgressView(value: progress, total: 1)
+                                .progressViewStyle(.linear)
+                                .tint(titleColor)
+                                .frame(width: 140)
+                            Text("正在缓存艺术字 \(Int((progress * 100).rounded()))%")
+                                .font(.caption2)
+                                .foregroundStyle(titleColor.opacity(0.75))
+                        } else {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(titleColor)
+                            Text("正在缓存艺术字…")
+                                .font(.caption2)
+                                .foregroundStyle(titleColor.opacity(0.75))
+                        }
+                    }
+                    .transition(.opacity)
+                }
+            }
+        }
+        .task(id: "\(name)|\(aliases.joined(separator: ","))") {
+            isDownloading = false
+            downloadProgress = nil
+            if let cached = await ArtistLogoStore.shared.cachedImage(name: name) {
+                logoImage = cached
+                return
+            }
+            logoImage = nil
+            let img = await ArtistLogoStore.shared.fetchAndCacheImage(name: name, aliases: aliases) { p in
+                await MainActor.run {
+                    isDownloading = true
+                    downloadProgress = p
+                }
+            }
+            await MainActor.run {
+                isDownloading = false
+                downloadProgress = nil
+                if let img { logoImage = img }
+            }
         }
     }
 }

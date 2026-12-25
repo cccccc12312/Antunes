@@ -34,3 +34,7 @@
   但**不自动提交**；需要上传时再建分支提交。
 - GitHub Release 的附件与 `dist/` 保持一致（1.7 起照此执行）。
 
+## 打包语义（用户指令，硬性）
+
+- 用户只说「打包 / 重新打包 / 出包」：只打 `com.antunes.app` 的 **Release 发布包**，不构建 Debug 包，也不安装到手机。
+- 用户说「打包并安装到我手机 / 打包装到我手机」：构建 **Debug 包**并安装到用户已连接的手机；iOS 的 Bundle ID 固定为 `com.antunes.debug`（Debug 配置、开发签名），与正式包 `com.antunes.app` 分开，不得覆盖正式包。

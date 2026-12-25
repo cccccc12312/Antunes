@@ -367,7 +367,7 @@ struct WallpaperSettingsSection: View {
     @ObservedObject private var store = ThemeWallpapers.shared
     @AppStorage("libraryWallpaper") private var portrait = Data()
     @AppStorage("libraryWallpaperLandscape") private var landscape = Data()
-    @AppStorage("libraryWallpaperAllTabs") private var allTabs = false
+    @AppStorage("libraryWallpaperAllTabs") private var allTabs = true
     private struct Selection: Identifiable {
         let id: URL
     }

@@ -50,9 +50,31 @@ enum HomeFeedBlock: String, CaseIterable, Identifiable, Hashable {
         return result
     }
 
-    /// 首次运行（键不存在）时的默认值：只开当前主平台。
+    /// 首次运行（键不存在）时的默认值：打开所有已登录的平台（至少包含当前主平台）。
+    @MainActor
     static func defaultEnabled(active: MusicPlatform) -> Set<HomeFeedBlock> {
-        [block(for: active) ?? .netease]
+        var set: Set<HomeFeedBlock> = [block(for: active) ?? .netease]
+        for saved in PlaybackSources.shared.savedAccounts() {
+            if let platform = MusicPlatform(rawValue: saved.platform.rawValue),
+               let block = block(for: platform) {
+                set.insert(block)
+            }
+        }
+        return set
+    }
+
+    /// 新增/登录账号时默认自动打开该平台的推荐页板块；后续用户仍可在设置页手动关闭。
+    @MainActor
+    static func enablePlatformForNewAccount(_ platform: MusicPlatform) {
+        guard let target = block(for: platform) else { return }
+        let defaults = UserDefaults.standard
+        let existingRaw = defaults.string(forKey: blocksKey)
+        var current = sanitized(existingRaw, active: platform)
+        let inserted = current.insert(target).inserted
+        if inserted || existingRaw == nil || existingRaw?.isEmpty == true {
+            let ordered = order(defaults.string(forKey: orderKey) ?? defaultOrder)
+            defaults.set(serialized(current, order: ordered), forKey: blocksKey)
+        }
     }
 
     static func enabled(_ raw: String?) -> Set<HomeFeedBlock> {
@@ -61,6 +83,7 @@ enum HomeFeedBlock: String, CaseIterable, Identifiable, Hashable {
     }
 
     /// 读取后按规则自愈：至少保留一个平台板块；全关时把当前主平台补回来。
+    @MainActor
     static func sanitized(_ raw: String?, active: MusicPlatform) -> Set<HomeFeedBlock> {
         guard let raw, !raw.isEmpty else { return defaultEnabled(active: active) }
         var set = enabled(raw)
@@ -80,6 +103,7 @@ enum HomeFeedBlock: String, CaseIterable, Identifiable, Hashable {
     }
 
     /// 按用户设置的开关与顺序返回当前启用的平台列表（至少包含一个平台）。
+    @MainActor
     static func enabledPlatforms(
         blocks rawBlocks: String?,
         order rawOrder: String,
@@ -89,6 +113,7 @@ enum HomeFeedBlock: String, CaseIterable, Identifiable, Hashable {
         return order(rawOrder).filter(enabled.contains).map(\.platform)
     }
 
+    @MainActor
     static func currentEnabledPlatforms(active: MusicPlatform) -> [MusicPlatform] {
         enabledPlatforms(
             blocks: UserDefaults.standard.string(forKey: blocksKey),
