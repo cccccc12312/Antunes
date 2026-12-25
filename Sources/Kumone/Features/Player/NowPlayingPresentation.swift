@@ -203,11 +203,18 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                     }
                 }
             }
-            // 横屏歌词保持整屏高度。把手单独覆盖在最上层，不参与双栏布局。
+            // 横屏歌词保持整屏高度。把手单独覆盖在最上层，不参与双栏布局；
+            // 把手区域接横屏顶部下滑手势（仅横屏挂载，竖屏走 dragIndicator）。
             .overlay(alignment: .top) {
                 if landscape {
                     dragIndicatorSurface(landscape: true)
-                        .allowsHitTesting(false)
+                        .contentShape(Rectangle())
+                        .gesture(
+                            landscapeTopDismissGesture(
+                                enabled: isInteractive,
+                                usesCustomDrag: usesCustomDrag
+                            )
+                        )
                         .accessibilityLabel("下拉关闭播放页")
                         .accessibilityAction(named: Text("关闭播放页"), dismiss)
                 }
