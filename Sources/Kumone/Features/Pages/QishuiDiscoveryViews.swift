@@ -1106,12 +1106,13 @@ private struct QishuiExploreCategoryView: View {
 
 private enum ExtraDiscoveryPlayback {
     @MainActor
-    static func playPlaylist(_ id: Int, player: PlayerService, sourcePlatform: MusicPlatform? = nil) {
+    static func playPlaylist(_ id: Int, player: PlayerService, sourcePlatform: MusicPlatform, chart: Bool = false) {
         Task {
             guard let detail = try? await MusicAPI.playlistDetail(id: id, sourcePlatform: sourcePlatform) else { return }
             let tracks = detail.playlist.tracks
             guard !tracks.isEmpty else { return }
             player.play(tracks: tracks, source: .playlist(id),
+                        origin: .playlist(detail.playlist, platform: sourcePlatform, chart: chart),
                         context: .playlist(id: id, name: detail.playlist.name))
         }
     }
@@ -1229,7 +1230,7 @@ private struct ExtraToplistShelf: View {
                                 coverURL: item.coverImgUrl?.resizedImageURL(640),
                                 title: item.name
                             ) {
-                                ExtraDiscoveryPlayback.playPlaylist(item.id, player: player, sourcePlatform: platform)
+                                ExtraDiscoveryPlayback.playPlaylist(item.id, player: player, sourcePlatform: platform, chart: true)
                             }
                         }
                         .buttonStyle(.plain)

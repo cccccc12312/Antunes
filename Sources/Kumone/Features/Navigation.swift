@@ -226,12 +226,33 @@ enum SidebarItem: Hashable {
     #endif
 }
 
+struct QueuePlaylistOrigin: Hashable {
+    enum Target: Hashable {
+        case playlist(Int, MusicPlatform, chart: Bool, radar: Bool, liked: Bool, owner: OtherAccountPlaylist?)
+        case qq(QQMusicAuth.PlaylistSummary, publicRead: Bool, accountID: String?, ownerName: String?)
+        case local(String)
+        case liked
+    }
+    let platform: String
+    let name: String
+    let target: Target
+
+    static func playlist(_ detail: PlaylistDetail, platform: MusicPlatform, chart: Bool = false) -> Self {
+        Self(platform: platform.displayName, name: detail.name,
+             target: .playlist(detail.id, platform, chart: chart || !(detail.toplistType ?? "").isEmpty,
+                               radar: false, liked: false, owner: nil))
+    }
+
+    var label: String { "（\(platform)：\(name)）" }
+}
+
 enum Destination: Hashable {
     case downloaded, downloadTasks
     case playlist(Int)
     case recommendedPlaylist(Int, MusicPlatform, chart: Bool = false, radar: Bool = false)
     case recommendationSongs(MusicPlatform, roaming: Bool)
     #if os(iOS)
+    case queuePlaylist(QueuePlaylistOrigin.Target, Int?, MusicPlatform?, UUID)
     case createdPlaylist(Int)
     case createdQQPlaylist(QQMusicAuth.PlaylistSummary)
     case otherCreatedPlaylist(OtherAccountPlaylist)
@@ -270,6 +291,12 @@ extension Array where Element == Destination {
 
     mutating func appendIfNotCurrent(_ destination: Destination) {
         guard last != destination else { return }
+        #if os(iOS)
+        if case .queuePlaylist(let target, _, _, _) = destination,
+           case .queuePlaylist(let previous, _, _, _) = last, target == previous {
+            removeLast()
+        }
+        #endif
         append(destination)
     }
 }
@@ -290,6 +317,8 @@ struct DestinationsModifier: ViewModifier {
                     PlaylistDetailView(playlistID: id, recommendationContext: radar ? .radar : nil,
                                        openedFromChart: chart, sourcePlatform: platform)
                 #if os(iOS)
+                case .queuePlaylist(let target, let id, let platform, _):
+                    QueuePlaylistPage(target: target, trackID: id, platform: platform)
                 case .createdPlaylist(let id):
                     PlaylistDetailView(playlistID: id)
                 case .createdQQPlaylist(let playlist):

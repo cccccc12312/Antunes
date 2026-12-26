@@ -4,7 +4,6 @@ import SwiftUI
 
 struct NowPlayingScrubber: View {
     var trackHeight: CGFloat = 4
-    var appleMusicStyle: Bool = false
 
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var account = AccountStore.shared
@@ -137,8 +136,12 @@ struct NowPlayingScrubber: View {
         return ("播放来源：\(mode.title) · \(Theme.activePlatform.displayName)", Self.options(forPlatform: Theme.activePlatform))
     }
 
+    private var servedQuality: AudioQuality? {
+        player.servedQuality.flatMap(AudioQuality.init(rawValue:))
+    }
+
     private var currentQualityName: String {
-        let served = player.servedQuality.flatMap(AudioQuality.init(rawValue:))
+        let served = servedQuality
         // 自定义音源使用音源自己的统一音质标识，官方音源使用各平台官方叫法。
         let platform: MusicPlatform?
         #if os(iOS)
@@ -168,12 +171,15 @@ struct NowPlayingScrubber: View {
 
     private var qualityBadge: some View {
         HStack(spacing: 4) {
-            if appleMusicStyle {
-                AppleMusicLosslessWaveIcon()
-                    .frame(width: 14, height: 10)
-            } else {
-                Image(systemName: "waveform").font(.system(size: 9, weight: .semibold))
+            Group {
+                if servedQuality == .jyeffect || servedQuality == .sky {
+                    SurroundQualityShape().fill()
+                } else {
+                    AppleMusicLosslessWaveIcon()
+                }
             }
+            .frame(width: 14, height: 10)
+            .accessibilityHidden(true)
             Text(currentQualityName).font(.system(size: 10.5, weight: .medium))
         }
         .foregroundStyle(.white.opacity(0.72))
@@ -384,7 +390,26 @@ struct NowPlayingScrubber: View {
 
 }
 
-/// Apple Music 风格音质胶囊里的三条交错正弦波图标。
+/// 两侧平直、弧面相对的环绕声标记。
+private struct SurroundQualityShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let radius = min(rect.height / 2, rect.width * 0.38)
+        for side: CGFloat in [-1, 1] {
+            let outer = rect.midX + side * rect.width / 2
+            let center = rect.midX + side * (radius + rect.width * 0.05)
+            path.move(to: CGPoint(x: outer, y: rect.minY))
+            path.addLine(to: CGPoint(x: center, y: rect.minY))
+            path.addArc(center: CGPoint(x: center, y: rect.midY), radius: radius,
+                        startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: side > 0)
+            path.addLine(to: CGPoint(x: outer, y: rect.maxY))
+            path.closeSubpath()
+        }
+        return path
+    }
+}
+
+/// 两种播放器共用的三条交错波形。
 private struct AppleMusicLosslessWaveIcon: View {
     var body: some View {
         AppleMusicLosslessWaveShape()

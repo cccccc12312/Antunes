@@ -783,6 +783,7 @@ struct HomeView: View {
             }
             guard player.isCurrentPlaybackIntent(intent), owner == account.authenticatedAccountID else { return }
             player.play(tracks: tracks, source: .playlist(id),
+                        origin: .playlist(detail.playlist, platform: .netease),
                         context: .playlist(id: id, name: detail.playlist.name))
         }
     }

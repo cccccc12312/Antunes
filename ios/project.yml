@@ -2,6 +2,7 @@
 # Regenerate the project with: cd ios && xcodegen generate
 name: Antunes
 options:
+  developmentLanguage: zh-Hans
   deploymentTarget:
     iOS: "16.0"
   createIntermediateGroups: true

@@ -190,12 +190,16 @@ extension ButtonStyle where Self == PressableButtonStyle {
 }
 
 #if os(iOS)
-/// ProMotion 设备前台强制 120Hz 刷新控制器；仅在支持 >60Hz 的屏幕且应用处于前台激活态时运行，
-/// 退后台或锁屏时自动暂停，避免额外功耗。
+/// ProMotion 设备前台强制 120Hz 刷新控制器（适配 iPhone 17 / iOS 18+ `UIUpdateLink` 与旧版 `CADisplayLink`）。
+/// 仅在用户开启「强制 120 帧」、屏幕支持 >60Hz、应用处于前台激活态、且未开启低电量模式/严重过热时启用；
+/// 退后台或锁屏立即停用，回前台重新绑定活跃 `UIWindowScene`，避免刷新率回落。
 @MainActor
 final class HighRefreshRateController: NSObject {
     static let shared = HighRefreshRateController()
 
+    /// iOS 18+ 按 `UIWindowScene` 绑定的 `UIUpdateLink`（为兼容 iOS 16 部署目标以 `AnyObject` 持有）。
+    private var updateLinks: [ObjectIdentifier: AnyObject] = [:]
+    /// iOS 16–17 回退使用的 `CADisplayLink`。
     private var displayLink: CADisplayLink?
     private var enabled = false
     private var observersInstalled = false
@@ -207,44 +211,114 @@ final class HighRefreshRateController: NSObject {
     func apply(enabled: Bool) {
         self.enabled = enabled
         installObserversIfNeeded()
-        updateDisplayLink()
+        refresh()
     }
 
     private func installObserversIfNeeded() {
         guard !observersInstalled else { return }
         observersInstalled = true
         let center = NotificationCenter.default
-        center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.updateDisplayLink() }
+        let refreshNotifications: [Notification.Name] = [
+            UIApplication.didBecomeActiveNotification,
+            UIApplication.willEnterForegroundNotification,
+            UIScene.didActivateNotification,
+            Notification.Name.NSProcessInfoPowerStateDidChange,
+            ProcessInfo.thermalStateDidChangeNotification,
+        ]
+        for name in refreshNotifications {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.refresh() }
+            }
         }
-        center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.pauseDisplayLink() }
-        }
-        center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.pauseDisplayLink() }
+        let suspendNotifications: [Notification.Name] = [
+            UIApplication.willResignActiveNotification,
+            UIApplication.didEnterBackgroundNotification,
+            UIScene.didEnterBackgroundNotification,
+        ]
+        for name in suspendNotifications {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.teardownLinks() }
+            }
         }
     }
 
-    private func updateDisplayLink() {
+    private var activeWindowScenes: [UIWindowScene] {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .filter { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive }
+    }
+
+    private var canUseHighRefreshRate: Bool {
         guard enabled,
               UIApplication.shared.applicationState != .background,
-              UIScreen.main.maximumFramesPerSecond > 60 else {
+              !ProcessInfo.processInfo.isLowPowerModeEnabled,
+              ProcessInfo.processInfo.thermalState != .critical else {
+            return false
+        }
+        return true
+    }
+
+    private func refresh() {
+        guard canUseHighRefreshRate else {
+            teardownLinks()
+            return
+        }
+        if #available(iOS 18.0, *) {
+            invalidateDisplayLink()
+            syncUpdateLinks()
+        } else {
+            syncLegacyDisplayLink()
+        }
+    }
+
+    @available(iOS 18.0, *)
+    private func syncUpdateLinks() {
+        let scenes = activeWindowScenes.filter { $0.screen.maximumFramesPerSecond > 60 }
+        let validIDs = Set(scenes.map { ObjectIdentifier($0) })
+        for (id, raw) in updateLinks where !validIDs.contains(id) {
+            (raw as? UIUpdateLink)?.isEnabled = false
+            updateLinks.removeValue(forKey: id)
+        }
+        for scene in scenes {
+            let id = ObjectIdentifier(scene)
+            let maxFPS = Float(min(120, scene.screen.maximumFramesPerSecond))
+            let range = CAFrameRateRange(minimum: min(80, maxFPS), maximum: maxFPS, preferred: maxFPS)
+            let link: UIUpdateLink
+            if let existing = updateLinks[id] as? UIUpdateLink {
+                link = existing
+            } else {
+                link = UIUpdateLink(windowScene: scene) { _, _ in }
+                updateLinks[id] = link
+            }
+            link.requiresContinuousUpdates = true
+            link.preferredFrameRateRange = range
+            link.isEnabled = true
+        }
+    }
+
+    private func syncLegacyDisplayLink() {
+        let screenMaxFPS = activeWindowScenes.map { $0.screen.maximumFramesPerSecond }.max()
+            ?? UIScreen.main.maximumFramesPerSecond
+        guard screenMaxFPS > 60 else {
             invalidateDisplayLink()
             return
         }
-        if let link = displayLink {
-            link.isPaused = false
-            return
-        }
+        invalidateDisplayLink()
         let link = CADisplayLink(target: self, selector: #selector(tick))
-        let maxFPS = Float(min(120, UIScreen.main.maximumFramesPerSecond))
+        let maxFPS = Float(min(120, screenMaxFPS))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: min(80, maxFPS), maximum: maxFPS, preferred: maxFPS)
         link.add(to: .main, forMode: .common)
         displayLink = link
     }
 
-    private func pauseDisplayLink() {
-        displayLink?.isPaused = true
+    private func teardownLinks() {
+        if #available(iOS 18.0, *) {
+            for raw in updateLinks.values {
+                (raw as? UIUpdateLink)?.isEnabled = false
+            }
+            updateLinks.removeAll()
+        }
+        invalidateDisplayLink()
     }
 
     private func invalidateDisplayLink() {

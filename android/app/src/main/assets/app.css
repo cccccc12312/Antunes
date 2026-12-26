@@ -459,6 +459,9 @@ html{font-size:calc(16px * var(--ui-font-scale,1))}*{box-sizing:border-box;-webk
 :root[data-theme=dark] .play-panel .np-grab i{background:#ffffff33}
 .pp-head{display:flex;align-items:center;justify-content:space-between;padding:6px 20px 14px}
 .pp-head strong{font-size:1.25rem;font-weight:700}
+.queue-panel .pp-head>:not(.queue-source),.np-am-queue-head>:not(.queue-source){flex-shrink:0}
+.pp-head .queue-source,.np-am-queue-head .queue-source{flex:1 1 auto;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:left;color:var(--accent);font-size:.875rem;padding:7px 4px}
+.np-am-queue-head .queue-source{color:inherit}
 .pp-done{color:var(--accent);font-size:1.0625rem;background:none;border:0;padding:4px 0}
 .pp-body{overflow:auto;padding:0 0 calc(var(--safe-bottom) + 18px)}
 .queue-locate{position:absolute;right:64px;bottom:calc(var(--safe-bottom) + 88px)}

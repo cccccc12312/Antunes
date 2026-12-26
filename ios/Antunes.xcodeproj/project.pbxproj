@@ -28,6 +28,7 @@
 /* Begin PBXFileReference section */
 		1091178AFB429FAB8A35DAF9 /* KumoneIOS.xctestplan */ = {isa = PBXFileReference; path = KumoneIOS.xctestplan; sourceTree = "<group>"; };
 		31B1A00081FD235C21972B06 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		31B1A00081FD235C21972B07 /* zh-Hant */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hant"; path = "zh-Hant.lproj/Localizable.strings"; sourceTree = "<group>"; };
 		47BF39CD701902DABBE913FF /* Tests.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Tests.xcconfig; sourceTree = "<group>"; };
 		660DAF1893054F08DDC027E2 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		771D699B55827AAB8AE9480C /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Release.xcconfig; sourceTree = "<group>"; };
@@ -207,12 +208,13 @@
 				};
 			};
 			buildConfigurationList = 79A94CE8FB05522F73887A06 /* Build configuration list for PBXProject "Antunes" */;
-			developmentRegion = en;
+			developmentRegion = "zh-Hans";
 			hasScannedForEncodings = 0;
 			knownRegions = (
 				Base,
 				en,
 				"zh-Hans",
+				"zh-Hant",
 			);
 			mainGroup = F6B7DF4878FFC1B4BCB361FA;
 			minimizedProjectReferenceProxies = 1;
@@ -276,6 +278,7 @@
 			children = (
 				953CEBC142B6BC16C1FE4627 /* en */,
 				31B1A00081FD235C21972B06 /* zh-Hans */,
+				31B1A00081FD235C21972B07 /* zh-Hant */,
 			);
 			name = Localizable.strings;
 			sourceTree = "<group>";

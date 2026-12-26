@@ -11,8 +11,8 @@ PRODUCT_BUNDLE_IDENTIFIER = com.antunes.app
 // PRODUCT_DISPLAY_NAME is not a real build setting; the Home Screen
 // name comes from CFBundleDisplayName.
 INFOPLIST_KEY_CFBundleDisplayName = Antunes
-MARKETING_VERSION = 5.2
-CURRENT_PROJECT_VERSION = 69
+MARKETING_VERSION = 5.3
+CURRENT_PROJECT_VERSION = 70
 DEVELOPMENT_TEAM =
 CODE_SIGN_STYLE = Automatic
 

@@ -1063,6 +1063,23 @@ final class SpectrumBarsView: PlatformView {
 
 // MARK: - Track list
 
+struct QueuePlaylistLocator {
+    let trackID: Int
+    let platform: MusicPlatform?
+    let scroll: @MainActor (String?) -> Void
+}
+
+private struct QueuePlaylistLocatorKey: EnvironmentKey {
+    static let defaultValue: QueuePlaylistLocator? = nil
+}
+
+extension EnvironmentValues {
+    var queuePlaylistLocator: QueuePlaylistLocator? {
+        get { self[QueuePlaylistLocatorKey.self] }
+        set { self[QueuePlaylistLocatorKey.self] = newValue }
+    }
+}
+
 struct TrackListView: View {
     enum Layout {
         case stack
@@ -1079,6 +1096,8 @@ struct TrackListView: View {
     var showRank: Bool = false
     var privileges: [Int: TrackPrivilege] = [:]
     var source: PlaySource = .none
+    var origin: QueuePlaylistOrigin?
+    @Environment(\.queuePlaylistLocator) private var queueLocator
     /// The place this list belongs to, for the Dock menu's recents.
     var context: PlayContext?
     var removableFromPlaylistID: Int?
@@ -1117,12 +1136,30 @@ struct TrackListView: View {
                     rows(in: tracks.indices)
                 }
             }
+            // 异步加载和分页都可能晚于页面出现。目标行就绪后只定位一次。
+            .task(id: queueMatch) {
+                guard let queueLocator, let index = queueMatch else { return }
+                let entryID = localEntries?[index].id
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                queueLocator.scroll(entryID)
+            }
         #if os(macOS)
         case .singleRow(let index):
             // The native table already provides one reusable cell. A keyed
             // ForEach here would discard the entire row graph on every reuse.
             row(at: index)
         #endif
+        }
+    }
+
+    private var queueMatch: Int? {
+        guard let queueLocator, origin != nil else { return nil }
+        return tracks.indices.first { index in
+            let track = tracks[index]
+            guard track.id == queueLocator.trackID else { return false }
+            guard let platform = queueLocator.platform else { return true }
+            return (localEntries?[index].originPlatform ?? CrossPlatformTrackMatcher.originPlatform(for: track)) == platform
         }
     }
 
@@ -1157,7 +1194,7 @@ struct TrackListView: View {
                 : { replacement in recommendationHandler?(track, replacement) },
             keepArtworkWhileRefreshing: isPlaylistSource
         ) {
-            player.play(tracks: playableTracks, source: source, startAt: track,
+            player.play(tracks: playableTracks, source: source, origin: origin, startAt: track,
                         context: context)
         }
         return VStack(spacing: 0) {

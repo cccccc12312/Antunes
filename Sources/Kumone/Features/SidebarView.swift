@@ -261,7 +261,9 @@ struct SidebarView: View {
             }
         }
         #if os(iOS)
-        PlayerService.shared.play(tracks: tracks, source: .playlist(detail.playlist.id), preferCurrentOfficial: created)
+        PlayerService.shared.play(tracks: tracks, source: .playlist(detail.playlist.id),
+                                  origin: .playlist(detail.playlist, platform: account.activePlatform),
+                                  preferCurrentOfficial: created)
         #else
         PlayerService.shared.play(tracks: tracks, source: .playlist(detail.playlist.id))
         #endif

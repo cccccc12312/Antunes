@@ -104,7 +104,7 @@ struct MobileMixSettings: View {
     }
 
     private var explanation: some View {
-        Text("剩余 45 秒时自动缓冲下一首，拖动进度条同样生效。若下一首没有可用音源，则尝试下下首。开启混音后，在线分析可能额外消耗流量。单曲循环和定时结束当前歌曲时不混音。")
+        Text("剩余 45 秒时自动缓冲下一首，拖动进度条同样生效。若下一首没有可用音源，则尝试下下首。开启混音后，在线分析可能额外消耗流量。单曲循环仅在最后一遍与下一首衔接时混音。无限循环或定时播完当前歌曲时不混音。")
     }
 
     @ViewBuilder private var basicControls: some View {

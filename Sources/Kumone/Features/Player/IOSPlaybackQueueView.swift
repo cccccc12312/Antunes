@@ -1,6 +1,128 @@
 import SwiftUI
 
 #if os(iOS)
+private struct EditRepeatCountKey: EnvironmentKey {
+    static let defaultValue: () -> Void = {}
+}
+
+private extension EnvironmentValues {
+    var editRepeatCount: () -> Void {
+        get { self[EditRepeatCountKey.self] }
+        set { self[EditRepeatCountKey.self] = newValue }
+    }
+}
+
+// 由常驻页面呈现输入框，让系统菜单和自制玻璃菜单都能先行关闭。
+struct RepeatCountPresenter: ViewModifier {
+    @EnvironmentObject private var player: PlayerService
+    @State private var showing = false
+    @State private var input = ""
+    @State private var trackID: Int?
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.editRepeatCount, {
+                trackID = player.currentTrack?.id
+                input = player.repeatPassesLeft > 0 ? String(player.repeatPassesLeft) : ""
+                showing = true
+            })
+            .alert("单曲循环次数", isPresented: $showing) {
+                TextField("输入正整数", text: $input).keyboardType(.numberPad)
+                Button("取消", role: .cancel) {}
+                Button("确定") {
+                    guard let count = Int(input), count > 0, let trackID, trackID == player.currentTrack?.id else { return }
+                    player.applyPlaybackMode(.loopOne, passes: count)
+                }
+                .disabled((Int(input) ?? 0) <= 0 || trackID != player.currentTrack?.id)
+            } message: {
+                Text("包含当前这一遍，播完后恢复列表循环。选择「单曲循环」可无限循环。")
+            }
+    }
+}
+
+struct RepeatCountButton: View {
+    @EnvironmentObject private var player: PlayerService
+    @Environment(\.editRepeatCount) private var edit
+
+    var body: some View {
+        Button(action: edit) {
+            if player.repeatPassesLeft > 0 {
+                Label("单曲循环次数 · 剩余 \(player.repeatPassesLeft) 遍", systemImage: "number")
+            } else {
+                Label("单曲循环次数", systemImage: "number")
+            }
+        }
+        .disabled(player.isFMMode || player.currentTrack == nil)
+    }
+}
+
+struct QueuePlaylistButton: View {
+    @EnvironmentObject private var player: PlayerService
+    @Environment(\.openDestination) private var openDestination
+    var close: () -> Void = {}
+
+    var body: some View {
+        if let origin = player.playlistOrigin, !player.isFMMode, !player.playbackList.isEmpty {
+            Button {
+                let track = player.currentTrack
+                let platform = track.map { CrossPlatformTrackMatcher.originPlatform(for: $0) }
+                close()
+                openDestination(.queuePlaylist(origin.target, track?.id, platform, UUID()))
+            } label: {
+                Text(verbatim: origin.label)
+                    .font(.subheadline)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(minHeight: 36)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityHint("打开来源歌单并定位正在播放的歌曲")
+        }
+    }
+}
+
+// 目标页使用独立的导航标识。未找到当前歌曲时保持新页面的初始位置。
+struct QueuePlaylistPage: View {
+    let target: QueuePlaylistOrigin.Target
+    let trackID: Int?
+    let platform: MusicPlatform?
+    @State private var located = false
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            page.environment(\.queuePlaylistLocator, locator(proxy))
+        }
+    }
+
+    private func locator(_ proxy: ScrollViewProxy) -> QueuePlaylistLocator? {
+        guard !located, let trackID else { return nil }
+        return QueuePlaylistLocator(trackID: trackID, platform: platform) { entryID in
+            guard !located else { return }
+            located = true
+            if let entryID { proxy.scrollTo(entryID, anchor: .center) }
+            else { proxy.scrollTo(trackID, anchor: .center) }
+        }
+    }
+
+    @ViewBuilder private var page: some View {
+        switch target {
+        case .playlist(let id, let platform, let chart, let radar, let liked, let owner):
+            PlaylistDetailView(playlistID: id, isLikedList: liked, recommendationContext: radar ? .radar : nil,
+                               openedFromChart: chart, sourcePlatform: platform, otherOwner: owner)
+        case .qq(let playlist, let publicRead, let accountID, let ownerName):
+            if let accountID {
+                QQPlaylistDetailView(playlist: playlist,
+                    credentialsOverride: QQMusicAuth.shared.savedPlaybackAccounts().first { $0.id == accountID }?.credentials ?? [:],
+                    accountUinOverride: accountID, ownerNameOverride: ownerName, publicRead: publicRead)
+            } else {
+                QQPlaylistDetailView(playlist: playlist, publicRead: publicRead)
+            }
+        case .local(let id): LocalPlaylistDetailView(playlistID: id)
+        case .liked: AllPlatformLikedView()
+        }
+    }
+}
+
 struct IOSPlaybackQueueView: View {
     @EnvironmentObject private var player: PlayerService
     @EnvironmentObject private var toasts: ToastCenter
@@ -14,12 +136,14 @@ struct IOSPlaybackQueueView: View {
     var body: some View {
         if #available(iOS 16.4, *) {
             content
+                .modifier(RepeatCountPresenter())
                 .modifier(ReadableGlassSheet())
                 .presentationDetents([.fraction(0.78), .large])
                 .presentationDragIndicator(.visible)
                 .presentationContentInteraction(.scrolls)
         } else {
             content
+                .modifier(RepeatCountPresenter())
                 .modifier(ReadableGlassSheet())
                 .presentationDetents([.fraction(0.78), .large])
                 .presentationDragIndicator(.visible)
@@ -33,7 +157,8 @@ struct IOSPlaybackQueueView: View {
         let allSelected = !selectable.isEmpty && selectedCount == selectable.count
         return VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Text("播放列表").font(.headline).accessibilityAddTraits(.isHeader)
+                Text("播放列表").font(.headline).fixedSize().accessibilityAddTraits(.isHeader)
+                QueuePlaylistButton { dismiss() }
                 Spacer()
                 if isSelecting {
                     Button { exitSelection() } label: {
@@ -100,6 +225,7 @@ struct IOSPlaybackQueueView: View {
                         modeOption("随机播放", .shuffle)
                         modeOption("列表循环", .loopAll)
                         modeOption("单曲循环", .loopOne)
+                        RepeatCountButton()
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: playbackModeSymbol)

@@ -70,6 +70,11 @@ struct QQPlaylistDetailView: View {
         return qqAuth.createdPlaylists.first(where: { $0.id == playlist.id })?.dirid ?? 0
     }
 
+    private var queueOrigin: QueuePlaylistOrigin {
+        QueuePlaylistOrigin(platform: MusicPlatform.qq.displayName, name: isLikedPlaylist ? "我喜欢的音乐" : playlist.name,
+            target: .qq(playlist, publicRead: publicRead, accountID: accountUinOverride, ownerName: ownerNameOverride))
+    }
+
     private var isLikedPlaylist: Bool {
         effectiveDirID == 201 || qqAuth.likedPlaylist?.id == playlist.id
     }
@@ -282,6 +287,7 @@ struct QQPlaylistDetailView: View {
         .navigationTitle("")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
+        .playlistEdgeBackOnIOS16()
         .toolbarBackground(showsGradient ? .hidden : .automatic, for: .navigationBar)
         .progressiveTopBarInLandscape()
         #endif
@@ -353,7 +359,7 @@ struct QQPlaylistDetailView: View {
                 } : [],
                 coverFlowOpen: { index in
                     guard orderedTracks.indices.contains(index) else { return }
-                    player.play(tracks: orderedTracks, source: .none, startAt: orderedTracks[index])
+                    player.play(tracks: orderedTracks, source: .none, origin: queueOrigin, startAt: orderedTracks[index])
                 },
                 locateCurrent: {
                     filterText = ""
@@ -372,7 +378,7 @@ struct QQPlaylistDetailView: View {
                 editDescription: isOwnPlaylist ? { openEditor() } : nil,
                 isFavorite: isSubscribed,
                 canPlay: !tracks.isEmpty,
-                play: { player.play(tracks: orderedTracks, source: .none) },
+                play: { player.play(tracks: orderedTracks, source: .none, origin: queueOrigin) },
                 favorite: (!isOwnPlaylist && !playlist.isToplist) ? { toggleFavorite() } : nil,
                 shuffle: playShuffled,
                 search: {
@@ -483,7 +489,7 @@ struct QQPlaylistDetailView: View {
             TrackListView(
                 tracks: displayed,
                 showRank: playlist.isToplist,
-                source: .none,
+                source: .none, origin: queueOrigin,
                 removableFromPlaylistID: isOwnPlaylist ? (Int(playlist.id) ?? (playlist.dirid > 0 ? playlist.dirid : nil)) : nil,
                 onRemoved: isOwnPlaylist ? { removed in
                     tracks.removeAll { $0.id == removed.id }
@@ -625,7 +631,7 @@ struct QQPlaylistDetailView: View {
                     }
                     #endif
                     Button {
-                        player.play(tracks: orderedTracks, source: .none)
+                        player.play(tracks: orderedTracks, source: .none, origin: queueOrigin)
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "play.fill")
@@ -642,7 +648,7 @@ struct QQPlaylistDetailView: View {
                     }
                     .buttonStyle(.pressable)
                     .disabled(tracks.isEmpty)
-                    .dualPlaylistMenu { PlayerService.shared.play(tracks: orderedTracks, source: .none) }
+                    .dualPlaylistMenu { PlayerService.shared.play(tracks: orderedTracks, source: .none, origin: queueOrigin) }
 
                     #if os(iOS)
                     if isPlaylistActionVisible("shuffle") {
@@ -734,14 +740,14 @@ struct QQPlaylistDetailView: View {
     /// 随机播放整张歌单：从随机一首开始，队列保持随机顺序。
     #if os(iOS)
     private func playShuffled() {
-        player.playShuffled(tracks: orderedTracks, source: .none)
+        player.playShuffled(tracks: orderedTracks, source: .none, origin: queueOrigin)
     }
     #else
     private func shuffleButton() -> some View {
         Button {
             guard !orderedTracks.isEmpty else { return }
             if !player.shuffleEnabled { player.toggleShuffle() }
-            player.play(tracks: orderedTracks, source: .none, startAt: orderedTracks.randomElement())
+            player.play(tracks: orderedTracks, source: .none, origin: queueOrigin, startAt: orderedTracks.randomElement())
         } label: {
             Image(systemName: "shuffle")
                 .font(.system(size: 18, weight: .medium))

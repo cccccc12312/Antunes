@@ -386,14 +386,14 @@ Android 和 iOS 启动时查询本仓库最新正式 Release。仅发现更高�
 - Android 由系统安装器确认覆盖安装。iOS 可下载 IPA 后分享给签名工具，也可直接将远程链接交给 TrollStore。应用内下载会核对文件长度及可用的 SHA-256 摘要，交给 TrollStore 的链接由它自行下载。
 - iOS 侧载使用同一个 IPA。普通证书重签时，请让签名工具按描述文件匹配权限，保留未授权的 CarPlay 权限可能导致安装失败。TrollStore 安装后也以系统实际授予的权限为准。可在「设置 → 播放器 → CarPlay」查看状态。
 
-## 本分支：5.2
+## 本分支：5.3
 
-Antunes 5.2 发布分支，也是仓库默认分支。分支里放两样东西：
+Antunes 5.3 发布分支，也是仓库默认分支。分支里放两样东西：
 
 - **源码**：`Sources/`（iOS 与共享逻辑，Swift）、`android/`（Android 壳与同一份 `app.js` / `app.css` 界面）、`ios/`（Xcode 工程与配置）、`Scripts/package.sh`（一条命令出双端安装包）。按本文件「构建」一节即可重新出包。
-- **安装包**：`dist/Antunes-5.2.ipa`（iOS，构建号 69）、`dist/Antunes-5.2.apk`（Android，versionCode 52），与 Release 附件一致。
+- **安装包**：`dist/Antunes-5.3.ipa`（iOS，构建号 70）、`dist/Antunes-5.3.apk`（Android，versionCode 53），与 Release 附件一致。
 
-本版本以更懂音乐、更稳播放为重点：双端新增副歌定位（定位点 / 区域），补齐 1–10 首提前预加载、仅 Wi‑Fi 回落与 iOS 强制 120 帧，并持续优化多歌手跳转、电台收藏、锁屏续播、单曲歌词来源隔离和 Apple Music 风格细节。iOS 带来 24pt 连续大圆角玻璃卡片与播放来源原生单行布局，Android 适配 Android 9（含车机）、修复旧版 WebView 与玻璃底栏切页闪烁。完整的新增、优化与修复说明见 [Release 5.2](https://github.com/Anyu1014/Antunes/releases/tag/5.2)，更新内容按相对 5.0 的累计升级整理。
+本版本聚焦本地歌词注音、播放控制与跨系统稳定性：双端新增离线日语假名 / 罗马音注音、酷狗高潮接口副歌兜底匹配、指定次数单曲循环，以及播放队列顶部的来源歌单展示与直达跳转。iOS 新增歌单排序页删除与二次确认，修复长句歌词放大后裁切、ProMotion 120 Hz 卡顿、单曲循环第二遍音量变小、自定义音源静音、CarPlay 后台恢复、繁体中文界面混杂及 iOS 16 / 26.x 适配问题；Android 修复部分设备字体过大不受全局字号控制，以及后台返回偶发白屏。完整的新增、优化与修复说明见 [Release 5.3](https://github.com/Anyu1014/Antunes/releases/tag/5.3)。
 
 ## 本分支：4.5
 

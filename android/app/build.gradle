@@ -5,8 +5,9 @@ if (signingFile.exists()) signingFile.withInputStream { signing.load(it) }
 android {
     namespace 'com.antunes.app'
     compileSdk 36
+    sourceSets.main.assets.srcDir '../../Sources/Kumone/Resources/LyricReadings'
     buildFeatures { buildConfig true }
-    defaultConfig { applicationId 'com.antunes.app'; minSdk 28; targetSdk 36; versionCode 52; versionName '5.2' }
+    defaultConfig { applicationId 'com.antunes.app'; minSdk 28; targetSdk 36; versionCode 53; versionName '5.3' }
     signingConfigs { release { if (signingFile.exists()) { storeFile rootProject.file('.signing/release.jks'); storePassword signing['storePassword']; keyAlias signing['keyAlias']; keyPassword signing['keyPassword']; enableV1Signing true; enableV2Signing true } } }
     buildTypes {
         // debug 用 release 证书签名：模拟器里那份是 release 签名的旧包，这样 adb install -r 可直接覆盖、不丢登录态

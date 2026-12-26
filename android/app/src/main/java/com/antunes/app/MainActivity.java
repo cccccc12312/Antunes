@@ -29,8 +29,24 @@ public class MainActivity extends Activity {
     final ExecutorService network=Executors.newFixedThreadPool(4);
     final Handler ui=new Handler(Looper.getMainLooper());
     boolean destroyed=false;
+    private boolean activityForeground=false;
+    private boolean pendingWebRecreate=false;
+    private boolean pageLoaded=false;
+    private Runnable resumeHealthWatchdog;
     private int renderCrashCount=0;
     private boolean safeNoBlur=false;
+
+    @Override protected void attachBaseContext(Context newBase){
+        // 锁定系统字体缩放为 1.0，避免部分安卓 ROM（大号/超大号系统字体）放大 WebView 排版，
+        // 字体大小统一由应用内「全局字体大小」(--ui-font-scale) 调控。
+        android.content.res.Configuration cfg=new android.content.res.Configuration(newBase.getResources().getConfiguration());
+        if(cfg.fontScale!=1.0f){
+            cfg.fontScale=1.0f;
+            super.attachBaseContext(newBase.createConfigurationContext(cfg));
+        }else{
+            super.attachBaseContext(newBase);
+        }
+    }
     private Object backInvokedCallback;
     private static final int PLAYLIST_COVER_REQUEST=42;
     private static final int CUSTOM_SOURCE_PICK_REQUEST=43;
@@ -104,6 +120,7 @@ public class MainActivity extends Activity {
         WebView w=new WebView(this);
         w.setBackgroundColor(Color.WHITE);
         WebSettings settings=w.getSettings();settings.setJavaScriptEnabled(true);settings.setDomStorageEnabled(true);
+        settings.setTextZoom(100);
         settings.setAllowFileAccess(false);settings.setAllowContentAccess(false);settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setMediaPlaybackRequiresUserGesture(true);settings.setSupportMultipleWindows(false);
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG);
@@ -155,6 +172,8 @@ public class MainActivity extends Activity {
                 }catch(Exception e){return empty(404);}
             }
             @Override public void onPageFinished(WebView view,String url){
+                pageLoaded=true;
+                renderCrashCount=0;
                 applySafeAreaInsets(null);
                 if(safeNoBlur&&web!=null){
                     web.evaluateJavascript("document.documentElement.classList.add('safe-no-blur');",null);
@@ -162,11 +181,16 @@ public class MainActivity extends Activity {
                 emitState();
             }
             @Override public boolean onRenderProcessGone(WebView view,RenderProcessGoneDetail detail){
-                Log.e("Antunes","Main WebView render process gone, didCrash="+(detail!=null&&detail.didCrash()));
+                boolean didCrash=detail!=null&&detail.didCrash();
+                Log.e("Antunes","Main WebView render process gone, didCrash="+didCrash+", fg="+activityForeground);
                 if(destroyed)return true;
-                renderCrashCount++;
-                safeNoBlur=true;
-                getSharedPreferences("ui_guard",MODE_PRIVATE).edit().putBoolean("no_blur",true).apply();
+                pageLoaded=false;
+                cancelResumeHealthWatchdog();
+                if(didCrash){
+                    renderCrashCount++;
+                    safeNoBlur=true;
+                    getSharedPreferences("ui_guard",MODE_PRIVATE).edit().putBoolean("no_blur",true).apply();
+                }
                 if(web==view){
                     try{
                         if(rootContainer!=null)rootContainer.removeView(view);
@@ -179,11 +203,16 @@ public class MainActivity extends Activity {
                 }
                 closeQQWebView();
                 if(qishuiPassport!=null)qishuiPassport.close();
+                // 后台被系统回收渲染进程时不要在后台重建 WebView（无窗口 Surface 且容易再次被杀导致回前台白屏），
+                // 标记后等 onResume() 回到前台时立刻重建加载。
+                if(!activityForeground){
+                    pendingWebRecreate=true;
+                    return true;
+                }
                 if(renderCrashCount<=3){
                     ui.post(()->{
-                        if(destroyed)return;
-                        initMainWebView();
-                        if(web!=null)web.loadUrl("https://app.kumone.local/");
+                        if(destroyed||!activityForeground)return;
+                        recreateMainWebView();
                     });
                 }else{
                     ui.post(()->{
@@ -193,8 +222,7 @@ public class MainActivity extends Activity {
                             .setPositiveButton("重新加载",(d,which)->{
                                 if(destroyed)return;
                                 renderCrashCount=0;
-                                initMainWebView();
-                                if(web!=null)web.loadUrl("https://app.kumone.local/");
+                                recreateMainWebView();
                             })
                             .setNegativeButton("关闭",(d,which)->finish())
                             .show();
@@ -329,7 +357,7 @@ public class MainActivity extends Activity {
     private JSONObject savedDeck(int slot) throws JSONException {
         SharedPreferences p=getSharedPreferences(PlaybackService.stateName(slot),MODE_PRIVATE);
         return new JSONObject().put("queue",new JSONArray(p.getString("queue","[]")))
-            .put("index",p.getInt("index",0)).put("mode",p.getString("mode","list"))
+            .put("index",p.getInt("index",0)).put("mode",p.getString("mode","list")).put("repeatPassesLeft",p.getInt("repeatPassesLeft",0))
             .put("playing",false).put("savedPlaying",p.getBoolean("playing",false))
             .put("deckPlaying",false).put("level",p.getFloat("deckVolume",1f))
             .put("position",p.getInt("position",0)).put("duration",0).put("deck",slot)
@@ -784,6 +812,7 @@ public class MainActivity extends Activity {
                     case "allPlatformLiked":result=allPlatformLiked();break;
                     case "extraEntityTracks":result=extraAuth.entityTracks(a.getString("platform"),a.getString("kind"),a.getString("id"));break;
                     case "extraArtistAlbums":result=extraAuth.artistAlbums(a.getString("platform"),a.optString("id",""),a.optString("name",""));break;
+                    case "kugouChorus":result=extraAuth.kugouChorus(a.getJSONArray("hashes"));break;
                     case "extraSearch":result=extraAuth.search(a.getString("query"),a.optInt("type",1),a.optInt("limit",30),a.optString("platform",""));break;
                     case "hotSearch":{
                         String p=a.optString("platform","netease");
@@ -1254,13 +1283,14 @@ public class MainActivity extends Activity {
         if (PlaybackService.current == null && a.has("deck") && ("mode".equals(action) || "seek".equals(action))) {
             int slot = a.optInt("deck") == 1 ? 1 : 0;
             SharedPreferences.Editor edit = getSharedPreferences(PlaybackService.stateName(slot),MODE_PRIVATE).edit();
-            if ("mode".equals(action)) edit.putString("mode",a.optString("mode","list"));
+            if ("mode".equals(action)) edit.putString("mode",a.optString("mode","list"))
+                .putInt("repeatPassesLeft","single".equals(a.optString("mode"))?Math.max(0,a.optInt("value")):0);
             else edit.putInt("position",Math.max(0,a.optInt("value")));
             edit.apply();
             PlaybackService host = PlaybackService.instance;
             PlaybackService.Engine target = host == null ? null : host.deck(slot);
             if (target != null) {
-                if ("mode".equals(action)) target.mode = a.optString("mode","list");
+                if ("mode".equals(action)) target.setQueueMode(a.optString("mode","list"),a.optLong("value"));
                 else target.seek(a.optLong("value"));
             }
             return;
@@ -2010,11 +2040,88 @@ public class MainActivity extends Activity {
     @Override protected void onPause(){
         super.onPause();
     }
+    private void recreateMainWebView(){
+        if(destroyed||rootContainer==null)return;
+        pendingWebRecreate=false;
+        pageLoaded=false;
+        cancelResumeHealthWatchdog();
+        initMainWebView();
+        if(web!=null)web.loadUrl("https://app.kumone.local/");
+    }
+
+    private void cancelResumeHealthWatchdog(){
+        if(resumeHealthWatchdog!=null){
+            ui.removeCallbacks(resumeHealthWatchdog);
+            resumeHealthWatchdog=null;
+        }
+    }
+
+    @Override public void onConfigurationChanged(android.content.res.Configuration newConfig){
+        super.onConfigurationChanged(newConfig);
+        if(web!=null){
+            try{web.getSettings().setTextZoom(100);}catch(Exception ignored){}
+        }
+    }
+
+    @Override protected void onPause(){
+        activityForeground=false;
+        cancelResumeHealthWatchdog();
+        if(web!=null){
+            try{web.onPause();}catch(Exception ignored){}
+        }
+        super.onPause();
+    }
+
     @Override protected void onResume(){
         super.onResume();
+        activityForeground=true;
         mobileUpdater.resume();
         if(qishuiPassport!=null)qishuiPassport.onHostResume();
+        if(pendingWebRecreate||web==null){
+            renderCrashCount=0;
+            recreateMainWebView();
+            return;
+        }
+        try{
+            web.getSettings().setTextZoom(100);
+            web.onResume();
+            web.resumeTimers();
+            web.invalidate();
+        }catch(Exception ignored){}
+        String currentUrl=web.getUrl();
+        if(currentUrl==null||currentUrl.isEmpty()){
+            recreateMainWebView();
+            return;
+        }
         evaluate("window.dispatchEvent(new Event('app-foreground'))");
+        if(pageLoaded){
+            final WebView target=web;
+            cancelResumeHealthWatchdog();
+            Runnable watchdog=()->{
+                resumeHealthWatchdog=null;
+                if(destroyed||!activityForeground||web!=target)return;
+                Log.w("Antunes","WebView unresponsive after resume, recreating");
+                recreateMainWebView();
+            };
+            resumeHealthWatchdog=watchdog;
+            ui.postDelayed(watchdog,1800);
+            try{
+                target.evaluateJavascript(
+                    "(function(){var p=document.getElementById('page');return (document.body&&document.body.children.length>0&&(!p||p.innerHTML.length>0))?'ok':'empty';})()",
+                    value->{
+                        cancelResumeHealthWatchdog();
+                        if(destroyed||!activityForeground||web!=target)return;
+                        if(value==null||"null".equals(value)||"\"empty\"".equals(value)){
+                            Log.w("Antunes","WebView blank DOM after resume ("+value+"), recreating");
+                            recreateMainWebView();
+                        }
+                    }
+                );
+            }catch(Exception e){
+                cancelResumeHealthWatchdog();
+                recreateMainWebView();
+            }
+        }
     }
     @Override protected void onDestroy(){
         destroyed=true;

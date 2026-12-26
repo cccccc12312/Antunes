@@ -402,6 +402,7 @@ private struct IOSPlaybackWindow: View {
             .environmentObject(player)
             .environmentObject(account)
             .environmentObject(settings)
+            .environment(\.openDestination, openDestination)
         }
         .modifier(NowPlayingLoginPresenter())
         // The fullScreenCover sits above the root toast overlay, so re-host the
@@ -684,10 +685,17 @@ private struct IOSPlaybackWindow: View {
             .overlay(alignment: .bottom) {
                 Group {
                 if !isReadingConversation && (dualBar || verticalTabBar) {
+                    // iOS 26.x 竖屏下 TabView 隐藏底栏后仍保留 34pt 底部安全区，
+                    // 内层 ignoresSafeArea 不会把定高 VerticalBottomDock 压到底部，
+                    // 传 landscapeBottomInset(20) 会叠加成 54pt 偏高；仅对 26.x 竖屏
+                    // 改用与常规底栏一致的 bottomOffset(-14)，落回距底 20pt，不触碰 iOS 27+。
+                    let isIOS26Portrait = !isLandscape
+                        && ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 26
+                    let verticalBottomPadding = isIOS26Portrait ? bottomOffset : landscapeBottomInset
                     VerticalBottomDock(items: visibleTabItems, selection: tabSelection,
                                        onReselect: { popToRoot($0) }, transitionNamespace: nowPlayingTransition,
-                                       bottomPadding: landscapeBottomInset, size: size, dual: dualBar)
-                        .ignoresSafeArea(.container, edges: .bottom)
+                                       bottomPadding: verticalBottomPadding, size: size, dual: dualBar)
+                        .ignoresSafeArea(.container, edges: isIOS26Portrait ? [] : .bottom)
                 } else if !isReadingConversation {
                 layout {
                     if hasTrack {
@@ -2764,27 +2772,27 @@ struct IOSLibraryView: View {
             }
         }
         var id: String { key }
-        @MainActor func sortItem(ownSource: String? = nil) -> NamedPlaylist {
+        @MainActor func sortItem(ownSource: String? = nil, canDelete: Bool = false) -> NamedPlaylist {
             switch self {
             case .allPlatformLiked:
                 return NamedPlaylist(id: key, name: "全平台收藏", trackCount: 0,
                                      source: "本地聚合", subtitle: "自动汇总各平台收藏",
-                                     coverURL: AllPlatformLikedModel.shared.rowCoverURL)
+                                     coverURL: AllPlatformLikedModel.shared.rowCoverURL, canDelete: false)
             case .local(let p):
                 return NamedPlaylist(id: key, name: p.name, trackCount: p.entries.count,
-                                     source: "本地聚合", coverURL: p.coverURL)
+                                     source: "本地聚合", coverURL: p.coverURL, canDelete: canDelete)
             case .own(let p):
                 return NamedPlaylist(id: key, name: p.name, trackCount: p.trackCount,
-                                     source: ownSource, coverURL: p.coverURL?.resizedImageURL(80))
+                                     source: ownSource, coverURL: p.coverURL?.resizedImageURL(80), canDelete: canDelete)
             case .ownQQ(let p):
                 return NamedPlaylist(id: key, name: p.name, trackCount: p.trackCount,
-                                     source: ownSource, coverURL: Self.qqCoverURL(p.coverURL))
+                                     source: ownSource, coverURL: Self.qqCoverURL(p.coverURL), canDelete: canDelete)
             case .other(let e):
                 return NamedPlaylist(id: key, name: e.playlist.name, trackCount: e.playlist.trackCount,
-                                     source: e.platform.displayName, coverURL: e.playlist.coverURL?.resizedImageURL(80))
+                                     source: e.platform.displayName, coverURL: e.playlist.coverURL?.resizedImageURL(80), canDelete: false)
             case .otherQQ(let e):
                 return NamedPlaylist(id: key, name: e.playlist.name, trackCount: e.playlist.trackCount,
-                                     source: "QQ 音乐", coverURL: Self.qqCoverURL(e.playlist.coverURL))
+                                     source: "QQ 音乐", coverURL: Self.qqCoverURL(e.playlist.coverURL), canDelete: false)
             }
         }
 
@@ -2819,6 +2827,72 @@ struct IOSLibraryView: View {
 
     private func orderedCreatedRows(isQQ: Bool) -> [LibraryCreatedRow] {
         PlaylistOrderStore.ordered(createdRows(isQQ: isQQ), platform: isQQ ? "qq" : "netease", key: \.key)
+    }
+
+    private func canDeleteCreatedRow(_ row: LibraryCreatedRow) -> Bool {
+        switch row {
+        case .local:
+            return true
+        case .own(let p):
+            guard p.specialType != 5, account.authenticatedAccountID != nil else { return false }
+            return ExtraPlatformAuthStore.shared.isLoggedIn || MusicClient.shared.authenticationFingerprint != nil
+        case .ownQQ(let p):
+            let dirid = p.dirid > 0 ? p.dirid : (qqAuth.createdPlaylists.first(where: { $0.id == p.id })?.dirid ?? 0)
+            return qqAuth.isLoggedIn && dirid > 0 && dirid != 201 && qqAuth.likedPlaylist?.id != p.id
+        case .allPlatformLiked, .other, .otherQQ:
+            return false
+        }
+    }
+
+    private func sortItems(for rows: [LibraryCreatedRow], ownSource: String? = nil) -> [NamedPlaylist] {
+        rows.map { $0.sortItem(ownSource: ownSource, canDelete: canDeleteCreatedRow($0)) }
+    }
+
+    @MainActor
+    private func deleteSortedPlaylist(_ item: NamedPlaylist) async throws {
+        if item.id.hasPrefix("local:") {
+            let localID = String(item.id.dropFirst("local:".count))
+            guard localID != "all-platform-liked" else { return }
+            guard LocalPlaylistStore.shared.deletePlaylist(id: localID) else {
+                throw NSError(domain: "LocalPlaylistStore", code: -1,
+                              userInfo: [NSLocalizedDescriptionKey: "未找到对应本地歌单"])
+            }
+            return
+        }
+        if item.id.hasPrefix("self:"), let playlistID = Int(item.id.dropFirst("self:".count)) {
+            let isExtra = ExtraPlatformAuthStore.shared.isLoggedIn
+            let owner = account.authenticatedAccountID
+            let scope = account.offlineScope
+            let binding = MusicClient.shared.authenticationFingerprint
+            guard owner != nil, scope != nil, isExtra || binding != nil else {
+                throw MusicAPIError.needLogin
+            }
+            if isExtra {
+                try await MusicAPI.deletePlaylist(id: playlistID, binding: nil)
+            } else if let binding {
+                try await MusicAPI.deletePlaylist(id: playlistID, binding: binding)
+            } else {
+                throw MusicAPIError.needLogin
+            }
+            if let scope {
+                await PlaylistSnapshotStore.shared.removePlaylist(id: playlistID, scope: scope)
+            }
+            guard owner == account.authenticatedAccountID, scope == account.offlineScope else { return }
+            account.userPlaylists.removeAll { $0.id == playlistID }
+            Task { await account.refreshLibrary() }
+            return
+        }
+        if item.id.hasPrefix("qq:") {
+            let rawID = String(item.id.dropFirst("qq:".count))
+            // `qq:<accountID>:<playlistID>` 属于其他账号，仅删除当前登录 QQ 账号的 `qq:<playlistID>`。
+            guard !rawID.contains(":"),
+                  let summary = qqAuth.createdPlaylists.first(where: { $0.id == rawID }),
+                  summary.dirid > 0, summary.dirid != 201, qqAuth.likedPlaylist?.id != summary.id else {
+                throw NSError(domain: "QQMusicAuth", code: -1,
+                              userInfo: [NSLocalizedDescriptionKey: "当前歌单不支持删除"])
+            }
+            try await qqAuth.deletePlaylist(dirid: summary.dirid)
+        }
     }
 
     /// 展示其他平台歌单时，当前平台自己的歌单也标注平台；关闭时不显示平台。
@@ -3248,20 +3322,26 @@ struct IOSLibraryView: View {
             Button("取消", role: .cancel) { newLocalPlaylistName = "" }
         }
         .sheet(isPresented: $showGuestPlaylistSort) {
-            PlaylistSortView(platform: "guest", items: movedLocalRows.map { $0.sortItem() })
+            PlaylistSortView(
+                platform: "guest",
+                items: sortItems(for: movedLocalRows),
+                onDelete: { try await deleteSortedPlaylist($0) }
+            )
         }
         .sheet(isPresented: $showQQPlaylistSort) {
             PlaylistSortView(
                 platform: "qq",
-                items: createdRows(isQQ: true).map { $0.sortItem(ownSource: ownCreatedPlatformSource) },
-                onCreate: { showQQPlaylistSort = false; showNewPlaylist = true }
+                items: sortItems(for: createdRows(isQQ: true), ownSource: ownCreatedPlatformSource),
+                onCreate: { showQQPlaylistSort = false; showNewPlaylist = true },
+                onDelete: { try await deleteSortedPlaylist($0) }
             )
         }
         .sheet(isPresented: $showPlaylistSort) {
             PlaylistSortView(
                 platform: "netease",
-                items: createdRows(isQQ: false).map { $0.sortItem(ownSource: ownCreatedPlatformSource) },
-                onCreate: { showPlaylistSort = false; showNewPlaylist = true }
+                items: sortItems(for: createdRows(isQQ: false), ownSource: ownCreatedPlatformSource),
+                onCreate: { showPlaylistSort = false; showNewPlaylist = true },
+                onDelete: { try await deleteSortedPlaylist($0) }
             )
         }
     }

@@ -3415,6 +3415,19 @@ final class ExtraPlatformAuth {
         return result;
     }
 
+    JSONObject kugouChorus(JSONArray hashes) throws Exception {
+        JSONArray rows = new JSONArray();
+        for (int i = 0; i < hashes.length() && rows.length() < 2; i++) {
+            String hash = hashes.optString(i, "");
+            if (hash.matches("[a-fA-F0-9]{32}")) {
+                rows.put(new JSONObject().put("hash", hash.toUpperCase(Locale.ROOT)));
+            }
+        }
+        if (rows.length() == 0) return new JSONObject();
+        String url = "https://expendablekmrcdn.kugou.com/v1/audio_climax/audio?data=" + urlEncode(rows.toString());
+        return new JSONObject(httpGet(url, Collections.singletonMap("User-Agent", BROWSER_UA)));
+    }
+
     JSONObject search(String query, int type, int limit, String platformOverride) throws Exception {
         return search(query, type, limit, null, platformOverride);
     }

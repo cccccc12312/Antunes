@@ -315,6 +315,7 @@ private struct NeteaseExploreView: View {
                 tracks = (try? await MusicAPI.songDetails(ids: Array(ids.prefix(500)), sourcePlatform: .netease))?.songs ?? []
             }
             player.play(tracks: tracks, source: .playlist(id),
+                        origin: .playlist(detail.playlist, platform: .netease),
                         context: .playlist(id: id, name: detail.playlist.name))
         }
     }

@@ -268,6 +268,10 @@ struct PlayerLyricsList: View {
                 .onChange(of: settings.showLyricsTranslation) { _ in
                     keepActiveLineAnchored(proxy: proxy)
                 }
+                .onChange(of: lyrics.hasLocalReadings) { ready in
+                    guard ready, !isUserScrolling, SettingsManager.shared.lyricsAnnotation != .off else { return }
+                    keepActiveLineAnchored(proxy: proxy)
+                }
                 .onChange(of: settings.lyricsAnnotation) { _ in
                     keepActiveLineAnchored(proxy: proxy)
                 }
@@ -355,7 +359,8 @@ struct PlayerLyricsList: View {
     }
 
     private func lyricLine(_ line: LyricLine, isActive: Bool) -> some View {
-        Button {
+        let idleScale = min(0.98, idleSize / max(1, activeSize))
+        return Button {
             guard !isLyricsTapSuppressed() else { return }
             AppTouchFeedback.perform()
             player.seek(to: line.time)
@@ -363,12 +368,14 @@ struct PlayerLyricsList: View {
             VStack(alignment: settings.lyricsAlignment.frameAlignment.horizontal, spacing: 5) {
                 if settings.lyricsAnnotation == .romaji, let romaji = line.romaji {
                     Text(romaji)
-                        .font(.system(size: isActive ? annotationSize : annotationSize - 2, weight: .medium))
+                        .font(.system(size: annotationSize, weight: .medium))
                         .foregroundStyle(annotationInk.opacity(isActive ? 0.7 : 0.35))
                 }
+                // 与 AM 播放器一致：按当前行字号排版并保持字重不变，长句在列宽内自然折行；
+                // 非当前行向下缩放（≤ 1），避免放大后超出容器右/两侧被裁切。
                 LyricMainText(
                     line: line, isActive: isActive,
-                    size: idleSize, weight: isActive ? .bold : .semibold,
+                    size: activeSize, weight: .bold,
                     verbatim: settings.verbatimLyrics,
                     inactiveOpacity: inactiveOpacity,
                     alignment: settings.lyricsAlignment.nsTextAlignment,
@@ -378,16 +385,17 @@ struct PlayerLyricsList: View {
                 )
                 if settings.showLyricsTranslation, let translation = line.translation {
                     Text(translation)
-                        .font(.system(size: isActive ? annotationSize + 1 : annotationSize - 1, weight: .medium))
+                        .font(.system(size: annotationSize + 1, weight: .medium))
                         .foregroundStyle(annotationInk.opacity(isActive ? 0.7 : 0.35))
                 }
             }
             .multilineTextAlignment(settings.lyricsAlignment.textAlignment)
+            .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: settings.lyricsAlignment.frameAlignment)
             .contentShape(Rectangle())
             .opacity(isPlayerPage && backdropInk != nil && !settings.playerFlowInk ? 1
                               : (isActive || isUserScrolling ? 1 : idleRowOpacity))
-            .scaleEffect(isActive ? max(1.04, activeSize / max(1, idleSize)) : 1, anchor: settings.lyricsAlignment.scaleAnchor)
+            .scaleEffect(isActive ? 1 : idleScale, anchor: settings.lyricsAlignment.scaleAnchor)
         }
         .buttonStyle(.plain)
         .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.36), value: isActive)

@@ -356,6 +356,7 @@ struct PlaylistDetailView: View {
         }
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
+        .playlistEdgeBackOnIOS16()
         .toolbarBackground(gradientStyle != nil ? .hidden : .automatic, for: .navigationBar)
         .progressiveTopBarInLandscape()
         .background(Platform.windowBackgroundColor.ignoresSafeArea())
@@ -503,7 +504,7 @@ struct PlaylistDetailView: View {
             coverFlowOpen: { index in
                 let tracks = playable
                 guard tracks.indices.contains(index) else { return }
-                player.play(tracks: tracks, source: .playlist(playlistID),
+                player.play(tracks: tracks, source: .playlist(playlistID), origin: queueOrigin,
                             startAt: tracks[index],
                             context: .playlist(id: playlistID, name: detail.name))
             },
@@ -521,7 +522,7 @@ struct PlaylistDetailView: View {
             description: detail.description,
             editDescription: isOwnPlaylist ? { showFullDescription = true } : nil,
             isFavorite: detail.subscribed, canPlay: !playable.isEmpty,
-            play: { player.play(tracks: playable, source: .playlist(playlistID), context: .playlist(id: playlistID, name: detail.name)) },
+            play: { player.play(tracks: playable, source: .playlist(playlistID), origin: queueOrigin, context: .playlist(id: playlistID, name: detail.name)) },
             favorite: !isOwnPlaylist && canUseCurrentAccount && account.isLoggedIn ? { toggleSubscribe(detail) } : nil,
             shuffle: { playShuffled(detail) },
             search: search,
@@ -607,6 +608,14 @@ struct PlaylistDetailView: View {
     }
     #endif
 
+    private var queueOrigin: QueuePlaylistOrigin? {
+        guard let detail = model.detail else { return nil }
+        let platform = otherOwner?.platform ?? sourcePlatform ?? account.activePlatform
+        return QueuePlaylistOrigin(platform: platform.displayName, name: isLikedList ? "我喜欢的音乐" : detail.name,
+            target: .playlist(playlistID, platform, chart: isToplist, radar: recommendationContext == .radar,
+                              liked: isLikedList, owner: otherOwner))
+    }
+
     private var isToplist: Bool {
         openedFromChart || !(model.detail?.toplistType ?? "").isEmpty || MusicAPI.knownToplistIDs.contains(playlistID)
     }
@@ -624,7 +633,7 @@ struct PlaylistDetailView: View {
             tracks: tracks,
             showRank: isToplist,
             privileges: model.privileges,
-            source: .playlist(playlistID),
+            source: .playlist(playlistID), origin: queueOrigin,
             context: model.detail.map { .playlist(id: playlistID, name: $0.name) },
             removableFromPlaylistID: isOwnPlaylist ? playlistID : nil,
             onRemoved: { track in Task { await model.remove(track) } },
@@ -1016,7 +1025,7 @@ struct PlaylistDetailView: View {
             HStack(spacing: 10) {
                 collectionFavorite(detail)
                 Button {
-                    player.play(tracks: playable, source: .playlist(playlistID),
+                    player.play(tracks: playable, source: .playlist(playlistID), origin: queueOrigin,
                                 context: model.detail.map { .playlist(id: playlistID, name: $0.name) })
                 } label: {
                     HStack(spacing: 6) {
@@ -1034,7 +1043,7 @@ struct PlaylistDetailView: View {
                 }
                 .buttonStyle(.pressable)
                 .disabled(playable.isEmpty)
-                .dualPlaylistMenu { PlayerService.shared.play(tracks: playable, source: .playlist(playlistID), context: .playlist(id: playlistID, name: detail.name)) }
+                .dualPlaylistMenu { PlayerService.shared.play(tracks: playable, source: .playlist(playlistID), origin: queueOrigin, context: .playlist(id: playlistID, name: detail.name)) }
 
                 if isPlaylistActionVisible("shuffle") {
                     shuffleButton(detail)
@@ -1161,7 +1170,7 @@ struct PlaylistDetailView: View {
             collectionFavorite(detail)
             #endif
             Button {
-                player.play(tracks: playable, source: .playlist(playlistID),
+                player.play(tracks: playable, source: .playlist(playlistID), origin: queueOrigin,
                             context: .playlist(id: playlistID, name: detail.name))
             } label: {
                 Label("播放全部", systemImage: "play.fill")
@@ -1174,7 +1183,7 @@ struct PlaylistDetailView: View {
             }
             .buttonStyle(.pressable)
             .disabled(playable.isEmpty)
-            .dualPlaylistMenu { PlayerService.shared.play(tracks: playable, source: .playlist(playlistID), context: .playlist(id: playlistID, name: detail.name)) }
+            .dualPlaylistMenu { PlayerService.shared.play(tracks: playable, source: .playlist(playlistID), origin: queueOrigin, context: .playlist(id: playlistID, name: detail.name)) }
 
             #if os(iOS)
             if isPlaylistActionVisible("shuffle") {
@@ -1254,7 +1263,7 @@ struct PlaylistDetailView: View {
                     ToastCenter.shared.show(String(localized: "心动模式暂时不可用"))
                     return
                 }
-                player.play(tracks: tracks, source: .playlist(playlistID), context: .heartbeat)
+                player.play(tracks: tracks, source: .playlist(playlistID), origin: queueOrigin, context: .heartbeat)
                 ToastCenter.shared.show(String(localized: "已开启心动模式"))
             } catch {
                 ToastCenter.shared.show(error.localizedDescription)
@@ -1311,7 +1320,7 @@ struct PlaylistDetailView: View {
     }
 
     private func playShuffled(_ detail: PlaylistDetail) {
-        player.playShuffled(tracks: playable, source: .playlist(playlistID),
+        player.playShuffled(tracks: playable, source: .playlist(playlistID), origin: queueOrigin,
                             context: .playlist(id: playlistID, name: detail.name))
     }
 

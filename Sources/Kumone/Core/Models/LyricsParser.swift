@@ -35,6 +35,9 @@ struct LyricLine: Identifiable, Hashable {
 
 struct ParsedLyrics: Hashable {
     var lines: [LyricLine] = []
+    var canRequestJyutping = false
+    var hasLocalReadings = false
+    var estimatedChorus: [ChorusSegment] = []
     var isInstrumental = false
     var contributor: String?
     var translationContributor: String?
@@ -174,7 +177,10 @@ enum LyricsParser {
 
         func merge(_ body: String?, into keyPath: WritableKeyPath<LyricLine, String?>) {
             guard let body, !body.isEmpty else { return }
-            let secondary = parseLRC(body).filter { !$0.text.isEmpty }
+            var secondary = parseLRC(body).filter { !$0.text.isEmpty }
+            if secondary.isEmpty && keyPath == \LyricLine.romaji {
+                secondary = parseYRC(body).map { (time: $0.time, text: $0.text) }
+            }
             guard !secondary.isEmpty else { return }
             // A line and a secondary line pair up when each is the other's
             // nearest in time, within 1.5 s. Verbatim (yrc) lines can start a
@@ -196,29 +202,15 @@ enum LyricsParser {
                 guard let match = nearest(to: time, in: secondaryTimes),
                       lineForSecondary[match] == index,
                       abs(secondaryTimes[match] - time) < 1.5 else { continue }
+                if keyPath == \LyricLine.romaji && secondary[match].text == lines[index].text { continue }
                 lines[index][keyPath: keyPath] = secondary[match].text
             }
         }
 
         merge(response.ytlrc?.lyric ?? response.tlyric?.lyric, into: \.translation)
-        merge(response.yromalrc?.lyric ?? response.romalrc?.lyric, into: \.romaji)
-
-        // Readings are only meaningful for Japanese lyrics: fill the romaji
-        // gaps the service left, annotate the kanji, and drop stray annotations on
-        // everything else. Both are done here rather than in the view so a line
-        // is analysed once per track instead of once per frame.
-        if RomajiTranscriber.isJapanese(lines.map(\.text)) {
-            for i in lines.indices {
-                if lines[i].romaji == nil {
-                    lines[i].romaji = RomajiTranscriber.transcribe(lines[i].text)
-                }
-                lines[i].furigana = Furigana.segments(for: lines[i].text)
-            }
-        } else {
-            for i in lines.indices {
-                lines[i].romaji = nil
-            }
-        }
+        // Timed readings take priority, but may only cover part of a song.
+        merge(response.romalrc?.lyric, into: \.romaji)
+        merge(response.yromalrc?.lyric, into: \.romaji)
 
         out.lines = lines
         return out

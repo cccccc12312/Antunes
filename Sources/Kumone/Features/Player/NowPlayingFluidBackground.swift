@@ -751,7 +751,9 @@ final class FluidBackgroundNativeView: PlatformView {
         let display = displayLink(target: target, selector: #selector(FluidBackgroundLinkTarget.step(_:)))
         #else
         let display = CADisplayLink(target: target, selector: #selector(FluidBackgroundLinkTarget.step(_:)))
-        display.preferredFramesPerSecond = 60
+        // 使用 CAFrameRateRange 替代已废弃的 preferredFramesPerSecond=60，
+        // 避免在 iPhone 17 等 ProMotion 设备上施加硬 60Hz 约束或 80Hz 跳帧。
+        display.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
         #endif
         display.add(to: .main, forMode: .common)
         link = display
@@ -760,7 +762,9 @@ final class FluidBackgroundNativeView: PlatformView {
     fileprivate func step(_ display: CADisplayLink) {
         let now = CACurrentMediaTime()
         guard let lastTime else { self.lastTime = now; return }
+        #if os(macOS)
         guard now - lastTime >= 1.0 / 68 else { return }
+        #endif
         let delta = min(now - lastTime, 0.1)
         self.lastTime = now
         dark += (targetDark - dark) * Float(1 - exp(-delta / 0.25))

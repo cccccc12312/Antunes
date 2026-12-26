@@ -6,8 +6,7 @@ struct ChorusSegment: Equatable, Hashable, Sendable {
     let endTime: TimeInterval
 }
 
-/// Fetches and caches chorus intervals for any track (Netease directly, and
-/// other platforms / cloud tracks via automatic Netease track matching).
+/// Prefer native timing, then the same recording on another catalogue.
 actor ChorusService {
     static let shared = ChorusService()
 
@@ -17,19 +16,23 @@ actor ChorusService {
 
     func segments(for track: Track) async -> [ChorusSegment] {
         let origin = await CrossPlatformTrackMatcher.originPlatform(for: track)
-        let key = "\(origin.rawValue):\(track.id):\(track.isCloud ? 1 : 0)"
+        let key = "\(origin.rawValue):\(track.id):\(track.isCloud):\(track.platformSong?.kugouHash ?? ""):\(track.durationMS)"
         if let cached = cache[key] {
             return cached
         }
 
-        let resolved: [ChorusSegment]
-        if origin == .netease && !track.isCloud && track.id > 0 {
+        var resolved: [ChorusSegment] = []
+        let directNetease = origin == .netease && !track.isCloud && track.id > 0
+        if directNetease {
             resolved = (try? await MusicAPI.songChorus(id: track.id)) ?? []
-        } else {
+        }
+        if resolved.isEmpty && !Task.isCancelled {
+            resolved = await kugouChorus(for: track)
+        }
+        if resolved.isEmpty && !directNetease && !Task.isCancelled {
             resolved = await matchAndFetchNeteaseChorus(for: track)
         }
-
-        guard !Task.isCancelled else { return resolved }
+        guard !Task.isCancelled, !resolved.isEmpty else { return [] }
         store(resolved, forKey: key)
         return resolved
     }
@@ -43,6 +46,47 @@ actor ChorusService {
             }
         }
         cache[key] = segments
+    }
+
+    private func kugouChorus(for track: Track) async -> [ChorusSegment] {
+        var hashes: [String] = []
+        if let hash = track.platformSong?.kugouHash, !hash.isEmpty {
+            hashes = [hash]
+        } else {
+            let artist = track.artists.first?.name ?? track.artistNames
+            guard !track.name.isEmpty, !artist.isEmpty else { return [] }
+            let query = track.name + " " + artist
+            guard let hits = try? await ExtraPlatformRouter.shared.search(
+                query, type: .songs, limit: 12, offset: 0, platform: .kugou
+            ).songs else { return [] }
+            hashes = Array(rankCandidates(track, hits).compactMap { $0.platformSong?.kugouHash }.prefix(2))
+        }
+        let payload = hashes.filter { $0.range(of: #"^[a-fA-F0-9]{32}$"#, options: .regularExpression) != nil }
+            .map { ["hash": $0.uppercased()] }
+        guard !payload.isEmpty, !Task.isCancelled,
+              let data = try? JSONEncoder().encode(payload),
+              var parts = URLComponents(string: "https://expendablekmrcdn.kugou.com/v1/audio_climax/audio") else { return [] }
+        parts.queryItems = [URLQueryItem(name: "data", value: String(decoding: data, as: UTF8.self))]
+        guard let url = parts.url,
+              let (body, response) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 6)),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return [] }
+        return Self.parseKugou(body, durationMS: track.durationMS)
+    }
+
+    // One row per requested recording. The service can return a canonical hash
+    // for a different bitrate. Never concatenate regions from different rows.
+    static func parseKugou(_ body: Data, durationMS: Int) -> [ChorusSegment] {
+        guard let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              json["status"] as? Int == 1, let rows = json["data"] as? [[String: Any]] else { return [] }
+        for row in rows {
+            guard let start = Int(String(describing: row["start_time"] ?? "")),
+                  let end = Int(String(describing: row["end_time"] ?? "")),
+                  start >= 0, end > start, durationMS <= 0 || end <= durationMS + 1000,
+                  durationMS <= 0 || start < durationMS else { continue }
+            let limit = durationMS > 0 ? min(end, durationMS) : end
+            return [ChorusSegment(startTime: Double(start) / 1000, endTime: Double(limit) / 1000)]
+        }
+        return []
     }
 
     private func matchAndFetchNeteaseChorus(for track: Track) async -> [ChorusSegment] {
@@ -76,9 +120,7 @@ actor ChorusService {
         return []
     }
 
-    /// Ranks Netease candidates for chorus lookup. Unlike library matching,
-    /// tracks without Netease playback copyright are kept because `/song/chorus`
-    /// still returns accurate chorus timestamps for them.
+    /// Metadata matching is independent of playback rights.
     private func rankCandidates(_ source: Track, _ candidates: [Track]) -> [Track] {
         func normalized(_ s: String) -> String {
             s.precomposedStringWithCompatibilityMapping.lowercased()
@@ -104,20 +146,14 @@ actor ChorusService {
             guard normalized(PlaybackTrackMatch.strippedTitle(item.name)) == title else { continue }
             let other = artists(item)
             let shared = !names.isDisjoint(with: other)
-            if !names.isEmpty && !other.isEmpty && !shared { continue }
+            guard shared, sourceEdition == edition(item) else { continue }
             let delta = source.durationMS > 0 && item.durationMS > 0 ? abs(source.durationMS - item.durationMS) : 0
-            if delta > 10_000 { continue }
-            let sameEdition = sourceEdition == edition(item)
-            let closeDuration = delta <= 3_500
-            let score = (shared ? 4 : 0) + (sameEdition ? 2 : 0) + (closeDuration ? 1 : 0)
+            guard delta <= 3_500 else { continue }
+            let score = source.durationMS > 0 && item.durationMS > 0 ? 1 : 0
             scored.append((item, score, delta))
         }
-
-        return scored
-            .sorted { lhs, rhs in
-                if lhs.score != rhs.score { return lhs.score > rhs.score }
-                return lhs.delta < rhs.delta
-            }
-            .map(\.track)
+        return scored.sorted {
+            $0.score == $1.score ? $0.delta < $1.delta : $0.score > $1.score
+        }.map(\.track)
     }
 }

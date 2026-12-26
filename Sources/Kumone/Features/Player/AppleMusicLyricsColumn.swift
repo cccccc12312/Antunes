@@ -283,6 +283,10 @@ struct AppleMusicLyricsColumn: View {
                 .onReceive(SettingsManager.shared.$showLyricsTranslation.dropFirst()) { _ in
                     keepActiveLineAnchored(proxy: proxy, height: viewport.size.height)
                 }
+                .onChange(of: lyrics.hasLocalReadings) { ready in
+                    guard ready, !isUserScrolling, SettingsManager.shared.lyricsAnnotation != .off else { return }
+                    keepActiveLineAnchored(proxy: proxy, height: viewport.size.height)
+                }
                 .onReceive(SettingsManager.shared.$lyricsAnnotation.dropFirst()) { _ in
                     keepActiveLineAnchored(proxy: proxy, height: viewport.size.height)
                 }

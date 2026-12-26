@@ -246,6 +246,7 @@ public class PlaybackService extends Service {
         try { queue = new JSONArray(prefs.getString("queue","[]")); } catch (JSONException ignored) { return; }
         index = Math.max(0,Math.min(queue.length()-1,prefs.getInt("index",0)));
         mode = prefs.getString("mode","list");
+        repeatPassesLeft = prefs.getInt("repeatPassesLeft",0);
         lastPositionMs = prefs.getInt("position",0);
         JSONObject song = queue.optJSONObject(index);
         lastDurationMs = song == null ? 0 : song.optLong("duration");
@@ -287,6 +288,26 @@ public class PlaybackService extends Service {
     long lastPlayedTrackId = 0;
     volatile int index = 0;
     volatile String mode = "list", error = "";
+    // 包含当前遍。0 为普通无限单曲循环；有限循环只属于这首歌。
+    volatile int repeatPassesLeft;
+
+    void setQueueMode(String selected, long passes) {
+        cancelMix();
+        mode = selected;
+        repeatPassesLeft = "single".equals(mode) ? (int)Math.max(0, Math.min(Integer.MAX_VALUE, passes)) : 0;
+        retryMix = 0;
+    }
+
+    private boolean repeatsCurrentPass() {
+        return "single".equals(mode) && repeatPassesLeft != 1;
+    }
+
+    private void finishCountedRepeat() {
+        if (repeatPassesLeft > 0) {
+            repeatPassesLeft = 0;
+            mode = "list";
+        }
+    }
     volatile boolean prepared = false, loading = false, lastPlaying = false;
     volatile long lastPositionMs = 0, lastDurationMs = 0, lastSnapshotAtMs = 0;
     boolean resumeAfterFocus = false;
@@ -563,7 +584,7 @@ public class PlaybackService extends Service {
                     JSONArray next = new JSONArray(queueExtra(intent));
                     if (next.length() == 0 || next.length() > 2000) throw new Exception();
                     queue=next; index=Math.max(0,Math.min(intent.getIntExtra("index",0),queue.length()-1));
-                    mode=intent.getStringExtra("mode"); load();
+                    setQueueMode(intent.getStringExtra("mode"),intent.getLongExtra("value",0)); load();
                 } catch (Exception e) { error="播放队列无效"; changed(); }
             } else if ("replaceQueue".equals(action)) {
                 if (radio != null) return START_NOT_STICKY;
@@ -625,7 +646,7 @@ public class PlaybackService extends Service {
             else if ("toggle".equals(action)) { if (isPlaying()) pause(); else resume(); }
             else if ("pause".equals(action)) pause();
             else if ("seek".equals(action)) seek(intent.getLongExtra("value",0));
-            else if ("mode".equals(action)) { mode=intent.getStringExtra("mode"); persist(); changed(); }
+            else if ("mode".equals(action)) { setQueueMode(intent.getStringExtra("mode"),intent.getLongExtra("value",0)); persist(); changed(); }
             else if ("sleep".equals(action)) { long mins = intent.getLongExtra("value",0); sleepAt=mins > 0 ? System.currentTimeMillis()+mins*60000 : 0; changed(); }
             else if ("remove".equals(action)) {
                 int n=(int)intent.getLongExtra("value",-1);
@@ -1326,6 +1347,7 @@ public class PlaybackService extends Service {
         radio = null;
         radioWaiting = false;
         if (queue.length() == 0) mode = getSharedPreferences(stateName(slot), MODE_PRIVATE).getString("mode", "list");
+        finishCountedRepeat();
         queue = tracks;
         index = start;
         load(position, false);
@@ -1337,6 +1359,7 @@ public class PlaybackService extends Service {
         releasePlayer();
         queue = new JSONArray();
         index = 0;
+        finishCountedRepeat();
         radio = new RadioStation(platform, sceneMode == null ? "default" : sceneMode, sceneId, api.sessionEpoch());
         radioWaiting = false;
         radioFailures = 0;
@@ -1503,7 +1526,14 @@ public class PlaybackService extends Service {
         cancelMix();
         if (radio != null) { nextRadio(direction < 0); return; }
         if(queue.length()==0)return;
-        if(ended && "single".equals(mode)) {seek(0);resume();return;}
+        if (ended && repeatsCurrentPass()) {
+            if (repeatPassesLeft > 1) repeatPassesLeft--;
+            seek(0);
+            resume();
+            persist();
+            return;
+        }
+        finishCountedRepeat();
         if("shuffle".equals(mode)&&direction>0&&queue.length()>1) index=(index+1+RANDOM.nextInt(queue.length()-1))%queue.length();
         else index=(index+direction+queue.length())%queue.length();
         load();
@@ -1558,6 +1588,7 @@ public class PlaybackService extends Service {
     void clearForAccountChange() { host.clearAccount(); }
 
     private void resetDeck() {
+        finishCountedRepeat();
         generation++;
         radio = null;
         radioWaiting = false;
@@ -1700,7 +1731,7 @@ public class PlaybackService extends Service {
         try { s.put("queue",visible).put("index",index).put("radioInserted",station != null && station.buffer.playingInsertion())
             .put("fm",radio != null).put("liveRadio",radio != null)
             .put("radioPlatform",radio == null ? "" : radio.platform).put("radioScene",radio == null ? "" : radio.sceneMode)
-            .put("playing",isPlaying()).put("loading",loading).put("error",error).put("mode",mode).put("sleepAt",sleepAt).put("position",currentPositionMs()).put("duration",currentDurationMs()).put("quality",servedQuality).put("platform",servedPlatform).put("sourcePlatform",servedSourcePlatform).put("borrowed",borrowedPlatform).put("local",playedLocal); } catch(Exception ignored){}
+            .put("playing",isPlaying()).put("loading",loading).put("error",error).put("mode",mode).put("repeatPassesLeft",repeatPassesLeft).put("sleepAt",sleepAt).put("position",currentPositionMs()).put("duration",currentDurationMs()).put("quality",servedQuality).put("platform",servedPlatform).put("sourcePlatform",servedSourcePlatform).put("borrowed",borrowedPlatform).put("local",playedLocal); } catch(Exception ignored){}
         return s;
     }
 
@@ -1708,7 +1739,7 @@ public class PlaybackService extends Service {
         int pos = (int) currentPositionMs();
         // 「playing」是冷启动自动续播的唯一依据：暂停会立刻落盘一次（false），
         // 被系统杀掉/强停则停在最后一次 3 秒定时落盘上（true）。
-        getSharedPreferences(stateName(slot),MODE_PRIVATE).edit().putString("queue",queue.toString()).putInt("index",index).putString("mode",mode).putInt("position",pos).putBoolean("playing",isPlaying())
+        getSharedPreferences(stateName(slot),MODE_PRIVATE).edit().putString("queue",queue.toString()).putInt("index",index).putString("mode",mode).putInt("repeatPassesLeft",repeatPassesLeft).putInt("position",pos).putBoolean("playing",isPlaying())
             .putString("lastUrl",lastPlayedUrl == null ? "" : lastPlayedUrl).putString("lastUrlMime",lastPlayedMime == null ? "" : lastPlayedMime)
             .putString("lastUrlCacheKey",lastPlayedCacheKey == null ? "" : lastPlayedCacheKey)
             .putString("lastUrlQuality",lastPlayedQuality == null ? "" : lastPlayedQuality)
@@ -2533,7 +2564,7 @@ public class PlaybackService extends Service {
         handler.removeCallbacks(mixStep);
         var prefs=getSharedPreferences("player",MODE_PRIVATE);
         if(player==null||
-            (radio==null&&("single".equals(mode)||queue.length()<2))){cancelMix();return;}
+            (radio==null&&(repeatsCurrentPass()||queue.length()<2))){cancelMix();return;}
         long duration=player.getDuration();
         if(duration<=0){cancelMix();return;}
         long left=duration-(seeking?seekTarget:player.getCurrentPosition());
@@ -2623,6 +2654,7 @@ public class PlaybackService extends Service {
         equalizer=null;player=null;customPlaybackFile=null;
         if(oldPlayer!=null)oldPlayer.setVolume(0f);
         if(radio!=null){if(m.skipped!=null)radio.buffer.next();radio.buffer.next();queue=new JSONArray().put(m.song);radioAdvanceOnResume=false;radioFailures=0;}
+        finishCountedRepeat();
         index=m.to;generation++;
         player=m.next;customPlaybackFile=m.lease;
         equalizer=m.eq;m.eq=null;

@@ -245,6 +245,10 @@ struct LocalPlaylistDetailView: View {
     @State private var draftName = ""
     @State private var draftDesc = ""
 
+    private var queueOrigin: QueuePlaylistOrigin? {
+        playlist.map { QueuePlaylistOrigin(platform: "本地聚合", name: $0.name, target: .local(playlistID)) }
+    }
+
     private var playlist: LocalPlaylist? {
         store.playlist(id: playlistID)
     }
@@ -273,6 +277,7 @@ struct LocalPlaylistDetailView: View {
         .navigationTitle(playlist?.name ?? "本地聚合歌单")
         #endif
         #if os(iOS)
+        .playlistEdgeBackOnIOS16()
         .navigationBarTitleDisplayMode(.inline)
         #endif
         #if os(iOS)
@@ -375,7 +380,7 @@ struct LocalPlaylistDetailView: View {
                         coverFlowOpen: { index in
                             guard tracks.indices.contains(index) else { return }
                             for e in playlist.entries { e.hydratePlaybackMetadata() }
-                            player.play(tracks: tracks, source: .playlist(0),
+                            player.play(tracks: tracks, source: .playlist(0), origin: queueOrigin,
                                         startAt: tracks[index],
                                         context: .playlist(id: 0, name: playlist.name))
                         },
@@ -385,11 +390,11 @@ struct LocalPlaylistDetailView: View {
                         canPlay: !tracks.isEmpty,
                         play: {
                             for e in playlist.entries { e.hydratePlaybackMetadata() }
-                            player.play(tracks: tracks, source: .playlist(0), context: .playlist(id: 0, name: playlist.name))
+                            player.play(tracks: tracks, source: .playlist(0), origin: queueOrigin, context: .playlist(id: 0, name: playlist.name))
                         },
                         shuffle: {
                             for e in playlist.entries { e.hydratePlaybackMetadata() }
-                            player.playShuffled(tracks: tracks, source: .playlist(0), context: .playlist(id: 0, name: playlist.name))
+                            player.playShuffled(tracks: tracks, source: .playlist(0), origin: queueOrigin, context: .playlist(id: 0, name: playlist.name))
                         },
                         searchLabel: "在歌单内查找",
                         search: {
@@ -490,7 +495,7 @@ struct LocalPlaylistDetailView: View {
                 EmptyStateView(icon: "music.note.list", title: tracks.isEmpty ? "暂无歌曲" : "没有匹配的歌曲", subtitle: tracks.isEmpty ? "可在任意平台歌曲菜单中「收藏到歌单」加入" : nil)
                     .padding(.vertical, 32)
             } else {
-                TrackListView(tracks: filtered.map(\.track), localEntries: filtered,
+                TrackListView(tracks: filtered.map(\.track), origin: queueOrigin, localEntries: filtered,
                               onLocalRemoval: { pendingEntryRemoval = $0 })
                     .padding(.horizontal, Theme.Layout.contentInset - 10)
             }
@@ -532,7 +537,7 @@ struct LocalPlaylistDetailView: View {
                         HStack(spacing: 8) {
                             Button {
                                 for e in playlist.entries { e.hydratePlaybackMetadata() }
-                                player.play(tracks: tracks, source: .playlist(0), context: .playlist(id: 0, name: playlist.name))
+                                player.play(tracks: tracks, source: .playlist(0), origin: queueOrigin, context: .playlist(id: 0, name: playlist.name))
                             } label: {
                                 Label("播放全部", systemImage: "play.fill")
                             }
@@ -541,11 +546,11 @@ struct LocalPlaylistDetailView: View {
                             .disabled(tracks.isEmpty)
                             .dualPlaylistMenu {
                                 for e in playlist.entries { e.hydratePlaybackMetadata() }
-                                PlayerService.shared.play(tracks: tracks, source: .playlist(0), context: .playlist(id: 0, name: playlist.name))
+                                PlayerService.shared.play(tracks: tracks, source: .playlist(0), origin: queueOrigin, context: .playlist(id: 0, name: playlist.name))
                             }
                             Button {
                                 for e in playlist.entries { e.hydratePlaybackMetadata() }
-                                player.playShuffled(tracks: tracks, source: .playlist(0), context: .playlist(id: 0, name: playlist.name))
+                                player.playShuffled(tracks: tracks, source: .playlist(0), origin: queueOrigin, context: .playlist(id: 0, name: playlist.name))
                             } label: {
                                 Label("随机播放", systemImage: "shuffle")
                             }
