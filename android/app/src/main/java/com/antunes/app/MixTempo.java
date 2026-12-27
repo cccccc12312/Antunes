@@ -36,32 +36,44 @@ final class MixTempo {
         }
     }
     static final class Analysis {
-        final double bpm;
+        final double bpm,energy;
         final long introSkipMs;
-        Analysis(double bpm,long introSkipMs){this.bpm=bpm;this.introSkipMs=introSkipMs;}
+        Analysis(double bpm,long introSkipMs){this(bpm,introSkipMs,0);}
+        Analysis(double bpm,long introSkipMs,double energy){this.bpm=bpm;this.introSkipMs=introSkipMs;this.energy=energy;}
     }
     static double bpm(SimpleCache cache,String url,String key,boolean tail,BooleanSupplier valid){
         return analyze(cache,url,key,tail,0.42,false,valid).bpm;
     }
     static Analysis analyze(SimpleCache cache,String url,String key,boolean tail,double minConfidence,boolean detectIntro,BooleanSupplier valid){
+        return analyze(cache,url,key,tail,minConfidence,detectIntro,valid,null);
+    }
+    static Analysis localStyleSample(android.content.Context context,String url,BooleanSupplier valid) {
+        return analyze(null,url,null,false,.42,false,valid,context);
+    }
+    private static Analysis analyze(SimpleCache cache,String url,String key,boolean tail,double minConfidence,
+                                    boolean detectIntro,BooleanSupplier valid,android.content.Context local) {
         if(url==null||!valid.getAsBoolean())return new Analysis(0,0);
         MediaExtractor e=new MediaExtractor();
         MediaCodec decoder=null;
         try{
             Uri uri=Uri.parse(url);
             if("file".equals(uri.getScheme()))e.setDataSource(uri.getPath());
+            else if(local!=null && "content".equals(uri.getScheme())) e.setDataSource(local,uri,null);
+            else if(local!=null) return new Analysis(0,0);
             else e.setDataSource(new Cached(cache,key==null?url:key));
             int index=0;
             while(index<e.getTrackCount()&&!e.getTrackFormat(index).getString(MediaFormat.KEY_MIME).startsWith("audio/"))index++;
             if(index==e.getTrackCount())return new Analysis(0,0);
             e.selectTrack(index);
             MediaFormat f=e.getTrackFormat(index);
+            if(local!=null && f.containsKey(MediaFormat.KEY_DURATION))
+                e.seekTo(Math.min(45_000_000L,f.getLong(MediaFormat.KEY_DURATION)/4),MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
             if(tail&&f.containsKey(MediaFormat.KEY_DURATION))e.seekTo(Math.max(0,f.getLong(MediaFormat.KEY_DURATION)-24000000L),MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
             decoder=MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME));
             decoder.configure(f,null,null,0);decoder.start();
             int rate=f.getInteger(MediaFormat.KEY_SAMPLE_RATE),ch=f.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
             int samples=0,count=0,loudFrames=0,introStartFrame=-1;
-            double sum=0,last=0;
+            double sum=0,last=0,energySum=0,peak=0;
             double[] onset=new double[1600];
             MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
             long deadline=SystemClock.elapsedRealtime()+5000;
@@ -89,6 +101,7 @@ final class MixTempo {
                                     if(++loudFrames>=8)introStartFrame=Math.max(0,count-7);
                                 }else loudFrames=0;
                             }
+                            energySum+=energy;peak=Math.max(peak,energy);
                             onset[count++]=Math.max(0,energy-last);last=energy;sum=0;samples=0;
                         }
                     }
@@ -96,7 +109,7 @@ final class MixTempo {
                 }
             }
             long skipMs=(!tail&&detectIntro&&introStartFrame>30)?Math.min(15_000L,introStartFrame*10L):0L;
-            return new Analysis(estimate(onset,count,minConfidence),skipMs);
+            return new Analysis(estimate(onset,count,minConfidence),skipMs, count>=800 && peak>0 ? energySum/count/peak : 0);
         }catch(Exception ignored){return new Analysis(0,0);}
         finally{if(decoder!=null)decoder.release();e.release();}
     }

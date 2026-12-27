@@ -77,7 +77,10 @@ struct LocalPlaylist: Codable, Hashable, Identifiable, Sendable {
 final class LocalPlaylistStore: ObservableObject {
     static let shared = LocalPlaylistStore()
 
-    @Published private(set) var allPlaylists: [LocalPlaylist] = []
+    private(set) var revision: UInt64 = 0
+    @Published private(set) var allPlaylists: [LocalPlaylist] = [] {
+        didSet { revision &+= 1 }
+    }
     let syncChanges = PassthroughSubject<Void, Never>()
 
     var playlists: [LocalPlaylist] {

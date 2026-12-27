@@ -8,10 +8,11 @@ struct QueuePrefetchRequest: Equatable {
     let pendingDownloadTrackIDs: Set<Int>
     var maxTracks: Int = 3
     var allowMetered: Bool = false
+    var preferLocal: Bool = false
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.scope == rhs.scope && lhs.currentTrackID == rhs.currentTrackID && lhs.tracks == rhs.tracks
-            && lhs.quality == rhs.quality && lhs.maxTracks == rhs.maxTracks && lhs.allowMetered == rhs.allowMetered
+            && lhs.quality == rhs.quality && lhs.maxTracks == rhs.maxTracks && lhs.allowMetered == rhs.allowMetered && lhs.preferLocal == rhs.preferLocal
     }
 }
 
@@ -116,6 +117,13 @@ final class QueuePrefetcher {
             guard isCurrent(ticket) else { return }
             visitedTrackIDs.insert(track.id)
             if isDownloaded(track.id) { continue }
+            if request.preferLocal {
+                if let local = await LocalCopyFinder.lease(for: track, quality: nil, accountScope: request.scope) {
+                    try? await OfflineStore.shared.release(local)
+                    continue
+                }
+                guard isCurrent(ticket) else { return }
+            }
             do {
                 if let cached = try await cache.entry(for: track.id, requestedQuality: request.quality) {
                     guard isCurrent(ticket) else { return }

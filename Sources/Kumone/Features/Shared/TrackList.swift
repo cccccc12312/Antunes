@@ -20,20 +20,41 @@ enum RecommendationContext {
 // MARK: - Row
 
 @MainActor
-private final class ListPlaybackState: ObservableObject {
+private final class ListPlaybackState {
     static let shared = ListPlaybackState()
-    @Published private(set) var trackID: Int?
+
+    final class Row: ObservableObject {
+        @Published var isCurrent: Bool
+        init(isCurrent: Bool) { self.isCurrent = isCurrent }
+    }
+
+    // A transition affects only the previous and next IDs. Repeated appearances
+    // of a track share a flag, and the index does not retain offscreen rows.
+    private let rows = NSMapTable<NSNumber, Row>.strongToWeakObjects()
+    private var currentID: Int?
+    private var subscription: AnyCancellable?
+
+    func row(for id: Int) -> Row {
+        let key = NSNumber(value: id)
+        if let row = rows.object(forKey: key) { return row }
+        let row = Row(isCurrent: currentID == id)
+        rows.setObject(row, forKey: key)
+        return row
+    }
 
     private init() {
         #if os(iOS)
-        DualPlayback.shared.$focused.map { $0.$currentTrack }.switchToLatest()
-            .map { $0?.id }.removeDuplicates().assign(to: &$trackID)
+        let tracks = DualPlayback.shared.$focused.map { $0.$currentTrack }.switchToLatest()
         #else
-        PlayerService.shared.$currentTrack
-            .map { $0?.id }
-            .removeDuplicates()
-            .assign(to: &$trackID)
+        let tracks = PlayerService.shared.$currentTrack
         #endif
+        subscription = tracks.map { $0?.id }.removeDuplicates().sink { [weak self] id in
+            guard let self else { return }
+            let previous = currentID
+            currentID = id
+            if let previous { rows.object(forKey: NSNumber(value: previous))?.isCurrent = false }
+            if let id { rows.object(forKey: NSNumber(value: id))?.isCurrent = true }
+        }
     }
 }
 
@@ -61,7 +82,7 @@ struct TrackRow: View {
     let onPlay: () -> Void
     private let keepArtworkWhileRefreshing: Bool
 
-    @ObservedObject private var playback = ListPlaybackState.shared
+    @ObservedObject private var playback: ListPlaybackState.Row
     @EnvironmentObject private var account: AccountStore
     @Environment(\.openDestination) private var openDestination
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -91,10 +112,11 @@ struct TrackRow: View {
         self.onRecommendationReplaced = onRecommendationReplaced
         self.onPlay = onPlay
         self.keepArtworkWhileRefreshing = keepArtworkWhileRefreshing
+        _playback = ObservedObject(wrappedValue: ListPlaybackState.shared.row(for: track.id))
         _downloadState = ObservedObject(wrappedValue: DownloadManager.shared.trackState(for: track.id))
     }
 
-    private var isCurrent: Bool { playback.trackID == track.id }
+    private var isCurrent: Bool { playback.isCurrent }
     private var isHovering: Bool { hoveredTrackID == track.id }
     private var isOffline: Bool { downloadState.isOffline }
     private var isPlayable: Bool { playability == .playable || isOffline }
@@ -425,6 +447,8 @@ private struct LocalRemovalKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
+    @Entry var editPlaylistTracks: (() -> Void)? = nil
+
     fileprivate var removeLocalEntry: (() -> Void)? {
         get { self[LocalRemovalKey.self] }
         set { self[LocalRemovalKey.self] = newValue }
@@ -695,6 +719,61 @@ struct RecommendationTrackCard<Label: View>: View {
     }
 }
 
+struct PlaylistSelectionBar<ID: Hashable>: View {
+    @Binding var isSelecting: Bool
+    @Binding var selectedIDs: Set<ID>
+    let selectedTrackList: () -> [Track]
+    let toggleSelectAll: () -> Void
+    let downloadSelection: () -> Void
+    let likeSelection: () -> Void
+    @State private var addSelectionToPlaylist = false
+
+    private func selectionAction(_ symbol: String, _ label: String,
+                                 enabled: Bool = true,
+                                 action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 17))
+                .frame(width: 38, height: 38)
+                .background(.primary.opacity(0.06), in: Circle())
+                .opacity(enabled ? 1 : 0.35)
+        }
+        .buttonStyle(.pressable)
+        .disabled(!enabled)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier("playlist-select-\(label)")
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text("已选 \(selectedIDs.count) 首")
+                .font(.system(size: 13, weight: .medium))
+                .lineLimit(1)
+                .accessibilityIdentifier("playlist-select-count")
+            Spacer(minLength: 0)
+            selectionAction("checkmark.circle", "全选") { toggleSelectAll() }
+            selectionAction("arrow.down.circle", "下载所选", enabled: !selectedIDs.isEmpty) { downloadSelection() }
+            selectionAction("heart", "收藏所选", enabled: !selectedIDs.isEmpty) { likeSelection() }
+            selectionAction("text.badge.plus", "添加到歌单", enabled: !selectedIDs.isEmpty) {
+                addSelectionToPlaylist = true
+            }
+            Button("完成") {
+                withAnimation(AppAnimation.standard) {
+                    isSelecting = false
+                    selectedIDs = []
+                }
+            }
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(Theme.accent)
+            .accessibilityIdentifier("playlist-select-done")
+        }
+        .padding(.vertical, 2)
+        .addToPlaylistPicker(isPresented: $addSelectionToPlaylist) {
+            AddToPlaylistSheet(tracks: selectedTrackList())
+        }
+    }
+}
+
 struct TrackContextMenu: ViewModifier {
     #if os(iOS)
     @AppStorage("customGlass") private var customGlass = false
@@ -715,7 +794,7 @@ struct TrackContextMenu: ViewModifier {
     @EnvironmentObject private var account: AccountStore
     @Environment(\.openDestination) private var openDestination
     @State private var addToPlaylistTrack: Track?
-    @State private var commentsTrack: Track?
+    @Environment(\.editPlaylistTracks) private var editPlaylistTracks
     @State private var replacingRecommendationIDs: Set<Int> = []
 
     private var isReplacingRecommendation: Bool { replacingRecommendationIDs.contains(track.id) }
@@ -741,12 +820,8 @@ struct TrackContextMenu: ViewModifier {
             .addToPlaylistPicker(item: $addToPlaylistTrack) { selectedTrack in
                 AddToPlaylistSheet(track: selectedTrack)
             }
-            .sheet(item: $commentsTrack) { selectedTrack in
-                SongCommentsView(track: selectedTrack)
-            }
             .onChange(of: track.id) { _ in
                 addToPlaylistTrack = nil
-                commentsTrack = nil
             }
     }
 
@@ -763,6 +838,7 @@ struct TrackContextMenu: ViewModifier {
         Button("下一首播放") {
             player.addToPlayNext(track)
         }
+        Button("相似风格漫游") { player.startFM(styleSeed: track) }
         Divider()
         let targets = savedRemovals(track)
         if !targets.contains(where: { $0.playlistID == nil }) {
@@ -777,6 +853,9 @@ struct TrackContextMenu: ViewModifier {
         }
         Button("收藏到歌单…") {
             addToPlaylistTrack = track
+        }
+        if let editPlaylistTracks {
+            Button("编辑歌单", action: editPlaylistTracks)
         }
         if let removeLocalEntry {
             Button("从歌单中删除", role: .destructive, action: removeLocalEntry)
@@ -811,10 +890,6 @@ struct TrackContextMenu: ViewModifier {
             }
             .disabled(isReplacingRecommendation)
         }
-        TrackBlacklistMenu(track: track, inGlassMenu: customGlass)
-        SongCommentsMenuButton(track: track) {
-            commentsTrack = track
-        }
         Divider()
         if track.album.id > 0 || track.qqAlbumMID != nil {
             Button("查看专辑") {
@@ -828,11 +903,6 @@ struct TrackContextMenu: ViewModifier {
             }
         } else if artists.count > 1 {
             TrackArtistsMenu(track: track, artists: artists, inGlassMenu: customGlass, openDestination: openDestination)
-        }
-        Divider()
-        Button("复制链接") {
-            Platform.copyToPasteboard(string: Upstream.songPageURL(id: track.id)?.absoluteString ?? "")
-            ToastCenter.shared.show(String(localized: "链接已复制"))
         }
     }
 }
@@ -1115,6 +1185,7 @@ struct TrackListView: View {
     var queue: [Track]?
     /// 每首歌的磁盘占用文字（如「12.0 MB」），用于「已下载」列表。
     var sizeLabels: [Int: String] = [:]
+    var localSelection: Binding<Set<String>>?
     var localEntries: [LocalPlaylistEntry]?
     var onLocalRemoval: ((LocalPlaylistEntry) -> Void)?
 
@@ -1129,8 +1200,9 @@ struct TrackListView: View {
             LazyVStack(spacing: rowSpacing) {
                 if let localEntries, let onLocalRemoval {
                     // 平台间数字 ID 可能重复，搜索结果也必须使用原始条目标识。
-                    ForEach(Array(localEntries.enumerated()), id: \.element.id) { index, entry in
-                        row(at: index).environment(\.removeLocalEntry, { onLocalRemoval(entry) })
+                    let rows = localEntries.indices.lazy.map { (index: $0, id: localEntries[$0].id) }
+                    ForEach(rows, id: \.id) { index, _ in
+                        row(at: index).environment(\.removeLocalEntry, { onLocalRemoval(localEntries[index]) })
                     }
                 } else {
                     rows(in: tracks.indices)
@@ -1198,11 +1270,18 @@ struct TrackListView: View {
                         context: context)
         }
         return VStack(spacing: 0) {
-            if let selection {
-                let selected = selection.wrappedValue.contains(track.id)
+            if selection != nil || localSelection != nil {
+                let entryID = localEntries?[index].id
+                let selected = entryID.map { localSelection?.wrappedValue.contains($0) == true }
+                    ?? (selection?.wrappedValue.contains(track.id) == true)
                 let selectable = Button {
-                    if selected { selection.wrappedValue.remove(track.id) }
-                    else { selection.wrappedValue.insert(track.id) }
+                    if let entryID, let localSelection {
+                        if selected { localSelection.wrappedValue.remove(entryID) }
+                        else { localSelection.wrappedValue.insert(entryID) }
+                    } else if let selection {
+                        if selected { selection.wrappedValue.remove(track.id) }
+                        else { selection.wrappedValue.insert(track.id) }
+                    }
                 } label: {
                     HStack(spacing: 0) {
                         Image(systemName: selected ? "checkmark.circle.fill" : "circle")

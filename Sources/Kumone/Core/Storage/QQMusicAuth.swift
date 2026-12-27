@@ -1325,20 +1325,43 @@ final class QQMusicAuth: ObservableObject {
         }
     }
 
+    // Lyric lookup must not register search results as playback tracks.
+    func lyricCandidates(query: String) async -> [(mid: String, track: Track)] {
+        let rows = await searchSongRows(query: query, limit: 10, cookieOverride: "") ?? []
+        return rows.enumerated().compactMap { index, row in
+            guard let track = decodeQQTrack(row, fallbackIndex: index, register: false) else { return nil }
+            return (QQSearchMetadata.mid(row), track)
+        }
+    }
+
     func fetchLyrics(songmid: String) async -> LyricResponse? {
+        await Self.fetchPlayLyrics(songmid: songmid, cookieHeader: effectiveCookieHeader)
+    }
+
+    /// 优先通过 `musicu.fcg` 的 `GetPlayLyricInfo` 拉取 QQ 歌词（含完整翻译 `trans` 与罗马音 `roma`），
+    /// 失败或无内容时回落旧接口 `fcg_query_lyric_new.fcg`。
+    nonisolated static func fetchPlayLyrics(songmid: String, cookieHeader: String = "") async -> LyricResponse? {
         let smid = songmid.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !smid.isEmpty,
-              let encoded = smid.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)
-        else { return nil }
-        let header = effectiveCookieHeader
-        let urlString = "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=\(encoded)&format=json&nobase64=1&g_tk=5381"
-        guard let root = await Self.httpGetJSON(urlString, cookieHeader: header, referer: "https://y.qq.com/") else { return nil }
-        let lyric = Self.unescapeHTML(root["lyric"] as? String ?? "")
-        let trans = Self.unescapeHTML(root["trans"] as? String ?? "")
-        guard !lyric.isEmpty else { return nil }
+        guard !smid.isEmpty else { return nil }
+
+        if let modern = await fetchPlayLyricInfo(songmid: smid, cookieHeader: cookieHeader) {
+            return modern
+        }
+
+        guard let encoded = smid.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=\(encoded)&format=json&nobase64=1&g_tk=5381") else { return nil }
+        var fallbackReq = URLRequest(url: url, timeoutInterval: 6)
+        fallbackReq.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+        fallbackReq.setValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36", forHTTPHeaderField: "User-Agent")
+        if !cookieHeader.isEmpty { fallbackReq.setValue(cookieHeader, forHTTPHeaderField: "Cookie") }
+        guard let (fallbackData, _) = try? await URLSession.shared.data(for: fallbackReq),
+              let root = try? JSONSerialization.jsonObject(with: fallbackData) as? [String: Any] else { return nil }
+        let lyric = unescapeHTML(root["lyric"] as? String ?? "")
+        let trans = unescapeHTML(root["trans"] as? String ?? "")
+        guard !lyric.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         return LyricResponse(
             lrc: .init(lyric: lyric),
-            tlyric: trans.isEmpty ? nil : .init(lyric: trans),
+            tlyric: trans.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : .init(lyric: trans),
             romalrc: nil,
             yrc: nil,
             ytlrc: nil,
@@ -1350,7 +1373,64 @@ final class QQMusicAuth: ObservableObject {
         )
     }
 
-    private static func unescapeHTML(_ raw: String) -> String {
+    private nonisolated static func fetchPlayLyricInfo(songmid: String, cookieHeader: String) async -> LyricResponse? {
+        guard let url = URL(string: "https://u.y.qq.com/cgi-bin/musicu.fcg") else { return nil }
+        let body: [String: Any] = [
+            "comm": ["ct": 19, "cv": 1859, "uin": 0],
+            "req": [
+                "module": "music.musichallSong.PlayLyricInfo",
+                "method": "GetPlayLyricInfo",
+                "param": [
+                    "songMID": songmid, "songID": 0,
+                    "lyric": 1, "trans": 1, "roma": 1,
+                    "qrc": 0, "crypt": 0,
+                    "lrc_t": 0, "qrc_t": 0, "trans_t": 0, "roma_t": 0,
+                ],
+            ],
+        ]
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+        var req = URLRequest(url: url, timeoutInterval: 6)
+        req.httpMethod = "POST"
+        req.httpBody = bodyData
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+        req.setValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36", forHTTPHeaderField: "User-Agent")
+        if !cookieHeader.isEmpty { req.setValue(cookieHeader, forHTTPHeaderField: "Cookie") }
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let reqObj = root["req"] as? [String: Any],
+              let d = reqObj["data"] as? [String: Any] else { return nil }
+
+        let lyric = decodeQQLyricField(d["lyric"] as? String)
+        guard !lyric.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let trans = decodeQQLyricField(d["trans"] as? String)
+        let roma = decodeQQLyricField(d["roma"] as? String)
+        return LyricResponse(
+            lrc: .init(lyric: lyric),
+            tlyric: trans.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : .init(lyric: trans),
+            romalrc: roma.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : .init(lyric: roma),
+            yrc: nil,
+            ytlrc: nil,
+            yromalrc: nil,
+            lyricUser: nil,
+            transUser: nil,
+            nolyric: nil,
+            uncollected: nil
+        )
+    }
+
+    private nonisolated static func decodeQQLyricField(_ raw: String?) -> String {
+        guard let raw, !raw.isEmpty else { return "" }
+        if !raw.contains("["),
+           let decoded = Data(base64Encoded: raw, options: .ignoreUnknownCharacters),
+           let text = String(data: decoded, encoding: .utf8), !text.isEmpty {
+            return unescapeHTML(text)
+        }
+        return unescapeHTML(raw)
+    }
+
+    nonisolated static func unescapeHTML(_ raw: String) -> String {
         guard !raw.isEmpty else { return "" }
         return raw
             .replacingOccurrences(of: "&apos;", with: "'")

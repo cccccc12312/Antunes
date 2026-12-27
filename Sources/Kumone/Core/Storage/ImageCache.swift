@@ -136,6 +136,8 @@ actor ImageCache {
     }
 
     private func loadImage(for url: URL, onCachedImage: CachedImageHandler?) async -> PlatformImage? {
+        // Fast scrolling can cancel a row while it waits for this actor.
+        guard !Task.isCancelled else { return nil }
         let memoryKey = url.absoluteString as NSString
         if let cached = memory.object(forKey: memoryKey) {
             return cached
@@ -148,9 +150,13 @@ actor ImageCache {
         let key = Self.cacheKey(for: url)
         let requestGeneration = generation
         // The exact file, decoded once: it is both the preview and the answer.
-        let exact = onCachedImage == nil ? nil : diskImage(for: key, requestedURL: url)
-        if let onCachedImage, let preview = exact ?? cachedVariant(for: url) {
-            await onCachedImage(preview)
+        if let onCachedImage {
+            if let exact = diskImage(for: key, requestedURL: url) {
+                remember(exact, for: memoryKey)
+                await onCachedImage(exact)
+                return exact
+            }
+            if let preview = cachedVariant(for: url) { await onCachedImage(preview) }
         }
         guard !Task.isCancelled else { return nil }
         // Delivering the preview hops to MainActor; another caller may have
@@ -160,9 +166,10 @@ actor ImageCache {
             let result = await existing.task.value
             return result ?? cachedVariant(for: url)
         }
+        let checkedDisk = onCachedImage != nil
         let task = Task<PlatformImage?, Never> { [self] in
             let fileURL = directory.appendingPathComponent(key)
-            if let image = exact ?? diskImage(for: key, requestedURL: url) {
+            if !checkedDisk, let image = diskImage(for: key, requestedURL: url) {
                 return image
             }
             if let data = await offlineArtwork(url),

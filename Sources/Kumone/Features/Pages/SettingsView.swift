@@ -46,11 +46,19 @@ private struct SettingsNavigation: View {
         _navigation = StateObject(wrappedValue: SettingsNavigationState(snapshot: savedPath.wrappedValue))
     }
 
+    private var resolvedRootTitleDisplayMode: NavigationBarItem.TitleDisplayMode {
+        if #unavailable(iOS 17.0), titleDisplayMode != .inline {
+            return .large
+        }
+        return titleDisplayMode
+    }
+
     var body: some View {
         NavigationStack(path: $navigation.path) {
             SettingsHome()
                 .navigationTitle("设置")
-                .navigationBarTitleDisplayMode(titleDisplayMode)
+                .navigationBarTitleDisplayMode(resolvedRootTitleDisplayMode)
+                .modifier(IOS16LargeTitleRootModifier(enabled: titleDisplayMode != .inline))
                 .toolbar {
                     if #available(iOS 26.0, *), customGlass {
                         ToolbarItem(placement: .topBarTrailing) {
@@ -67,28 +75,31 @@ private struct SettingsNavigation: View {
                     }
                 }
                 .navigationDestination(for: SettingsView.SettingsPage.self) { page in
-                    switch page {
-                    case .category(let category, let target):
-                        SettingsView(category: category, searchTarget: target)
-                            .navigationTitle(category.rawValue)
-                            .navigationBarTitleDisplayMode(.inline)
-                    case .storage:
-                        StorageSpaceView {
-                            dismiss()
-                            openDestination(.downloaded)
+                    Group {
+                        switch page {
+                        case .category(let category, let target):
+                            SettingsView(category: category, searchTarget: target)
+                                .navigationTitle(category.rawValue)
+                                .navigationBarTitleDisplayMode(.inline)
+                        case .storage:
+                            StorageSpaceView {
+                                dismiss()
+                                openDestination(.downloaded)
+                            }
+                            .background(SettingsScrollPosition(key: "settings.storage.scrollY"))
+                        case .autoMix:
+                            MobileMixSettings()
+                        case .bottomActions:
+                            PlayerBottomActionsSettingsView()
+                        case .soundEffects:
+                            SoundEffectsPage()
+                                .background(SettingsScrollPosition(key: "settings.SoundEffectsPage.scrollY"))
+                        case .about:
+                            AboutView()
+                                .background(SettingsScrollPosition(key: "settings.AboutView.scrollY"))
                         }
-                        .background(SettingsScrollPosition(key: "settings.storage.scrollY"))
-                    case .autoMix:
-                        MobileMixSettings()
-                    case .bottomActions:
-                        PlayerBottomActionsSettingsView()
-                    case .soundEffects:
-                        SoundEffectsPage()
-                            .background(SettingsScrollPosition(key: "settings.SoundEffectsPage.scrollY"))
-                    case .about:
-                        AboutView()
-                            .background(SettingsScrollPosition(key: "settings.AboutView.scrollY"))
                     }
+                    .modifier(IOS16SettingsSubpageNavBarModifier())
                 }
         }
         .onChange(of: navigation.path) { _ in
@@ -186,6 +197,8 @@ fileprivate enum SettingsCategory: String, CaseIterable, Codable {
         case .general: return [
             ("触控反馈", "振动"),
             ("强制 120 帧", "高刷 120Hz 帧率 流畅"),
+            ("本地优先", "下载 离线文件 播放音质"),
+            ("听歌时长上报", "网易云 QQ 汽水 酷狗 官方 时长 同步 打卡"),
             ("提前预加载", "预加载 缓存 队列"),
             ("仅 Wi-Fi", "移动数据 流量 预加载 Wi-Fi"),
             ("点击搜索自动弹出键盘", "搜索 键盘 自动聚焦"),
@@ -1592,6 +1605,30 @@ struct SettingsView: View {
             .id("强制 120 帧")
             Toggle("点击搜索自动弹出键盘", isOn: $settings.searchAutoKeyboard)
                 .id("点击搜索自动弹出键盘")
+            Toggle(isOn: $settings.preferLocal) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("本地优先")
+                    Text("开启后优先播放已下载的歌曲，不受播放音质限制。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .id("本地优先")
+            Toggle(isOn: $settings.durationReportEnabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("听歌时长上报")
+                    Text("向所选平台同步听歌时长和最近播放。波点仅同步最近播放。关闭后保留本地记录。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .id("听歌时长上报")
+            if settings.durationReportEnabled {
+                Toggle("网易云音乐", isOn: $settings.durationReportNetease)
+                Toggle("QQ 音乐", isOn: $settings.durationReportQQ)
+                Toggle("汽水音乐", isOn: $settings.durationReportQishui)
+                Toggle("酷狗音乐", isOn: $settings.durationReportKugou)
+            }
             Stepper(value: $settings.preloadCount, in: SettingsManager.preloadCountRange) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("提前预加载：\(settings.preloadCount) 首")
@@ -2291,6 +2328,18 @@ private struct PlaybackSourcesInfoSheet: View {
 }
 
 #if os(iOS)
+/// iOS 16 上二级设置页在 push 转场期间使用透明 `scrollEdgeAppearance`，若列表已恢复
+/// 滚动偏移，首行内容会直接透出并与导航栏标题重叠，动画结束时再突现白底造成顶部闪烁。
+private struct IOS16SettingsSubpageNavBarModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #unavailable(iOS 17.0) {
+            content.toolbarBackground(.visible, for: .navigationBar)
+        } else {
+            content
+        }
+    }
+}
+
 /// Form 在 iOS 16 起由列表承载；首行离屏后仍由设置页持有观察者。
 @MainActor
 private final class SettingsScrollMemory: ObservableObject {
@@ -2311,17 +2360,34 @@ private final class SettingsScrollMemory: ObservableObject {
             }
         }
         DispatchQueue.main.async { [weak self, weak scroll] in
-            guard let self, let list = scroll, self.list === list, !list.isTracking else { return }
-            list.layoutIfNeeded()
-            if !restoreOffset {
-                offset.wrappedValue = Double(max(0, list.contentOffset.y + list.adjustedContentInset.top))
-                return
+            guard let self, let list = scroll, self.list === list else { return }
+            self.restoreIfReady(list, offset: offset, restoreOffset: restoreOffset, retriesLeft: 3)
+        }
+    }
+
+    private func restoreIfReady(_ list: UIScrollView, offset: Binding<Double>, restoreOffset: Bool, retriesLeft: Int) {
+        guard self.list === list, list.window != nil, !list.isTracking, !list.isDragging, !list.isDecelerating else { return }
+        list.layoutIfNeeded()
+        if !restoreOffset {
+            offset.wrappedValue = Double(max(0, list.contentOffset.y + list.adjustedContentInset.top))
+            return
+        }
+        let y = offset.wrappedValue
+        // 原本就在顶部时不再写 contentOffset，避免干扰 iOS 16 大标题展开或触发顶栏跳闪。
+        guard y > 0.5 else { return }
+        let top = list.adjustedContentInset.top
+        // push 初期 adjustedContentInset.top 可能尚未就位；此时写入偏移会把内容拉进导航栏后方。
+        if (top <= 0 || list.contentSize.height <= 0) && retriesLeft > 0 {
+            DispatchQueue.main.async { [weak self, weak list] in
+                guard let self, let list else { return }
+                self.restoreIfReady(list, offset: offset, restoreOffset: restoreOffset, retriesLeft: retriesLeft - 1)
             }
-            let y = offset.wrappedValue
-            let top = list.adjustedContentInset.top
-            let bottom = list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height
-            list.setContentOffset(CGPoint(x: list.contentOffset.x, y: max(-top, min(CGFloat(y) - top, bottom))),
-                                  animated: false)
+            return
+        }
+        let bottom = list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height
+        let targetY = max(-top, min(CGFloat(y) - top, max(-top, bottom)))
+        if abs(list.contentOffset.y - targetY) > 0.5 {
+            list.setContentOffset(CGPoint(x: list.contentOffset.x, y: targetY), animated: false)
         }
     }
 }

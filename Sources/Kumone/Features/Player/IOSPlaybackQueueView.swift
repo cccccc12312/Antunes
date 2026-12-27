@@ -5,7 +5,7 @@ private struct EditRepeatCountKey: EnvironmentKey {
     static let defaultValue: () -> Void = {}
 }
 
-private extension EnvironmentValues {
+extension EnvironmentValues {
     var editRepeatCount: () -> Void {
         get { self[EditRepeatCountKey.self] }
         set { self[EditRepeatCountKey.self] = newValue }

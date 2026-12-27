@@ -66,6 +66,42 @@ struct SoundEffectsTests {
         #expect(SoundEffectPreferences.customConfiguration(from: defaults, key: "custom") == .flat)
     }
 
+    @Test func stepAdjustmentMovesOneDBAndClampsAtLimits() {
+        let curve = EqualizerConfiguration.headThumpingVocal
+        #expect(curve.gains == [4, 5, 4, 2, 2, 1, 2, 1, 0, 1])
+        #expect(curve.adjusted(at: 1, by: 1).gains[1] == 6)
+        #expect(curve.adjusted(at: 1, by: -1).gains[1] == 4)
+        #expect(curve.adjusted(at: 99, by: 1) == curve)
+
+        let maxed = EqualizerConfiguration(gains: [12] + [Float](repeating: -12, count: 9))
+        #expect(maxed.adjusted(at: 0, by: 1).gains[0] == 12)
+        #expect(maxed.adjusted(at: 1, by: -1).gains[1] == -12)
+    }
+
+    @Test func savedPresetsRoundTripAndDistinguishNeverWritten() throws {
+        let suite = "SoundEffectsTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // 从没写过 -> nil（首次使用才种种子）；写过空数组 -> 空（删光了别再种）。
+        #expect(SoundEffectPreferences.savedPresets(from: defaults, key: "saved") == nil)
+        SoundEffectPreferences.saveSavedPresets([], to: defaults, key: "saved")
+        #expect(SoundEffectPreferences.savedPresets(from: defaults, key: "saved") == [])
+
+        let presets = [
+            SavedEqualizerPreset(name: "轰头·人声饱满",
+                                 gains: EqualizerConfiguration.headThumpingVocal.gains),
+            SavedEqualizerPreset(name: "超限钳制", gains: [99] + [Float](repeating: 0, count: 9)),
+        ]
+        SoundEffectPreferences.saveSavedPresets(presets, to: defaults, key: "saved")
+        let loaded = try #require(SoundEffectPreferences.savedPresets(from: defaults, key: "saved"))
+        #expect(loaded == presets)
+        #expect(loaded[1].gains[0] == 12)
+
+        defaults.set(Data("damaged".utf8), forKey: "saved")
+        #expect(SoundEffectPreferences.savedPresets(from: defaults, key: "saved") == [])
+    }
+
     @Test func automaticPreampKeepsTheModeledPeakBelowMinusHalfDB() {
         let sampleRate = 48_000.0
         #expect(EqualizerMath.automaticPreampDB(

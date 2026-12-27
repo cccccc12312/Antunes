@@ -49,13 +49,14 @@ enum MusicPlatform: String, Codable, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// LX 自定义音源用的平台代号（wy/tx/kg/kw/mg）。kw、mg 没有对应的官方账号，
+    /// LX 自定义音源用的平台代号（wy/tx/kg/kw/mg/qs/qsvip）。kw、mg 没有对应的官方账号，
     /// 因此返回 nil，音质名退回通用叫法。
     init?(lxKey: String) {
         switch lxKey.lowercased() {
         case "wy": self = .netease
         case "tx": self = .qq
         case "kg": self = .kugou
+        case "qs", "qsvip": self = .qishui
         default: return nil
         }
     }

@@ -268,6 +268,14 @@ actor AutoMixAudioAnalyzer {
         )
     }
 
+    // Called on a separate station-owned analyzer. Never stage a remote URL.
+    func localStyleSample(_ request: AutoMixAnalysisRequest) async throws -> AutoMixTrackAnalysis {
+        guard request.source.url.isFileURL, request.duration > 1 else { throw URLError(.badURL) }
+        defer { cachedAnalyses.removeAll() }
+        let start = Int(min(request.duration * 0.25, 45) * 1000)
+        return try await analyze(request, region: .window(startMilliseconds: start))
+    }
+
     func analyzePair(
         outgoing: AutoMixAnalysisRequest,
         incoming: AutoMixAnalysisRequest

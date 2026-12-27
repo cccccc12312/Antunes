@@ -62,6 +62,9 @@ struct AppleMusicNowPlayingView: View {
 
     @AppStorage("player.artworkFlow") private var artworkFlow = true
     @AppStorage("player.appleMusicShowsLyrics") private var showsLyrics = false
+    @AppStorage("customGlass") private var customGlass = false
+    @Environment(\.editRepeatCount) private var editRepeatCount
+    @Environment(\.openLogin) private var openLogin
 
     private enum ContentPanel: Hashable {
         case lyrics
@@ -801,7 +804,37 @@ struct AppleMusicNowPlayingView: View {
 
     // MARK: - Helpers
 
+    @ViewBuilder
     private func trackMoreMenu(track: Track) -> some View {
+        if #unavailable(iOS 26.0), !customGlass {
+            IOSLegacyPlayerMoreMenuButton(config: .init(
+                track: track,
+                player: player,
+                account: account,
+                settings: settings,
+                artworkFlow: $artworkFlow,
+                showsBottomActions: false,
+                showsAirPlay: false,
+                showsPlaybackMode: true,
+                onComments: { commentsTrackSheet = track },
+                onLyricSize: { showLyricSize = true },
+                onBottomActions: nil,
+                onAddToPlaylist: { showAddToPlaylist = true },
+                onSoundEffects: { showSoundEffects = true },
+                onAirPlay: nil,
+                onEditRepeatCount: editRepeatCount,
+                onOpenLogin: openLogin,
+                symbolSize: 20,
+                symbolWeight: .semibold,
+                tintColor: .white
+            ))
+            .frame(width: 44, height: 44)
+        } else {
+            appleMusicSwiftUIMoreMenu(track: track)
+        }
+    }
+
+    private func appleMusicSwiftUIMoreMenu(track: Track) -> some View {
         PlayerMoreMenu(title: track.name) {
             SongCommentsMenuButton(track: track, showsIcons: true) {
                 commentsTrackSheet = track

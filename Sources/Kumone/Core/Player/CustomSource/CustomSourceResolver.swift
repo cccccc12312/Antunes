@@ -156,7 +156,7 @@ enum CustomSourceResolver {
     }
 
     static func settingsTiers(capabilities: [LXScriptRuntime.Capabilities?]) -> [AudioQuality] {
-        let matchable = searchablePlatforms + ["kw"]
+        let matchable = searchablePlatforms + ["kw", "qs", "qsvip"]
         let tokens = capabilities.compactMap { $0 }.flatMap { declared in matchable.flatMap { declared[$0] ?? [] } }
         let supported = Set(tokens.compactMap(queryTier(for:)))
         if supported.isEmpty, capabilities.contains(where: { $0?.isEmpty != false }) {
@@ -367,8 +367,8 @@ enum CustomSourceResolver {
             await MainActor.run { CustomSourceStore.shared.clearPlaybackFailure(id: sourceID) }
             guard let url = LXScriptRuntime.url(address), url.host != nil,
                   ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { continue }
-            let probed = try? await audioFile(at: url, durationMS: track.durationMS)
-            guard let resolved = probeCandidate(url: url, token: token, track: track, sourceID: sourceID,
+            guard let probed = try? await audioFile(at: url, durationMS: track.durationMS),
+                  let resolved = probeCandidate(url: url, token: token, track: track, sourceID: sourceID,
                                                 sourceName: sourceName, platform: platform,
                                                 audioResult: probed, allowUnprobedFallback: true) else { continue }
             rows.append(resolved)
@@ -630,7 +630,7 @@ enum CustomSourceResolver {
         case .qq: "tx"
         case .kugou: "kg"
         case .bodian: "kw"
-        case .qishui: nil
+        case .qishui: declared["qs"] != nil ? "qs" : (declared["qsvip"] != nil ? "qsvip" : "qs")
         }
         let order = (own.map { [$0] } ?? []) + searchablePlatforms.filter { $0 != own }
         return order.filter { declared[$0] != nil }
@@ -820,6 +820,21 @@ enum CustomSourceResolver {
                 }
             }
             return nil
+        case "qs", "qsvip":
+            if origin == .qishui, let tid = track.platformSong?.qishui?.trackID, !tid.isEmpty {
+                info["songmid"] = tid
+                return info
+            }
+            for q in queries {
+                let res = try? await QishuiMusicAPI.shared.search(keyword: q, playlists: false, limit: 10, offset: 0)
+                if let found = res?.songs.first(where: {
+                    PlaybackTrackMatch.matches(track, title: $0.name, artist: $0.artists, durationMS: $0.duration * 1000)
+                }), let tid = found.qishui?.trackID, !tid.isEmpty {
+                    info["songmid"] = tid
+                    return info
+                }
+            }
+            return nil
         default:
             return nil
         }
@@ -901,6 +916,17 @@ enum CustomSourceResolver {
         let bitrate: Double? = (file.byteCount != nil && seconds > 10) ? (file.byteCount! * 8 / seconds) : nil
         let minimum = file.isMP4 ? minimumBitrate / 2 : minimumBitrate
         if let bitrate, bitrate < minimum { throw ResolveError.noStream("仅提供试听片段") }
+        if seconds >= 60 {
+            let actualDuration: Double?
+            if let flacSec = AudioQualityCheck.flacDuration(header: file.header) {
+                actualDuration = flacSec
+            } else {
+                actualDuration = await AudioQualityCheck.remoteDuration(url: url, timeoutSeconds: 4)
+            }
+            if let actualDuration, AudioQualityCheck.isDurationMismatch(actual: actualDuration, expected: seconds) {
+                throw ResolveError.noStream("媒体时长不符（疑似广告或试听片段）")
+            }
+        }
         return (file, bitrate)
     }
 

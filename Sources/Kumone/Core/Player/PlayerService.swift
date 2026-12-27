@@ -131,10 +131,18 @@ final class PlayerService: ObservableObject {
     @Published private(set) var autoMixQueue: [Track] = []
     @Published private(set) var playNextList: [Track] = []
     @Published private(set) var currentIndex = -1
-    @Published private(set) var currentTrack: Track?
+    @Published private(set) var currentTrack: Track? {
+        didSet {
+            DurationReporter.shared.onTrackChanged(currentTrack, sourceID: source.sourceID, isPlaying: isPlaying)
+        }
+    }
     private var playbackAccountID: Int?
     @Published private(set) var source: PlaySource = .none
-    @Published private(set) var isPlaying = false
+    @Published private(set) var isPlaying = false {
+        didSet {
+            DurationReporter.shared.onPlayingChanged(isPlaying, track: currentTrack, sourceID: source.sourceID, progress: progress)
+        }
+    }
     @Published private(set) var isBuffering = false
     @Published private(set) var duration: TimeInterval = 0
     @Published private(set) var servedQuality: String?
@@ -146,7 +154,10 @@ final class PlayerService: ObservableObject {
     /// Passthrough to the clock so existing `progress` reads/writes keep working.
     var progress: TimeInterval {
         get { clock.progress }
-        set { clock.progress = newValue }
+        set {
+            clock.progress = newValue
+            DurationReporter.shared.onProgressUpdated(newValue)
+        }
     }
     @Published var repeatMode: RepeatMode = .off {
         didSet { UserDefaults.standard.set(repeatMode.rawValue, forKey: "player.repeat") }
@@ -892,7 +903,7 @@ final class PlayerService: ObservableObject {
                 return s
             }()
             let ticket = MusicProviderContext.shared.ticket
-            let played = [QishuiPlayedMedia(track: currentTrack, position: progress)].compactMap { $0 }
+            let played = DurationReporter.shared.isEnabled(for: .qishui) ? [QishuiPlayedMedia(track: currentTrack, position: progress)].compactMap { $0 } : []
             if let page = try? await QishuiMusicAPI.shared.feedPage(state, played: played),
                MusicProviderContext.shared.ticket == ticket {
                 qishuiFeedState = page.state
@@ -3608,18 +3619,17 @@ final class PlayerService: ObservableObject {
     private func scrobbleStartIfNeeded(_ track: Track) {
         guard !startScrobbled else { return }
         startScrobbled = true
-        let tid = track.id
         let sid = source.sourceID
-        Task.detached { await MusicAPI.scrobbleStart(trackID: tid, sourceID: sid) }
+        DurationReporter.shared.onTrackRestarted(track, sourceID: sid, isPlaying: isPlaying)
+        Task { await DurationReporter.shared.reportRecentPlay(track, sourceID: sid) }
     }
 
     private func scrobbleIfNeeded(completed: Bool) {
         guard let track = currentTrack, !scrobbled, progress > 1 else { return }
         scrobbled = true
-        let seconds = completed ? Int(duration) : Int(progress)
         let sourceID = source.sourceID
-        Task.detached {
-            await MusicAPI.scrobbleFinish(trackID: track.id, sourceID: sourceID, seconds: seconds)
+        if completed {
+            DurationReporter.shared.onTrackCompleted(track, sourceID: sourceID)
         }
     }
 

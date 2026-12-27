@@ -156,6 +156,19 @@ private struct SoundEffectsContent: View {
                     presetRow(preset)
                 }
             }
+
+            Section("我的方案") {
+                if settings.savedEqualizerPresets.isEmpty {
+                    Text("在「均衡器」页调好曲线后，点「保存方案」存到这里。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(settings.savedEqualizerPresets) { preset in
+                        savedPresetRow(preset)
+                    }
+                    .onDelete { settings.deleteSavedEqualizerPresets(at: $0) }
+                }
+            }
         }
         .listStyle(.insetGrouped)
     }
@@ -237,6 +250,41 @@ private struct SoundEffectsContent: View {
         .accessibilityIdentifier("soundEffectPreset.\(preset.rawValue)")
     }
 
+    /// 保存的方案：点选即套用为当前自定义曲线，左滑删除。
+    private func savedPresetRow(_ preset: SavedEqualizerPreset) -> some View {
+        let isActive = settings.soundEffectPreset == .custom
+            && settings.customEqualizerGains == preset.configuration.gains
+        return Button {
+            settings.applySavedEqualizerPreset(preset)
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "slider.vertical.3")
+                    .font(.body)
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(Color.secondary)
+                    .frame(width: 28)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(preset.name)
+                        .foregroundStyle(Color.primary)
+                    Text(preset.configuration.gains
+                        .map { $0 > 0 ? "+\(Int($0))" : "\(Int($0))" }
+                        .joined(separator: " "))
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(Color.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Image(systemName: "checkmark")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Theme.accent)
+                    .opacity(isActive ? 1 : 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("savedEqualizerPreset.\(preset.id.uuidString)")
+    }
+
     private var soundEffectsBackground: some View {
         Color(uiColor: .systemGroupedBackground)
             .ignoresSafeArea()
@@ -245,6 +293,8 @@ private struct SoundEffectsContent: View {
 
 private struct SoundEffectsEqualizerEditor: View {
     @EnvironmentObject private var settings: SettingsManager
+    @State private var isSavingPreset = false
+    @State private var newPresetName = ""
 
     let isEnabled: Bool
     let availableHeight: CGFloat
@@ -253,7 +303,8 @@ private struct SoundEffectsEqualizerEditor: View {
         // Reserve only the space actually consumed by the header, labels and
         // stack spacing. The response graph then expands into every remaining
         // point instead of leaving an empty lower half on taller devices.
-        let flexibleHeight = max(availableHeight - 140, 380)
+        // 每列多了上下两个 +/- 按钮，预留高度相应加大。
+        let flexibleHeight = max(availableHeight - 210, 380)
         let sliderHeight = min(max(flexibleHeight * 0.58, 220), 360)
 
         VStack(alignment: .leading, spacing: 16) {
@@ -261,12 +312,18 @@ private struct SoundEffectsEqualizerEditor: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("均衡器")
                         .font(.headline)
-                    Text("拖动频段即可实时试听，设置会自动保存")
+                    Text("拖动或点 +/− 实时试听，自动保存")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
                 HStack(spacing: 16) {
+                    Button("保存方案") {
+                        newPresetName = ""
+                        isSavingPreset = true
+                    }
+                    .font(.subheadline.weight(.semibold))
+
                     Button("重置") { settings.resetCustomEqualizer() }
                         .font(.subheadline.weight(.semibold))
                         .disabled(!isEnabled)
@@ -294,7 +351,8 @@ private struct SoundEffectsEqualizerEditor: View {
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.secondary)
                 .frame(width: 28, height: sliderHeight)
-                .padding(.top, 30)
+                // 对齐滑杆：数值标签 + +/- 按钮 + 间距。
+                .padding(.top, 66)
 
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: 8) {
@@ -326,6 +384,13 @@ private struct SoundEffectsEqualizerEditor: View {
         }
         .frame(maxWidth: .infinity)
         .frame(height: availableHeight, alignment: .top)
+        .alert("保存方案", isPresented: $isSavingPreset) {
+            TextField("方案名称", text: $newPresetName)
+            Button("保存") { settings.saveCurrentEqualizerPreset(named: newPresetName) }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("把当前曲线存进「预设」页的「我的方案」，同名会覆盖。")
+        }
     }
 }
 
@@ -397,6 +462,8 @@ private struct EqualizerBandControl: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 42)
 
+            stepButton(systemImage: "plus", step: 1)
+
             GeometryReader { geometry in
                 let height = geometry.size.height
                 let y = position(for: value, height: height)
@@ -445,6 +512,8 @@ private struct EqualizerBandControl: View {
             }
             .frame(width: 34, height: sliderHeight)
 
+            stepButton(systemImage: "minus", step: -1)
+
             Text(EqualizerConfiguration.frequencyLabel(at: index))
                 .font(.caption2.weight(.medium))
                 .foregroundStyle(.primary.opacity(0.72))
@@ -460,6 +529,26 @@ private struct EqualizerBandControl: View {
             }
         }
         .accessibilityIdentifier("equalizerBand.\(index)")
+    }
+
+    /// +/- 精确步进 1 dB，免得拖滑杆对不准整数。
+    private func stepButton(systemImage: String, step: Float) -> some View {
+        let range = EqualizerConfiguration.gainRange
+        let isAtLimit = step > 0 ? value >= range.upperBound : value <= range.lowerBound
+        return Button {
+            onChange(min(max(value + step, range.lowerBound), range.upperBound))
+        } label: {
+            Image(systemName: systemImage)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(Color.primary.opacity(isAtLimit ? 0.25 : 0.8))
+                .frame(width: 34, height: 28)
+                .background(Circle().fill(.primary.opacity(0.08)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isAtLimit)
+        .accessibilityIdentifier(
+            "equalizerBandStep.\(index).\(step > 0 ? "plus" : "minus")")
     }
 
     private var formattedGain: String {

@@ -33,6 +33,12 @@ final class RadioBuffer<T> {
         if (pending.size() < 30 && accepts(item, allowRepeat)) pending.addLast(item);
     }
 
+    int pendingCount() { return pending.size(); }
+
+    void filterPending(java.util.function.Predicate<T> allowed) {
+        pending.removeIf(item -> !allowed.test(item));
+    }
+
     T peek() { return peek(0); }
     T peek(int offset) {
         if (offset < 0) return null;
@@ -54,6 +60,12 @@ final class RadioBuffer<T> {
             remember(recent, current, 64);
         }
         return item;
+    }
+
+    // A style station can replay its original song outside the catalog queue.
+    void useSeed() {
+        current = 0;
+        playingInsertion = false;
     }
 
     void rejectCurrent() { if (!playingInsertion && current > 0) remember(rejected, current, 256); }

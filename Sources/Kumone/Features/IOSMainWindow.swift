@@ -2059,6 +2059,55 @@ private struct IOSMiniPlayerAccessory: View {
     }
 }
 
+/// The accessory can change width independently of device orientation.
+@available(iOS 26.0, *)
+private struct SafariSongCaption: View {
+    @EnvironmentObject private var player: PlayerService
+    let track: Track
+    @ObservedObject var cursor: LyricsCursor
+    let primary, secondary: Color
+
+    var body: some View {
+        GeometryReader { geo in
+            let size: CGFloat = geo.size.width < 150 ? 12 : 13
+            let lines = player.currentTrack?.id == track.id ? player.lyrics?.lines ?? [] : []
+            let index = cursor.activeIndex ?? -1
+            let line = lines.indices.contains(index) ? lines[index] : nil
+            let next = lines.indices.contains(index + 1) ? lines[index + 1].time : nil
+            let text = line?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let metadata = [text.isEmpty ? "" : track.name, track.artistNames, track.album.name]
+                .filter { !$0.isEmpty }.joined(separator: " · ")
+            VStack(alignment: .leading, spacing: 1) {
+                if let line, !text.isEmpty {
+                    SafariTimedText(clock: player.clock, segments: LyricStripPill.captionSegments(
+                        line, next: next, width: max(1, geo.size.width - 2), size: size))
+                } else {
+                    Text(verbatim: track.name)
+                }
+                Text(verbatim: metadata)
+                    .font(.system(size: 9))
+                    .foregroundStyle(secondary)
+            }
+            .font(.system(size: size, weight: .semibold))
+            .foregroundStyle(primary)
+            .lineLimit(1)
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
+            .clipped()
+        }
+        .frame(height: 28)
+        .environment(\.dynamicTypeSize, .large)
+    }
+}
+
+private struct SafariTimedText: View {
+    @ObservedObject var clock: PlaybackClock
+    let segments: [(start: TimeInterval, text: String)]
+
+    var body: some View {
+        Text(verbatim: segments.last(where: { $0.start <= clock.progress })?.text ?? segments.first?.text ?? "")
+    }
+}
+
 /// Kumone 原版 iOS 底部 accessory 播放控制器的 SwiftUI 移植。
 ///
 /// 对应备用源码 `Features/Player/IOSMiniPlayerView+iOS.swift`：
@@ -2150,18 +2199,22 @@ private struct KumoneSafariMiniPlayer: View {
                 .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous))
                 .shadow(color: .black.opacity(0.15), radius: 2, y: 1)
 
-            VStack(alignment: .leading, spacing: metadataSpacing) {
-                Text(player.miniPlayerTrack?.name ?? "")
-                    .font(.system(size: isInline ? 10 : 13, weight: .semibold))
-                    .foregroundStyle(primaryForeground)
-                    .lineLimit(1)
-
-                Text(player.miniPlayerTrack?.artistNames ?? "")
-                    .font(.system(size: isInline ? 8 : 10))
-                    .foregroundStyle(secondaryForeground)
-                    .lineLimit(1)
+            if isInline, let track = player.miniPlayerTrack {
+                SafariSongCaption(track: track, cursor: player.lyricsCursor,
+                                  primary: primaryForeground, secondary: secondaryForeground)
+            } else {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(player.miniPlayerTrack?.name ?? "")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(primaryForeground)
+                        .lineLimit(1)
+                    Text(player.miniPlayerTrack?.artistNames ?? "")
+                        .font(.system(size: 10))
+                        .foregroundStyle(secondaryForeground)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .contentShape(Rectangle())
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2169,7 +2222,7 @@ private struct KumoneSafariMiniPlayer: View {
     }
 
     private var artworkSize: CGFloat { isInline ? 28 : 32 }
-    private var metadataSpacing: CGFloat { isInline ? 2 : 3 }
+
 
     private func transportButton(
         symbol: String,
@@ -4553,7 +4606,14 @@ private struct LyricStripPill: View {
 
     /// 安卓 `lyricPlan`：逐字有的按词折排、没有的按字折排；
     /// 每排记自己的开始时间，拆成几排就按几个时间点上移。
-    private static func plan(lines: [LyricLine], maxWidth: CGFloat, font: PlatformFont) -> [Row] {
+    static func captionSegments(_ line: LyricLine, next: TimeInterval?, width: CGFloat,
+                                size: CGFloat) -> [(start: TimeInterval, text: String)] {
+        plan(lines: [line], maxWidth: width, font: .systemFont(ofSize: size, weight: .semibold),
+             followingTime: next ?? line.end).map { ($0.start, $0.text) }
+    }
+
+    private static func plan(lines: [LyricLine], maxWidth: CGFloat, font: PlatformFont,
+                             followingTime: TimeInterval? = nil) -> [Row] {
         guard !lines.isEmpty else { return [] }
         var rows: [Row] = []
         for (n, line) in lines.enumerated() {
@@ -4590,7 +4650,7 @@ private struct LyricStripPill: View {
                 // 详情页对没有逐字时间的行是按字数线性擦亮的，
                 // 所以每排也要按「这排第一个字在一整句里的位置」取时间，
                 // 而不是把时长按排数均分 —— 否则字对不上。
-                let span = max(1, (next?.time ?? line.time + 4000) - line.time)
+                let span = max(1, (next?.time ?? followingTime ?? line.time + 4000) - line.time)
                 let total = max(1, line.text.count)
                 for (offset, chunk) in chunks.enumerated() {
                     let start = line.time + span * Double(starts[offset]) / Double(total)
@@ -4809,9 +4869,11 @@ private struct IOS16LibraryLayoutSizeKey: PreferenceKey {
     }
 }
 
-private struct IOS16LargeTitleRootModifier: ViewModifier {
+struct IOS16LargeTitleRootModifier: ViewModifier {
+    var enabled: Bool = true
+
     func body(content: Content) -> some View {
-        if #unavailable(iOS 17.0) {
+        if #unavailable(iOS 17.0), enabled {
             content
                 .navigationBarTitleDisplayMode(.large)
                 .background(IOS16LargeTitleRootEnforcer().allowsHitTesting(false))

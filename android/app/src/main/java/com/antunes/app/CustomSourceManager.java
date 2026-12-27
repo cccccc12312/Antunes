@@ -896,7 +896,12 @@ final class CustomSourceManager {
     }
 
     private List<String> candidatePlatforms(String origin, Map<String, List<String>> caps) {
-        String own = "netease".equals(origin) ? "wy" : "qq".equals(origin) ? "tx" : "kugou".equals(origin) ? "kg" : "bodian".equals(origin) ? "kw" : null;
+        String own = "netease".equals(origin) ? "wy"
+            : "qq".equals(origin) ? "tx"
+            : "kugou".equals(origin) ? "kg"
+            : "bodian".equals(origin) ? "kw"
+            : "qishui".equals(origin) ? (caps.containsKey("qs") ? "qs" : "qsvip")
+            : null;
         List<String> order = new ArrayList<>();
         if (own != null) order.add(own);
         for (String p : SEARCHABLE_PLATFORMS) {
@@ -1016,16 +1021,63 @@ final class CustomSourceManager {
                 info.put("songmid", rid);
                 return info;
             }
+            if ("qs".equals(platform) || "qsvip".equals(platform)) {
+                String tid = "qishui".equals(origin) ? track.optString("qishuiTrackId", "") : "";
+                if (tid.isEmpty() && extraAuth != null) {
+                    for (String query : queries) {
+                        JSONObject res = extraAuth.search(query, 1, 10, "qishui");
+                        JSONArray songs = res != null ? res.optJSONArray("songs") : null;
+                        for (int i = 0; songs != null && i < songs.length(); i++) {
+                            JSONObject c = songs.optJSONObject(i);
+                            if (c != null && PlaybackSources.matches(track, c)) {
+                                tid = c.optString("qishuiTrackId", "");
+                                if (!tid.isEmpty()) break;
+                            }
+                        }
+                        if (!tid.isEmpty()) break;
+                    }
+                }
+                if (tid.isEmpty()) return null;
+                info.put("songmid", tid);
+                return info;
+            }
         } catch (Exception ignored) {}
         return null;
     }
 
-    private static long sourceDurationMs(JSONObject track) {
+    static long sourceDurationMs(JSONObject track) {
+        if (track == null) return 0L;
         long duration = track.optLong("duration");
         if (duration <= 0) duration = track.optLong("dt", 0L);
         // 旧队列中的酷狗时长有秒值；脚本 interval 和音频校验都必须接收毫秒。
         return duration > 0 && duration < 6_000 && "kugou".equals(track.optString("platform"))
                 ? duration * 1_000 : duration;
+    }
+
+    /**
+     * 校验返回媒体的真实时长是否与期望歌曲时长严重不符（过滤广告/提示语音/短试听）。
+     * 仅当原曲期望时长 >= 60s 时启用，避免误过滤本身只有几十秒的短曲/Interlude。
+     */
+    static boolean isDurationMismatch(double actualSec, double expectedSec) {
+        if (expectedSec < 60.0 || !Double.isFinite(actualSec) || actualSec <= 0.0) return false;
+        return actualSec < 25.0 || actualSec < expectedSec * 0.45;
+    }
+
+    private static double probeRemoteDurationSec(String address) {
+        android.media.MediaMetadataRetriever retriever = new android.media.MediaMetadataRetriever();
+        try {
+            java.util.HashMap<String, String> headers = new java.util.HashMap<>();
+            headers.put("User-Agent", USER_AGENT);
+            retriever.setDataSource(address, headers);
+            String dur = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION);
+            if (dur == null || dur.isEmpty()) return -1.0;
+            long ms = Long.parseLong(dur.trim());
+            return ms > 0 ? ms / 1000.0 : -1.0;
+        } catch (Throwable ignored) {
+            return -1.0;
+        } finally {
+            try { retriever.release(); } catch (Throwable ignored) {}
+        }
     }
 
     private static JSONObject baseMusicInfo(String name, String singer, String album, long durationMs, String source) throws Exception {
@@ -1228,6 +1280,7 @@ final class CustomSourceManager {
             out.codaRecognized = isFlac || isMp4 || isOgg || isWav
                     || (read >= 3 && header[0] == 'I' && header[1] == 'D' && header[2] == '3')
                     || (read >= 2 && (header[0] & 0xff) == 0xff && (header[1] & 0xe0) == 0xe0 && (header[1] & 0x06) != 0);
+            double flacActualSec = -1.0;
             if (isFlac) {
                 if (read == 42 && (header[4] & 0x7f) == 0 && header[5] == 0 && header[6] == 0 && header[7] == 34) {
                     long info = 0L;
@@ -1236,6 +1289,10 @@ final class CustomSourceManager {
                     }
                     long sampleRate = (info >>> 44);
                     long bitDepth = ((info >>> 36) & 31L) + 1L;
+                    long totalSamples = info & 0x0000_000F_FFFF_FFFFL;
+                    if (sampleRate > 0 && totalSamples > 0) {
+                        flacActualSec = totalSamples / (double) sampleRate;
+                    }
                     if (sampleRate > 0) {
                         out.quality = (sampleRate > 48_000L || bitDepth > 16L) ? "hires" : "lossless";
                     } else {
@@ -1243,6 +1300,14 @@ final class CustomSourceManager {
                     }
                 } else {
                     out.quality = "lossless";
+                }
+            }
+            if (seconds >= 60.0) {
+                double actualSec = flacActualSec > 0 ? flacActualSec : probeRemoteDurationSec(address);
+                if (actualSec > 0 && isDurationMismatch(actualSec, seconds)) {
+                    out.refused = true;
+                    out.error = "媒体时长不符（疑似广告或试听片段）";
+                    return out;
                 }
             }
             out.ok = true;

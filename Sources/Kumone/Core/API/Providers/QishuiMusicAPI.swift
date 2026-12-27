@@ -848,14 +848,14 @@ final class QishuiMusicAPI: ObservableObject {
         } while true
     }
 
-    func appendRecentPlay(trackID: String) async throws {
-        guard isLoggedIn else { throw QishuiError.expiredLogin }
+    func appendRecentPlay(trackID: String, using selected: [String: String]? = nil) async throws {
+        let account = selected ?? credentials
+        guard Self.validSessionID(account["sessionid"] ?? "") else { throw QishuiError.expiredLogin }
         guard !trackID.isEmpty, trackID.utf8.allSatisfy({ (48...57).contains($0) }) else {
             throw MusicProviderError.missingTrack
         }
-        let account = credentials
         let body = try await historyRequest(account: account, payload: ["media": [["id": trackID, "type": "track"]]])
-        guard isCurrentSession(account) else { throw CancellationError() }
+        guard selected != nil || isCurrentSession(account) else { throw CancellationError() }
         guard Self.string(body["status_code"]) == "0" ||
               (body["status_code"] == nil && body["status_info"] is [String: Any]) else {
             throw QishuiError.invalidResponse

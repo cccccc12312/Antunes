@@ -1,4 +1,41 @@
+import Combine
 import SwiftUI
+
+/// Keep only menu identities. Recheck playback eligibility when a provider
+/// publishes its account list, never while constructing individual song rows.
+@MainActor
+private final class FavoriteAccounts: ObservableObject {
+    struct Item: Equatable {
+        let key: String
+        let platform: MusicPlatform
+        let id: String
+        let nickname: String
+    }
+
+    static let shared = FavoriteAccounts()
+    @Published private(set) var items: [Item] = []
+
+    private init() {
+        AccountStore.shared.$savedAccounts
+            .combineLatest(QQMusicAuth.shared.$savedAccounts, ExtraPlatformAuthStore.shared.$savedAccounts)
+            .map { netease, qq, extra -> [Item] in
+                // @Published sends before assignment. Use the incoming summaries for names.
+                PlaybackSources.shared.savedAccounts().map { row in
+                    let platform = row.platform.platform
+                    let name: String?
+                    switch platform {
+                    case .netease: name = netease.first { String($0.id) == row.id }?.nickname
+                    case .qq: name = qq.first { $0.id == row.id }?.nickname
+                    default: name = extra.first { $0.id == row.id }?.nickname
+                    }
+                    return Item(key: row.key, platform: platform, id: row.id,
+                                nickname: name ?? AllPlatformLikedModel.profile(for: row, platform: platform).name)
+                }
+            }
+            .removeDuplicates()
+            .assign(to: &$items)
+    }
+}
 
 /// A favorite control that lets the system anchor the account list to the
 /// control itself. On iOS a native menu keeps the arrow attached to the
@@ -7,11 +44,13 @@ struct FavoriteAccountButton<Label: View>: View {
     let track: Track
     @ViewBuilder let label: () -> Label
     @EnvironmentObject private var account: AccountStore
-    @ObservedObject private var likedModel = AllPlatformLikedModel.shared
+    #if os(iOS)
+    @ObservedObject private var favorites = FavoriteAccounts.shared
+    #endif
 
     var body: some View {
         #if os(iOS)
-        if PlaybackSources.shared.savedAccounts().count > 1 {
+        if favorites.items.count > 1 {
             Menu {
                 FavoriteAccountMenuItems(track: track)
             } label: {
@@ -19,7 +58,7 @@ struct FavoriteAccountButton<Label: View>: View {
             }
             // Let the native menu animate from the original control frame.
             .buttonStyle(.plain)
-            .task { likedModel.load() }
+            .task { AllPlatformLikedModel.shared.load() }
         } else {
             directButton
         }
@@ -45,6 +84,7 @@ struct FavoriteAccountMenuItems: View {
     let track: Track
     @ObservedObject private var account = AccountStore.shared
     @ObservedObject private var likePicker = CrossPlatformLikePickerState.shared
+    @ObservedObject private var favorites = FavoriteAccounts.shared
     @ObservedObject private var likedModel = AllPlatformLikedModel.shared
 
     private var currentKey: String? {
@@ -62,9 +102,9 @@ struct FavoriteAccountMenuItems: View {
         Button((account.isLiked(track) ? "取消喜欢" : "收藏") + " · " + account.activePlatform.displayName + "（当前账号）") {
             Task { await account.toggleLike(track: track, chooseAccount: false) }
         }
-        ForEach(PlaybackSources.shared.savedAccounts().filter { $0.key != currentKey }, id: \.key) { row in
-            let platform = row.platform.platform
-            let nickname = AllPlatformLikedModel.profile(for: row, platform: platform).name
+        ForEach(favorites.items.filter { $0.key != currentKey }, id: \.key) { row in
+            let platform = row.platform
+            let nickname = row.nickname
             let label = "\(platform.displayName) · \(nickname)"
             let likedEntries = likedModel.likedEntries(for: row.key, matching: track)
             if let likedEntries {

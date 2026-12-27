@@ -185,28 +185,31 @@ actor OfflineStore {
     /// account, but playback may borrow a file another account downloaded;
     /// `sameLevelOnly` keeps the copy on the level the player would otherwise
     /// request, so 无损 = SQ and 高解析 = Hi-Res share one level.
-    func acquire(accountScope: String, trackID: Int, preferredQuality: String,
+    func acquire(accountScope: String, trackID: Int, preferredQuality: String?,
                  allowLowerQuality: Bool = true, sameLevelOnly: Bool = false,
-                 includingOtherAccounts: Bool = false, matchingDuration: TimeInterval? = nil) throws -> OfflinePlaybackLease? {
+                 includingOtherAccounts: Bool = false, matchingDuration: TimeInterval? = nil,
+                 markPlayed: Bool = true) throws -> OfflinePlaybackLease? {
         let db = try preparedDatabase()
         let records = try playbackRecords(accountScope: accountScope, trackID: trackID,
                                           preferredQuality: preferredQuality,
                                           includingOtherAccounts: includingOtherAccounts)
         let qualities = AudioQuality.allCases.map(\.rawValue)
-        let requestedLevel = AudioQuality(rawValue: preferredQuality)?.matchingLevel
+        let requestedLevel = preferredQuality.flatMap { AudioQuality(rawValue: $0)?.matchingLevel }
         for candidate in records {
             // 跨账号借用时同一首歌的编号在别的平台可能撞上，时长差得多就不是这一首。
             if let matchingDuration, matchingDuration > 0, candidate.descriptor.identity.accountScope != accountScope,
                abs(candidate.descriptor.duration - matchingDuration) > 2 { continue }
             if sameLevelOnly, let requestedLevel,
                AudioQuality(rawValue: candidate.localQuality)?.matchingLevel != requestedLevel { continue }
-            if !allowLowerQuality {
+            if !allowLowerQuality, let preferredQuality {
                 guard let requested = qualities.firstIndex(of: preferredQuality),
                       let stored = qualities.firstIndex(of: candidate.localQuality), stored >= requested else { continue }
             }
             guard var record = try availableRecord(candidate, database: db) else { continue }
-            record.lastPlayed = Date()
-            try db.save(record)
+            if markPlayed {
+                record.lastPlayed = Date()
+                try db.save(record)
+            }
             let token = UUID()
             leases[token] = record.id
             return OfflinePlaybackLease(token: token, descriptor: record.descriptor, url: audioURL(record), measuredQuality: record.measuredQuality)
@@ -222,7 +225,7 @@ actor OfflineStore {
         return nil
     }
 
-    private func playbackRecords(accountScope: String, trackID: Int, preferredQuality: String,
+    private func playbackRecords(accountScope: String, trackID: Int, preferredQuality: String?,
                                  includingOtherAccounts: Bool = false) throws -> [OfflineAudioRecord] {
         let candidates = includingOtherAccounts
             ? try preparedDatabase().allRecords().filter { $0.descriptor.identity.trackID == trackID }
@@ -234,7 +237,7 @@ actor OfflineStore {
                 let lhs = $0.descriptor.identity, rhs = $1.descriptor.identity
                 // 本账号优先，其次同档位，最后按档位从高到低。
                 if (lhs.accountScope == accountScope) != (rhs.accountScope == accountScope) { return lhs.accountScope == accountScope }
-                if ($0.localQuality == preferredQuality) != ($1.localQuality == preferredQuality) { return $0.localQuality == preferredQuality }
+                if let preferredQuality, ($0.localQuality == preferredQuality) != ($1.localQuality == preferredQuality) { return $0.localQuality == preferredQuality }
                 return (qualities.firstIndex(of: $0.localQuality) ?? -1) > (qualities.firstIndex(of: $1.localQuality) ?? -1)
             }
     }

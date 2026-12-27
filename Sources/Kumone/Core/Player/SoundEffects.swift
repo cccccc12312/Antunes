@@ -117,6 +117,19 @@ struct EqualizerConfiguration: Equatable, Sendable {
 
     var storedValues: [Double] { gains.map(Double.init) }
 
+    /// AirPods Pro 轰头感 + 人声饱满：低频加重、中频不压（纯 V 形人声会变薄）。
+    /// 首次打开「我的方案」时作为种子方案写入，删掉后不会再出现。
+    static let headThumpingVocal = EqualizerConfiguration(
+        gains: [4, 5, 4, 2, 2, 1, 2, 1, 0, 1])
+
+    /// +/- 按钮的单步调整：步进 1 dB，到顶/到底自动钳制。
+    func adjusted(at index: Int, by step: Float) -> EqualizerConfiguration {
+        guard gains.indices.contains(index) else { return self }
+        var next = gains
+        next[index] += step
+        return EqualizerConfiguration(gains: next)
+    }
+
     static func frequencyLabel(at index: Int) -> String {
         guard frequencies.indices.contains(index) else { return "" }
         let frequency = frequencies[index]
@@ -145,6 +158,24 @@ struct SoundEffectParameters: Equatable, Sendable {
     }
 }
 
+/// 用户自己保存的均衡器方案（「我的方案」）。
+struct SavedEqualizerPreset: Codable, Equatable, Identifiable, Sendable {
+    let id: UUID
+    var name: String
+    var gains: [Float]
+
+    init(id: UUID = UUID(), name: String, gains: [Float]) {
+        self.id = id
+        self.name = name
+        // 存进来就规范化：段数不对或非有限值回退平直，超限钳到 ±12。
+        self.gains = EqualizerConfiguration(gains: gains).gains
+    }
+
+    var configuration: EqualizerConfiguration {
+        EqualizerConfiguration(gains: gains)
+    }
+}
+
 enum SoundEffectPreferences {
     static func preset(from defaults: UserDefaults, key: String) -> SoundEffectPreset {
         defaults.string(forKey: key).flatMap(SoundEffectPreset.init(rawValue:)) ?? .original
@@ -158,6 +189,20 @@ enum SoundEffectPreferences {
                      to defaults: UserDefaults, presetKey: String, customKey: String) {
         defaults.set(preset.rawValue, forKey: presetKey)
         defaults.set(custom.storedValues, forKey: customKey)
+    }
+
+    /// nil 表示这个键从没写过（首次使用，调用方负责种种子方案）；
+    /// 写过但损坏则返回空数组，不再种种子。
+    static func savedPresets(from defaults: UserDefaults, key: String) -> [SavedEqualizerPreset]? {
+        guard let data = defaults.data(forKey: key) else { return nil }
+        return (try? JSONDecoder().decode([SavedEqualizerPreset].self, from: data)) ?? []
+    }
+
+    static func saveSavedPresets(_ presets: [SavedEqualizerPreset],
+                                 to defaults: UserDefaults, key: String) {
+        if let data = try? JSONEncoder().encode(presets) {
+            defaults.set(data, forKey: key)
+        }
     }
 }
 
