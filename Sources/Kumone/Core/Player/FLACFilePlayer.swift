@@ -26,6 +26,10 @@ final class FLACFilePlayer {
     private var scheduleToken = UUID()
     private var startedAtFrame: AVAudioFramePosition = 0
     private var sampleRate: Double = 0
+    #if os(iOS)
+    var sourceSampleRate: Double { sampleRate }
+    var onPlayingFormat: ((Double) -> Void)?
+    #endif
     private var streamDuration: TimeInterval = 0
     private var pausedPosition: TimeInterval = 0
     private var volume: Float = 1
@@ -152,6 +156,7 @@ final class FLACFilePlayer {
         let format = file.processingFormat
         sampleRate = format.sampleRate
         #if os(iOS)
+        if autoplay { onPlayingFormat?(sampleRate) }
         engine.connect(node, to: eqNode, format: format)
         engine.connect(eqNode, to: engine.mainMixerNode, format: format)
         if attachesFlowOnLoad { AudioSpectrum.shared.attachFlow(to: eqNode) }
@@ -435,6 +440,7 @@ final class FLACFilePlayer {
 
         if engine.isRunning { engine.stop() }
         #if os(iOS)
+        if isPlaying { onPlayingFormat?(sampleRate) }
         engine.connect(node, to: eqNode, format: format)
         engine.connect(eqNode, to: engine.mainMixerNode, format: format)
         if attachesFlowOnLoad { AudioSpectrum.shared.attachFlow(to: eqNode) }

@@ -1,3 +1,4 @@
+import AVFoundation
 import AudioToolbox
 import Foundation
 
@@ -28,6 +29,44 @@ enum AudioQualityCheck {
     static func losslessTier(sampleRate: Double, bitDepth: Int) -> AudioQuality {
         // Match the existing Coda FLAC distinction above CD-class resolution.
         sampleRate > 48_000 || bitDepth > 16 ? .hires : .lossless
+    }
+
+    /// 校验返回媒体的真实时长是否与期望歌曲时长严重不符（过滤广告/提示语音/短试听）。
+    /// 仅当原曲期望时长 >= 60s 时启用，避免误过滤本身只有几十秒的短曲/Interlude。
+    static func isDurationMismatch(actual: Double, expected: Double) -> Bool {
+        guard expected >= 60, actual.isFinite, actual > 0 else { return false }
+        return actual < 25 || actual < expected * 0.45
+    }
+
+    /// 从 FLAC 前 42 字节 STREAMINFO 块直接计算时长（totalSamples / sampleRate），零额外请求。
+    static func flacDuration(header: Data) -> Double? {
+        let bytes = Array(header.prefix(42))
+        guard bytes.count == 42, bytes.prefix(4).elementsEqual("fLaC".utf8),
+              bytes[4] & 0x7f == 0, bytes[5] == 0, bytes[6] == 0, bytes[7] == 34 else { return nil }
+        let info = bytes[18..<26].reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+        let sampleRate = info >> 44
+        let totalSamples = info & 0x0000_000F_FFFF_FFFF
+        guard sampleRate > 0, totalSamples > 0 else { return nil }
+        return Double(totalSamples) / Double(sampleRate)
+    }
+
+    /// 通过 AVURLAsset 按需读取远程音频头获取真实时长（带超时保护，不下载整首歌）。
+    static func remoteDuration(url: URL, timeoutSeconds: Double = 5) async -> Double? {
+        let asset = AVURLAsset(url: url)
+        return await withTaskGroup(of: Double?.self) { group in
+            group.addTask {
+                guard let cm = try? await asset.load(.duration) else { return nil }
+                let sec = CMTimeGetSeconds(cm)
+                return (sec.isFinite && sec > 0) ? sec : nil
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
     }
 
     static func flacTier(header: Data) -> AudioQuality? {

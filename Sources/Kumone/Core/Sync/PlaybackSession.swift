@@ -15,6 +15,7 @@ struct PlaybackSession: Codable, Equatable {
     let automaticOrder: Bool
     let isFM: Bool
     let progress: TimeInterval
+    var styleSeed: Track? = nil
 
     func validate() throws {
         guard RepeatMode(rawValue: repeatMode) != nil else { throw SyncError.invalidRecord }
@@ -50,6 +51,7 @@ extension PlaybackSession {
         let automaticOrder: Bool
         let isFM: Bool
         let progress: TimeInterval
+        let styleSeed: Track?
     }
 
     init(from decoder: Decoder) throws {
@@ -62,7 +64,7 @@ extension PlaybackSession {
                   playNext: try snapshot.playNext.map { try snapshot.tracks.referencedTrack(at: $0) },
                   source: snapshot.source, repeatMode: snapshot.repeatMode,
                   shuffled: snapshot.shuffled, automaticOrder: snapshot.automaticOrder,
-                  isFM: snapshot.isFM, progress: snapshot.progress)
+                  isFM: snapshot.isFM, progress: snapshot.progress, styleSeed: snapshot.styleSeed)
         try validate()
     }
 
@@ -77,6 +79,6 @@ extension PlaybackSession {
                      currentTrack: currentTrack, playNext: playNext, accountID: accountID,
                      currentIndex: currentIndex, source: source, repeatMode: repeatMode,
                      shuffled: shuffled, automaticOrder: automaticOrder, isFM: isFM,
-                     progress: progress).encode(to: encoder)
+                     progress: progress, styleSeed: styleSeed).encode(to: encoder)
     }
 }

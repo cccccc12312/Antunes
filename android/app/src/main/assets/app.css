@@ -94,6 +94,10 @@ html{font-size:calc(16px * var(--ui-font-scale,1))}*{box-sizing:border-box;-webk
 .playlist-summary-info p{color:var(--secondary);font-size:.6875rem;margin-top:7px}
 .message-entry{position:relative}.message-entry.has-unread::after{content:"";position:absolute;top:6px;right:6px;width:8px;height:8px;border-radius:50%;background:#f33}
 .playlist-description{width:calc(100% - 32px);margin:10px 16px 0;text-align:left;color:var(--secondary);font-size:.75rem;line-height:1.45}.playlist-description-full{white-space:normal;line-height:1.8;font-size:.875rem}.playlist-play{height:40px;border-radius:24px;background:linear-gradient(100deg,#ea5b5e,#ba302a);color:#fff;font-size:.875rem;font-weight:600;display:flex;align-items:center;justify-content:center;gap:6px;flex:1;min-width:0;box-shadow:0 5px 14px #cd494b33}.playlist-play svg{width:18px;height:18px}.playlist-action{width:40px;height:40px;flex:0 0 40px;background:color-mix(in srgb,var(--ink) 7%,transparent)}.playlist-action svg{width:21px;height:21px}
+/* Match the 61px minimum row height while WebView skips distant blocks.
+   Keep selection tools outside containment so sticky positioning is unchanged. */
+.playlist-block{content-visibility:auto;contain-intrinsic-height:calc(var(--rows) * 61px)}
+.playlist-block[hidden]{display:none}
 .playlist-tracks{padding:0 16px}.playlist-track{min-height:61px;border:0;gap:8px}.playlist-track[hidden]{display:none}.playlist-track-main{display:flex;align-items:center;gap:12px;min-width:0;min-height:61px;flex:1;text-align:left}.playlist-track-cover{width:45px;height:45px;border-radius:6px;flex:0 0 45px}.playlist-track-cover.placeholder{display:grid;place-items:center;color:var(--secondary)}.playlist-track-cover svg{width:20px;height:20px}.playlist-track-info{min-width:0;flex:1;display:flex;flex-direction:column;gap:4px}.playlist-track-title{font-size:1rem;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.playlist-track-info small{font-size:.8125rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.playlist-track.current .playlist-track-title{color:var(--accent)}
 .playlist-vip{display:inline-block;color:#d94d50;border:1px solid #df676a;border-radius:3px;font-size:.625rem;line-height:1.1;font-weight:600;padding:1px 3px;margin-left:6px;vertical-align:2px}.playlist-heart,.playlist-heart-space{width:24px;flex:0 0 24px;height:40px;display:grid;place-items:center;color:var(--accent)}.playlist-heart svg{width:16px;height:16px}
 /* 原生磨砂:奶白底色 + 强模糊,等于原来播放控制器的观感 */[data-glass=native] .glass{background-color:rgba(252,252,254,.48);backdrop-filter:blur(20px) saturate(120%);-webkit-backdrop-filter:blur(20px) saturate(120%);box-shadow:inset 0 1px 0 rgba(255,255,255,.75),0 6px 18px rgba(0,0,0,.08)}:root[data-theme=dark][data-glass=native] .glass{background-color:rgba(8,14,24,.44);box-shadow:inset 0 1px 0 rgba(255,255,255,.14),0 6px 18px rgba(0,0,0,.20)}/* 高透磨砂:同一层奶白,透过率更高,模糊减弱 */[data-glass=frost] .glass{background-color:rgba(0,0,0,.05);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);box-shadow:none;border:.5px solid rgba(0,0,0,.10)}:root[data-theme=dark][data-glass=frost] .glass{background-color:rgba(255,255,255,.08);box-shadow:none;border:.5px solid rgba(255,255,255,.15)}/* 清透玻璃:几乎不糊,只剩一层极薄的亮边,等于原来底栏的观感 */[data-glass=clear] .glass{background-color:rgba(252,252,254,.34);backdrop-filter:none;-webkit-backdrop-filter:none;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.07),0 8px 20px rgba(0,0,0,.06)}:root[data-theme=dark][data-glass=clear] .glass{background-color:rgba(12,14,18,.38);box-shadow:inset 0 0 0 .5px rgba(255,255,255,.10),0 8px 20px rgba(0,0,0,.28)}
@@ -1844,6 +1848,10 @@ body.chrome-hidden #chrome.dual-dock{display:none}
 #chrome .dock-circle svg{width:24px;height:24px}
 #chrome.safari-dock .dock-circle{width:48px;height:48px;display:none}
 #chrome.safari-dock .mini{min-height:48px;padding:4px 7px 4px 10px;gap:6px}
+#chrome.safari-dock.compact-dock .mini-info{container-type:inline-size;padding:0}
+#chrome.safari-dock.compact-dock .mini-info strong{font-size:clamp(12px,9cqi,14px);line-height:1.25}
+#chrome.safari-dock.compact-dock .mini-info small{font-size:clamp(10px,7cqi,11px);line-height:1.2;opacity:.65}
+#chrome.safari-dock.compact-dock .mini>:not(.mini-info){flex-shrink:0}
 #chrome.safari-dock .mini-cover{width:36px;height:36px;border-radius:9px}
 #chrome.safari-dock .mini-queue,#chrome.safari-dock.compact-dock .mini .round:not(.mini-toggle),#chrome.safari-dock.compact-dock .tabs{display:none}
 #chrome.safari-dock .tabs{flex:auto;width:100%;min-width:0}
@@ -2050,4 +2058,28 @@ body.chrome-hidden #chrome.dual-dock{display:none}
 .now-playing.np-immersive:not(.np-apple-music) .np-page:not(.lyrics-mode) .np-strip {
   margin-top: 0;
   margin-bottom: 0;
+}
+
+/* 多选栏跟随歌曲列表滚动，停在返回和搜索按钮下方。 */
+.playlist-tracks.selecting > .select-bar{
+  position:sticky;top:calc(var(--safe-top) + 72px);z-index:7;
+  width:100%;max-width:928px;margin:0 auto 4px;height:48px;
+  padding:0 6px 0 12px;gap:clamp(2px,1vw,8px);border-radius:24px;
+  background-color:color-mix(in srgb,var(--bg) 83%,transparent);
+  backdrop-filter:blur(22px) saturate(145%);-webkit-backdrop-filter:blur(22px) saturate(145%);
+}
+.collection-gradient .playlist-tracks.selecting > .select-bar{
+  top:calc(var(--safe-top) + 60px);
+  background-color:color-mix(in srgb,var(--collection-base,#2b272f) 85%,transparent);
+}
+.collection-gradient:has(.floating-search.is-open) .playlist-tracks.selecting > .select-bar{
+  top:calc(var(--safe-top) + 118px);
+}
+.playlist-tracks .select-count{white-space:nowrap;color:var(--ink)}
+.playlist-tracks .select-act{min-width:0;width:clamp(32px,10vw,42px);height:38px;padding:0}
+.playlist-tracks .select-act.primary{width:46px;background:none;color:var(--accent)}
+.collection-list:has(.playlist-tracks.selecting) > .collection-tools,
+.playlist-cols:has(.playlist-tracks.selecting) .playlist-actions{display:none}
+@media (orientation:landscape) and (min-width:540px){
+  .playlist-tracks.selecting > .select-bar{top:4px}
 }

@@ -41,10 +41,30 @@ struct CoverFlowSurfacePreference: PreferenceKey {
     }
 }
 
+// Measure the unshifted row against the safe viewport, even when the artwork
+// scrolls under the navigation bar. Only this modifier tracks the scroll offset.
+private struct StickyPlaylistTools: ViewModifier {
+    let enabled: Bool
+    let searching: Bool
+    @State private var lift: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        let inset: CGFloat = searching ? 60 : 0
+        content
+            .frame(maxWidth: .infinity)
+            .background { if enabled && lift > 0 { Rectangle().fill(.regularMaterial) } }
+            .offset(y: enabled ? lift : 0)
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                enabled ? max(0, inset - proxy.frame(in: .named("collectionViewport")).minY) : 0
+            } action: { lift = $0 }
+    }
+}
+
 /// Shared composition for playlist and album detail pages.
 struct GradientCollectionPage<Tools: View, Rows: View>: View {
     let width: CGFloat
     let rowsProvideClearance: Bool
+    let pinsTools: Bool
     let landscapeLeftWidth: CGFloat?
     let coverURL: URL?
     let style: CollectionGradientStyle
@@ -101,6 +121,7 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
         coverURL: URL?,
         style: CollectionGradientStyle,
         portraitSquareCover: Bool = false,
+        pinsTools: Bool = false,
         coverFlowItems: [CoverFlowStripItem] = [],
         coverFlowFocus: @escaping (Int) -> Void = { _ in },
         coverFlowOpen: @escaping (Int) -> Void = { _ in },
@@ -126,6 +147,7 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
         @ViewBuilder rows: @escaping () -> Rows
     ) {
         self.rowsProvideClearance = rowsProvideClearance
+        self.pinsTools = pinsTools
         self.width = width
         self.landscapeLeftWidth = landscapeLeftWidth
         self.coverURL = coverURL
@@ -312,6 +334,7 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
                 .ignoresSafeArea(.container, edges: .top)
             }
         }
+        .coordinateSpace(name: "collectionViewport")
         .background(
             surface
                 .ignoresSafeArea()
@@ -412,7 +435,10 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
 
     private var collectionSongs: some View {
         VStack(spacing: 0) {
-            tools().padding(.horizontal, 16)
+            tools()
+                .padding(.horizontal, 16)
+                .modifier(StickyPlaylistTools(enabled: pinsTools, searching: floatingSearchActive?.wrappedValue == true))
+                .zIndex(pinsTools ? 1 : 0)
             rows()
         }
     }

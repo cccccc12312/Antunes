@@ -71,6 +71,22 @@ struct OfflineStoreTests {
         try await store.release(lease)
     }
 
+    @Test func localPriorityIgnoresPlaybackLevel() async throws {
+        let fixture = try OfflineAudioFixture(), store = fixture.store()
+        defer { try? FileManager.default.removeItem(at: store.directory) }
+        var descriptor = fixture.descriptor
+        descriptor.preservesDeclaredQuality = true
+        try await store.importFixture(fixture.data, descriptor: descriptor)
+        for requested in ["standard", "lossless"] {
+            #expect(try await store.acquire(accountScope: "test-account", trackID: 1,
+                                            preferredQuality: requested, sameLevelOnly: true) == nil)
+        }
+        let local = try #require(try await store.acquire(accountScope: "test-account", trackID: 1, preferredQuality: nil))
+        #expect(local.localQuality == "exhigh")
+        #expect(try Data(contentsOf: local.url) == fixture.data)
+        try await store.release(local)
+    }
+
     @Test func preferredQualityCanExcludeLowerQuality() async throws {
         let low = try OfflineAudioFixture(), store = low.store()
         defer { try? FileManager.default.removeItem(at: store.directory) }

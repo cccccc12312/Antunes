@@ -98,6 +98,12 @@ final class MusicApi {
     }
     synchronized long sessionEpoch() { return epoch; }
     synchronized boolean loggedIn() { return !cookies.optString("MUSIC_U").isEmpty(); }
+    synchronized JSONObject activeReportCredentials() throws JSONException {
+        if (!loggedIn()) return null;
+        return new JSONObject().put("MUSIC_U", cookies.optString("MUSIC_U"))
+                .put("__csrf", cookies.optString("__csrf"));
+    }
+
     private synchronized void saveCookies(JSONObject value) throws Exception {
         String encoded = seal(value.toString());
         if (!prefs.edit().putString("auth", encoded).commit()) throw new IOException("登录状态保存失败");
@@ -648,6 +654,14 @@ final class MusicApi {
         String bare = path.split("[?#]")[0];
         return PATHS.contains(bare) || bare.matches("/(v1/(album|artist)|artist/albums)/[0-9]+") || bare.matches("/v1/resource/comments/R_SO_4_[0-9]+");
     }
+    // Isolated, read-only catalog queries. Never attach or update the user's login cookies.
+    JSONObject styleCatalog(String path, JSONObject payload) throws Exception {
+        if (!Compat.setOf("/cloudsearch/pc","/v1/discovery/simiSong","/v3/song/detail",
+                "/discovery/simiPlaylist","/v6/playlist/detail").contains(path))
+            throw new IOException("不支持的相似歌曲查询");
+        return transport(path, payload, new JSONObject(), -1);
+    }
+
     JSONObject request(String path, JSONObject payload) throws Exception {
         return request(path, payload, sessionEpoch());
     }

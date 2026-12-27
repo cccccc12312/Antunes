@@ -2026,6 +2026,8 @@ final class QQMusicAuth {
             throw new IOException("缺少 QQ 音乐歌曲标识");
         }
         String cookieHeader = effectiveCookieHeader();
+        JSONObject modern = fetchPlayLyricInfo(songmid.trim(), cookieHeader);
+        if (modern != null) return modern;
         String url = "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid="
             + java.net.URLEncoder.encode(songmid.trim(), "UTF-8")
             + "&format=json&nobase64=1&g_tk=5381";
@@ -2036,6 +2038,55 @@ final class QQMusicAuth {
         return new JSONObject()
             .put("lrc", new JSONObject().put("lyric", lyric))
             .put("tlyric", new JSONObject().put("lyric", trans));
+    }
+
+    /**
+     * 优先通过 musicu.fcg 的 GetPlayLyricInfo 拉取 QQ 歌词（含完整翻译 trans 与罗马音 roma），
+     * 无需登录即可拿到译文，供登录态与兜底/手动切换歌词来源共用。
+     */
+    static JSONObject fetchPlayLyricInfo(String songmid, String cookieHeader) {
+        if (songmid == null || songmid.trim().isEmpty()) return null;
+        try {
+            JSONObject payload = new JSONObject()
+                .put("comm", new JSONObject().put("ct", 19).put("cv", 1859).put("uin", 0))
+                .put("req", new JSONObject()
+                    .put("module", "music.musichallSong.PlayLyricInfo")
+                    .put("method", "GetPlayLyricInfo")
+                    .put("param", new JSONObject()
+                        .put("songMID", songmid.trim()).put("songID", 0)
+                        .put("lyric", 1).put("trans", 1).put("roma", 1)
+                        .put("qrc", 0).put("crypt", 0)
+                        .put("lrc_t", 0).put("qrc_t", 0).put("trans_t", 0).put("roma_t", 0)));
+            JSONObject root = postMusicuRaw(payload, cookieHeader, API_UA);
+            if (root == null) return null;
+            JSONObject reqObj = root.optJSONObject("req");
+            JSONObject d = reqObj != null ? reqObj.optJSONObject("data") : null;
+            if (d == null) return null;
+            String lyric = decodeQQLyricField(d.optString("lyric", ""));
+            if (lyric.trim().isEmpty()) return null;
+            String trans = decodeQQLyricField(d.optString("trans", ""));
+            String roma = decodeQQLyricField(d.optString("roma", ""));
+            JSONObject out = new JSONObject();
+            out.put("lrc", new JSONObject().put("lyric", lyric));
+            if (!trans.trim().isEmpty()) out.put("tlyric", new JSONObject().put("lyric", trans));
+            if (!roma.trim().isEmpty()) out.put("romalrc", new JSONObject().put("lyric", roma));
+            out.put("nolyric", false);
+            return out;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static String decodeQQLyricField(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        if (!raw.contains("[")) {
+            try {
+                byte[] decoded = android.util.Base64.decode(raw, android.util.Base64.DEFAULT);
+                String text = new String(decoded, StandardCharsets.UTF_8);
+                if (!text.isEmpty()) return QQMusicCatalog.unescapeHtml(text);
+            } catch (Exception ignored) {}
+        }
+        return QQMusicCatalog.unescapeHtml(raw);
     }
 
     private JSONObject postMusicu(JSONObject payload) {

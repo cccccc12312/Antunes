@@ -2064,7 +2064,8 @@ final class ExtraPlatformAuth {
     JSONArray fetchQishuiRadioPage(String mode, int sceneId, long startedAt, int request, String cursor,
                                   JSONArray played, JSONObject state) throws Exception {
         JSONObject payload = new JSONObject()
-            .put("played_media", played).put("did_first_use_time", startedAt)
+            .put("played_media", DurationReporter.allowsHistory(appContext, "qishui") ? played : new JSONArray())
+            .put("did_first_use_time", startedAt)
             .put("is_first_request", request == 0).put("is_did_first_request", request == 0)
             .put("feed_counts", new JSONObject().put("mix_session_count", request + 1));
         if (!cursor.isEmpty()) payload.put("cursor", cursor);
@@ -2637,8 +2638,9 @@ final class ExtraPlatformAuth {
 
     void reportRecentPlay(JSONObject track) {
         if (track == null) return;
-        String p = firstNonEmpty(track.optString("platform", ""), activePlatform());
-        JSONObject rec = activeRecord();
+        String p = firstNonEmpty(track.optString("platform", ""), track.optString("source", ""));
+        if (!DurationReporter.allowsHistory(appContext, p)) return;
+        JSONObject rec = recordForPlatform(p);
         JSONObject creds = rec != null ? rec.optJSONObject("credentials") : null;
         try {
             if ("kugou".equals(p) && creds != null) {
@@ -4384,12 +4386,14 @@ final class ExtraPlatformAuth {
             }
         }
         if (bestMid.isEmpty()) return null;
+        JSONObject modern = QQMusicAuth.fetchPlayLyricInfo(bestMid, "");
+        if (modern != null) return modern;
         String lrcUrl = "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=" + urlEncode(bestMid)
             + "&format=json&nobase64=1&g_tk=5381";
         JSONObject lrcRoot = new JSONObject(httpGet(lrcUrl, h));
-        String lyric = lrcRoot.optString("lyric", "");
+        String lyric = QQMusicCatalog.unescapeHtml(lrcRoot.optString("lyric", ""));
         if (lyric.trim().isEmpty()) return null;
-        String trans = lrcRoot.optString("trans", "");
+        String trans = QQMusicCatalog.unescapeHtml(lrcRoot.optString("trans", ""));
         JSONObject out = new JSONObject();
         out.put("lrc", new JSONObject().put("lyric", lyric));
         if (!trans.trim().isEmpty()) out.put("tlyric", new JSONObject().put("lyric", trans));

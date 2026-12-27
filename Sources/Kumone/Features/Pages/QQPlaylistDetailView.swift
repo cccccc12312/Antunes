@@ -48,7 +48,6 @@ struct QQPlaylistDetailView: View {
     @State private var manualOrder: [Int] = []
     @State private var reorderSyncTask: Task<Void, Never>?
     @State private var preReorderTracks: [Track]?
-    @State private var addSelectionToPlaylist = false
     @State private var locateTrackID: Int?
     @State private var locateRequest = 0
 
@@ -351,6 +350,7 @@ struct QQPlaylistDetailView: View {
                 coverURL: URL(string: effectiveCoverURL),
                 style: gradientStyle,
                 portraitSquareCover: true,
+                pinsTools: isSelecting,
                 coverFlowItems: gradientStyle == .coverFlow ? orderedTracks.enumerated().map { index, track in
                     CoverFlowStripItem(id: String(track.id),
                                        coverURL: track.album.picUrl?.resizedImageURL(768),
@@ -433,8 +433,7 @@ struct QQPlaylistDetailView: View {
                         compactHero
                             .padding(.horizontal, 16)
                             .padding(.top, 12)
-                        compactActionBar
-                            .padding(.horizontal, 16)
+                        if !isSelecting { compactActionBar.padding(.horizontal, 16) }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.bottom, Theme.Layout.playerChromeClearance)
@@ -456,6 +455,9 @@ struct QQPlaylistDetailView: View {
                             .padding(.top, 8)
                         PlayerClearanceSpacer()
                     }
+                }
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if isSelecting { selectionBar.padding(.horizontal, 16).background(.regularMaterial) }
                 }
                 .scrollIndicators(.hidden)
                 .compatSymmetricTopEdgeEffect()
@@ -500,6 +502,13 @@ struct QQPlaylistDetailView: View {
                 layout: .stack,
                 queue: orderedTracks
             )
+            #if os(iOS)
+            .environment(\.editPlaylistTracks, {
+                guard !isSelecting else { return }
+                selectedIDs = []
+                isSelecting = true
+            })
+            #endif
             .environment(\.savedRemovals) { track in
                 guard canRemoveSavedTracks, let uin = accountUinOverride else { return [] }
                 return [SavedRemoval(platform: .qq, accountID: uin, accountName: ownerNameOverride ?? uin,
@@ -537,6 +546,7 @@ struct QQPlaylistDetailView: View {
                         .padding(.horizontal, 16)
                         .padding(.vertical, 8)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .background { if isSelecting { Rectangle().fill(.regularMaterial) } }
                 }
             }
             .id("playlistTop")
@@ -780,44 +790,10 @@ struct QQPlaylistDetailView: View {
         .accessibilityLabel(isSelecting ? "退出选择" : "选择歌曲")
     }
 
-    private func selectionAction(_ symbol: String, _ label: String, enabled: Bool = true, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 17))
-                .frame(width: 38, height: 38)
-                .background(.primary.opacity(0.06), in: Circle())
-                .opacity(enabled ? 1 : 0.35)
-        }
-        .buttonStyle(.pressable)
-        .disabled(!enabled)
-        .accessibilityLabel(label)
-    }
-
     private var selectionBar: some View {
-        HStack(spacing: 10) {
-            Text("已选 \(selectedIDs.count) 首")
-                .font(.system(size: 13, weight: .medium))
-                .lineLimit(1)
-            Spacer(minLength: 0)
-            selectionAction("checkmark.circle", "全选") { toggleSelectAll() }
-            selectionAction("arrow.down.circle", "下载所选", enabled: !selectedIDs.isEmpty) { downloadSelection() }
-            selectionAction("heart", "收藏所选", enabled: !selectedIDs.isEmpty) { likeSelection() }
-            selectionAction("text.badge.plus", "添加到歌单", enabled: !selectedIDs.isEmpty) {
-                addSelectionToPlaylist = true
-            }
-            Button("完成") {
-                withAnimation(AppAnimation.standard) {
-                    isSelecting = false
-                    selectedIDs = []
-                }
-            }
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(Theme.accent)
-        }
-        .padding(.vertical, 2)
-        .addToPlaylistPicker(isPresented: $addSelectionToPlaylist) {
-            AddToPlaylistSheet(tracks: selectedTrackList)
-        }
+        PlaylistSelectionBar(isSelecting: $isSelecting, selectedIDs: $selectedIDs,
+                             selectedTrackList: { selectedTrackList }, toggleSelectAll: toggleSelectAll,
+                             downloadSelection: downloadSelection, likeSelection: likeSelection)
     }
 
     private func toggleSelectAll() {

@@ -356,12 +356,15 @@ public class MainActivity extends Activity {
 
     private JSONObject savedDeck(int slot) throws JSONException {
         SharedPreferences p=getSharedPreferences(PlaybackService.stateName(slot),MODE_PRIVATE);
+        String seed = p.getString("styleSeed", "");
+        String seedName = seed.isEmpty() ? "" : new JSONObject(seed).optString("name");
         return new JSONObject().put("queue",new JSONArray(p.getString("queue","[]")))
+            .put("styleSeedName",seedName).put("radioScene",seedName.isEmpty() ? "" : "similarStyle")
             .put("index",p.getInt("index",0)).put("mode",p.getString("mode","list")).put("repeatPassesLeft",p.getInt("repeatPassesLeft",0))
             .put("playing",false).put("savedPlaying",p.getBoolean("playing",false))
             .put("deckPlaying",false).put("level",p.getFloat("deckVolume",1f))
             .put("position",p.getInt("position",0)).put("duration",0).put("deck",slot)
-            .put("loading",false).put("error","").put("live",false).put("fm",false);
+            .put("loading",false).put("error","").put("live",false).put("fm",!seedName.isEmpty());
     }
 
     private JSONObject phoneSnapshot() throws JSONException {
@@ -479,7 +482,7 @@ public class MainActivity extends Activity {
             network.execute(()->{try{
                 JSONObject a=new JSONObject(raw);Object result=new JSONObject();
                 switch(operation){
-                    case "status":result=api.status().put("dualSupported",true).put("androidAuto",CarBrowserService.enabled(MainActivity.this));break;
+                    case "status":result=api.status().put(DurationReporter.KEY_ENABLED,DurationReporter.reportingEnabled(MainActivity.this)).put("dualSupported",true).put("androidAuto",CarBrowserService.enabled(MainActivity.this));break;
                     case "androidAuto":
                         result=CarBrowserService.setEnabled(MainActivity.this,a.getBoolean("enabled"));
                         break;
@@ -953,6 +956,33 @@ public class MainActivity extends Activity {
                         break;
                     }
                     case "downloadQuality":getSharedPreferences("player",MODE_PRIVATE).edit().putString("download_quality",MusicApi.normalizeQuality(a.optString("value"))).apply();break;
+                    case "preferLocal":{
+                        getSharedPreferences("player",MODE_PRIVATE).edit().putBoolean("preferLocal",a.getBoolean("value")).apply();
+                        ui.post(() -> {
+                            if (PlaybackService.current != null) PlaybackService.current.host.each(engine -> {
+                                engine.mixConfigChanged();
+                                engine.scheduleQueuePrefetch();
+                            });
+                        });
+                        break;
+                    }
+                    case "durationReport":{
+                        String key = a.optString("key", DurationReporter.KEY_ENABLED);
+                        if (Compat.setOf(DurationReporter.KEY_ENABLED, DurationReporter.KEY_NETEASE,
+                                DurationReporter.KEY_QQ, DurationReporter.KEY_QISHUI, DurationReporter.KEY_KUGOU).contains(key)) {
+                            boolean val = a.getBoolean("value");
+                            SharedPreferences settings = getSharedPreferences("player", MODE_PRIVATE);
+                            if (settings.getBoolean(key, !DurationReporter.KEY_ENABLED.equals(key)) != val) {
+                                settings.edit().putBoolean(key, val).apply();
+                                ui.post(() -> {
+                                    if (PlaybackService.current != null) PlaybackService.current.host.each(engine -> {
+                                        if (engine.durationReporter != null) engine.durationReporter.settingsChanged(key);
+                                    });
+                                });
+                            }
+                        }
+                        break;
+                    }
                     case "preloadCount":{
                         int count=Math.max(1,Math.min(10,a.optInt("value",1)));
                         getSharedPreferences("player",MODE_PRIVATE).edit().putInt("preload_count",count).apply();
@@ -1279,7 +1309,7 @@ public class MainActivity extends Activity {
 
     void control(JSONObject a){
         String action=a.optString("action");
-        if(!Compat.setOf("both","radio","radioTrash","radioInsert","radioJump","queue","replaceQueue","toggle","pause","next","previous","seek","mode","sleep","remove","reload","resumeCached").contains(action))return;
+        if(!Compat.setOf("both","styleRadio","resumeStyle","radio","radioTrash","radioInsert","radioJump","queue","replaceQueue","toggle","pause","next","previous","seek","mode","sleep","remove","reload","resumeCached").contains(action))return;
         if (PlaybackService.current == null && a.has("deck") && ("mode".equals(action) || "seek".equals(action))) {
             int slot = a.optInt("deck") == 1 ? 1 : 0;
             SharedPreferences.Editor edit = getSharedPreferences(PlaybackService.stateName(slot),MODE_PRIVATE).edit();
@@ -1297,7 +1327,7 @@ public class MainActivity extends Activity {
         }
         Intent intent=new Intent(this,PlaybackService.class).putExtra("action",action).putExtra("value",a.optLong("value",0)).putExtra("mode",a.optString("mode","list"));
         if(a.has("deck"))intent.putExtra("deck",a.optInt("deck"));
-        if(action.equals("queue")||action.equals("replaceQueue")||action.equals("radioInsert")){
+        if(action.equals("queue")||action.equals("replaceQueue")||action.equals("radioInsert")||action.equals("styleRadio")){
             JSONArray q=a.optJSONArray("queue");
             if(q==null||q.length()==0)return;
             try{intent.putExtra("queueFile",writeQueueFile(q));}
@@ -1309,13 +1339,14 @@ public class MainActivity extends Activity {
             intent.putExtra("force",a.optBoolean("force",true));
             if(a.has("quality"))intent.putExtra("quality",MusicApi.normalizeQuality(a.optString("quality")));
         }
+        if(action.equals("resumeStyle"))intent.putExtra("advance",a.optBoolean("advance"));
         if(action.equals("radio")){
             String platform=a.optString("platform");
             if(!Compat.setOf("netease","qq","kugou","qishui","bodian").contains(platform))return;
             intent.putExtra("radioPlatform",platform).putExtra("sceneMode",a.optString("sceneMode","default"))
                   .putExtra("sceneId",a.optInt("sceneId",-1));
         }
-        if(PlaybackService.current==null&&!action.equals("queue")&&!action.equals("radio")
+        if(PlaybackService.current==null&&!action.equals("queue")&&!action.equals("radio")&&!action.equals("styleRadio")&&!action.equals("resumeStyle")
             && !("both".equals(action)||(("toggle".equals(action)||"previous".equals(action)||"next".equals(action))&&getSharedPreferences("dualPlayback",MODE_PRIVATE).getBoolean("enabled",false))))return;
         if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},11);
         try{startForegroundService(intent);}catch(Exception e){evaluate("window.dispatchEvent(new CustomEvent('native-error',{detail:'播放服务启动失败'}));");}

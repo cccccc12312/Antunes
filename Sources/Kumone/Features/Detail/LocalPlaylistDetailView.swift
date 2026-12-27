@@ -236,6 +236,8 @@ struct LocalPlaylistDetailView: View {
     #if os(iOS)
     var coverPreference = CollectionCoverPreference()
     #endif
+    @State private var isSelecting = false
+    @State private var selectedEntryIDs: Set<String> = []
     @State private var searchText = ""
     @State private var showSearch = false
     @State private var showRenameAlert = false
@@ -253,16 +255,51 @@ struct LocalPlaylistDetailView: View {
         store.playlist(id: playlistID)
     }
 
-    private var entries: [LocalPlaylistEntry] {
-        let base = playlist?.entries ?? []
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return base }
-        return base.filter {
-            $0.track.name.localizedCaseInsensitiveContains(q)
-                || $0.track.artistNames.localizedCaseInsensitiveContains(q)
-                || $0.track.album.name.localizedCaseInsensitiveContains(q)
-                || $0.originPlatform.shortBadge.localizedCaseInsensitiveContains(q)
+    // Page-scoped derived arrays. A store write (including a sync merge)
+    // invalidates both the complete queue and the last search result.
+    private final class Rows {
+        private var playlistID: String?
+        private var revision: UInt64?
+        private var query: String?
+        private(set) var tracks: [Track] = []
+        private(set) var entries: [LocalPlaylistEntry] = []
+        private(set) var visibleTracks: [Track] = []
+
+        func update(_ playlist: LocalPlaylist, revision: UInt64, search: String) {
+            if playlistID != playlist.id || self.revision != revision {
+                playlistID = playlist.id
+                self.revision = revision
+                tracks = playlist.activeTracks
+                query = nil
+            }
+            let q = search.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard q != query else { return }
+            query = q
+            guard !q.isEmpty else {
+                entries = playlist.entries
+                visibleTracks = tracks
+                return
+            }
+            entries = playlist.entries.filter {
+                $0.track.name.localizedCaseInsensitiveContains(q)
+                    || $0.track.artistNames.localizedCaseInsensitiveContains(q)
+                    || $0.track.album.name.localizedCaseInsensitiveContains(q)
+                    || $0.originPlatform.shortBadge.localizedCaseInsensitiveContains(q)
+            }
+            visibleTracks = entries.map(\.track)
         }
+    }
+
+    @State private var rows = Rows()
+
+    private func snapshot(for playlist: LocalPlaylist) -> (tracks: [Track], entries: [LocalPlaylistEntry], visibleTracks: [Track]) {
+        rows.update(playlist, revision: store.revision, search: searchText)
+        return (rows.tracks, rows.entries, rows.visibleTracks)
+    }
+
+    private var entries: [LocalPlaylistEntry] {
+        guard let playlist else { return [] }
+        return snapshot(for: playlist).entries
     }
 
     var body: some View {
@@ -353,8 +390,7 @@ struct LocalPlaylistDetailView: View {
 
     @ViewBuilder
     private func content(for playlist: LocalPlaylist) -> some View {
-        let tracks = playlist.activeTracks
-        let filtered = entries
+        let (tracks, filtered, visibleTracks) = snapshot(for: playlist)
         #if os(iOS)
         GeometryReader { geo in
             let isLandscape = HomeView.splitsLandscape(geo.size)
@@ -369,6 +405,7 @@ struct LocalPlaylistDetailView: View {
                         coverURL: playlist.coverURL?.absoluteString.resizedImageURL(1200) ?? playlist.coverURL,
                         style: gradientStyle,
                         portraitSquareCover: true,
+                        pinsTools: isSelecting,
                         coverFlowItems: gradientStyle == .coverFlow ? tracks.map { track in
                             CoverFlowStripItem(
                                 id: String(track.id),
@@ -405,16 +442,22 @@ struct LocalPlaylistDetailView: View {
                         floatingSearchActive: $showSearch,
                         floatingSearchPlaceholder: "搜索歌曲 / 歌手 / 平台"
                     ) {
-                        actionTools(playlist: playlist, tracks: tracks)
+                        if isSelecting { selectionBar(playlist) }
+                        else { actionTools(playlist: playlist, tracks: tracks) }
                     } rows: {
-                        trackRows(tracks: tracks, filtered: filtered)
+                        trackRows(tracks: tracks, filtered: filtered, visibleTracks: visibleTracks)
                     }
                 } else if showSearch {
                     LocalPlaylistSearchResults(text: $searchText, presented: $showSearch, hint: "搜索歌曲 / 歌手 / 平台") {
-                        trackRows(tracks: tracks, filtered: filtered)
+                        trackRows(tracks: tracks, filtered: filtered, visibleTracks: visibleTracks)
                     }
                 } else {
-                    classicScrollContent(playlist: playlist, tracks: tracks, filtered: filtered)
+                    classicScrollContent(playlist: playlist, tracks: tracks, filtered: filtered, visibleTracks: visibleTracks)
+                }
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if gradientStyle == nil && isSelecting {
+                    selectionBar(playlist).padding(.horizontal, 16).background(.regularMaterial)
                 }
             }
             .navigationTitle(gradientStyle == nil && !showSearch ? playlist.name : "")
@@ -434,7 +477,7 @@ struct LocalPlaylistDetailView: View {
             .toolbarBackground(gradientStyle != nil ? .hidden : .automatic, for: .navigationBar)
         }
         #else
-        classicScrollContent(playlist: playlist, tracks: tracks, filtered: filtered)
+        classicScrollContent(playlist: playlist, tracks: tracks, filtered: filtered, visibleTracks: visibleTracks)
         #endif
     }
 
@@ -481,8 +524,40 @@ struct LocalPlaylistDetailView: View {
         .padding(.vertical, 6)
     }
 
+    #if os(iOS)
+    private func selectionBar(_ playlist: LocalPlaylist) -> some View {
+        let selected = { playlist.entries.filter { selectedEntryIDs.contains($0.id) }.map(\.track) }
+        return PlaylistSelectionBar(isSelecting: $isSelecting, selectedIDs: $selectedEntryIDs,
+            selectedTrackList: selected,
+            toggleSelectAll: {
+                let all = Set(entries.map(\.id))
+                if selectedEntryIDs.isSuperset(of: all) { selectedEntryIDs.subtract(all) }
+                else { selectedEntryIDs.formUnion(all) }
+            },
+            downloadSelection: {
+                let tracks = selected()
+                let downloads = DownloadManager.shared
+                MeteredDownloadCenter.shared.request(bulk: true, count: tracks.count, network: downloads.network) { metered in
+                    Task {
+                        await downloads.enqueue(tracks: tracks, owner: "local:\(playlist.id)", name: playlist.name,
+                                                quality: settings.downloadQuality.rawValue, allowsMetered: metered)
+                    }
+                }
+            },
+            likeSelection: {
+                let tracks = selected()
+                Task {
+                    let account = AccountStore.shared
+                    for track in tracks where !account.isLiked(track) {
+                        await account.toggleLike(track: track, chooseAccount: false)
+                    }
+                }
+            })
+    }
+    #endif
+
     @ViewBuilder
-    private func trackRows(tracks: [Track], filtered: [LocalPlaylistEntry]) -> some View {
+    private func trackRows(tracks: [Track], filtered: [LocalPlaylistEntry], visibleTracks: [Track]) -> some View {
         VStack(spacing: 12) {
             #if os(macOS)
             if showSearch {
@@ -495,14 +570,18 @@ struct LocalPlaylistDetailView: View {
                 EmptyStateView(icon: "music.note.list", title: tracks.isEmpty ? "暂无歌曲" : "没有匹配的歌曲", subtitle: tracks.isEmpty ? "可在任意平台歌曲菜单中「收藏到歌单」加入" : nil)
                     .padding(.vertical, 32)
             } else {
-                TrackListView(tracks: filtered.map(\.track), origin: queueOrigin, localEntries: filtered,
-                              onLocalRemoval: { pendingEntryRemoval = $0 })
+                TrackListView(tracks: visibleTracks, origin: queueOrigin,
+                              localSelection: isSelecting ? $selectedEntryIDs : nil,
+                              localEntries: filtered, onLocalRemoval: { pendingEntryRemoval = $0 })
+                    #if os(iOS)
+                    .environment(\.editPlaylistTracks, { isSelecting = true })
+                    #endif
                     .padding(.horizontal, Theme.Layout.contentInset - 10)
             }
         }
     }
 
-    private func classicScrollContent(playlist: LocalPlaylist, tracks: [Track], filtered: [LocalPlaylistEntry]) -> some View {
+    private func classicScrollContent(playlist: LocalPlaylist, tracks: [Track], filtered: [LocalPlaylistEntry], visibleTracks: [Track]) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .top, spacing: 16) {
@@ -569,9 +648,8 @@ struct LocalPlaylistDetailView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
-                actionTools(playlist: playlist, tracks: tracks)
-                    .padding(.horizontal, 16)
-                trackRows(tracks: tracks, filtered: filtered)
+                if !isSelecting { actionTools(playlist: playlist, tracks: tracks).padding(.horizontal, 16) }
+                trackRows(tracks: tracks, filtered: filtered, visibleTracks: visibleTracks)
                 PlayerClearanceSpacer()
             }
             .padding(.bottom, 24)

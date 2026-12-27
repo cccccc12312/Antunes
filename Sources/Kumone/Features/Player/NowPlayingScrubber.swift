@@ -248,7 +248,7 @@ struct NowPlayingScrubber: View {
                                 #if os(iOS)
                                 if !player.isBuffering, let source = player.customSourcePlatform,
                                    let served = player.servedQuality.flatMap(AudioQuality.init(rawValue:)) {
-                                    let platform = ["wy": "网易云音乐", "tx": "QQ 音乐", "kg": "酷狗音乐", "kw": "酷我音乐", "mg": "咪咕音乐"][source] ?? source
+                                    let platform = ["wy": "网易云音乐", "tx": "QQ 音乐", "kg": "酷狗音乐", "kw": "酷我音乐", "mg": "咪咕音乐", "qs": "汽水音乐", "qsvip": "汽水音乐"][source] ?? source
                                     Text("当前播放：\(platform) • \(AudioQualityOption.unifiedTitle(quality: served))")
                                         .font(.footnote)
                                         .foregroundStyle(.secondary)

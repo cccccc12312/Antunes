@@ -39,7 +39,6 @@ struct PlaylistDetailView: View {
     /// 歌单多选：和安卓端一样的「选择」模式。
     @State private var isSelecting = false
     @State private var selectedIDs: Set<Int> = []
-    @State private var addSelectionToPlaylist = false
     /// 竖屏经典封面的歌单操作按钮：只保存被关掉的按钮，新按钮和旧用户默认全部显示。
     @AppStorage("playlistActionHidden") private var hiddenPlaylistActionIDs = ""
     @State private var showPlaylistActionSettings = false
@@ -495,6 +494,7 @@ struct PlaylistDetailView: View {
             width: width, rowsProvideClearance: true, landscapeLeftWidth: landscapeLeftWidth, coverURL: detail.coverImgUrl?.resizedImageURL(1200),
             style: style,
             portraitSquareCover: true,
+            pinsTools: isSelecting,
             coverFlowItems: style == .coverFlow ? playable.enumerated().map { index, track in
                 CoverFlowStripItem(id: String(track.id),
                                    coverURL: track.album.picUrl?.resizedImageURL(768),
@@ -576,8 +576,7 @@ struct PlaylistDetailView: View {
                     playlistHero
                         .padding(.horizontal, 16)
                         .padding(.top, 12)
-                    pinnedActionBar
-                        .padding(.horizontal, 16)
+                    if !isSelecting { pinnedActionBar.padding(.horizontal, 16) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.bottom, Theme.Layout.playerChromeClearance)
@@ -592,6 +591,9 @@ struct PlaylistDetailView: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 12)
                     .padding(.bottom, Theme.Layout.playerChromeClearance)
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if isSelecting { pinnedActionBar }
             }
             .scrollIndicators(.hidden)
         }
@@ -645,6 +647,13 @@ struct PlaylistDetailView: View {
             // A search result plays the whole playlist from that song.
             queue: model.orderedTracks
         )
+        #if os(iOS)
+        .environment(\.editPlaylistTracks, {
+            guard !isSelecting else { return }
+            selectedIDs = []
+            isSelecting = true
+        })
+        #endif
         .environment(\.savedRemovals) { track in
             guard let owner = otherOwner else { return [] }
             return [SavedRemoval(platform: owner.platform, accountID: owner.accountID,
@@ -671,7 +680,7 @@ struct PlaylistDetailView: View {
     @ViewBuilder
     private var pinnedActionBar: some View {
         #if os(iOS)
-        if isCompact, !isSearchActive, model.loadedScope == account.offlineScope, let detail = model.detail {
+        if ((isCompact && !isSearchActive) || isSelecting), model.loadedScope == account.offlineScope, let detail = model.detail {
             compactActionBar(detail)
                 .padding(.horizontal, 16)
                 // 横屏时和顶部信息一样只用左半区；外面那层 maxWidth 仍然拉满，
@@ -679,7 +688,7 @@ struct PlaylistDetailView: View {
                 .frame(maxWidth: heroMaxWidth, alignment: .leading)
                 .padding(.vertical, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                // 吸顶条自己不再铺底：横屏的底由系统导航栏提供，这里只留按钮本身。
+                .background { if isSelecting { Rectangle().fill(.regularMaterial) } }
         }
         #endif
     }
@@ -1141,7 +1150,11 @@ struct PlaylistDetailView: View {
 
                 Spacer(minLength: 4)
 
+                #if os(iOS)
+                if !isSelecting { actionRow(detail) }
+                #else
                 actionRow(detail)
+                #endif
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -1349,49 +1362,10 @@ struct PlaylistDetailView: View {
         .accessibilityIdentifier("playlist-select-toggle")
     }
 
-    private func selectionAction(_ symbol: String, _ label: String,
-                                 enabled: Bool = true,
-                                 action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 17))
-                .frame(width: 38, height: 38)
-                .background(.primary.opacity(0.06), in: Circle())
-                .opacity(enabled ? 1 : 0.35)
-        }
-        .buttonStyle(.pressable)
-        .disabled(!enabled)
-        .accessibilityLabel(label)
-        .accessibilityIdentifier("playlist-select-\(label)")
-    }
-
     private func selectionBar(_ detail: PlaylistDetail) -> some View {
-        HStack(spacing: 10) {
-            Text("已选 \(selectedIDs.count) 首")
-                .font(.system(size: 13, weight: .medium))
-                .lineLimit(1)
-                .accessibilityIdentifier("playlist-select-count")
-            Spacer(minLength: 0)
-            selectionAction("checkmark.circle", "全选") { toggleSelectAll() }
-            selectionAction("arrow.down.circle", "下载所选", enabled: !selectedIDs.isEmpty) { downloadSelection(detail) }
-            selectionAction("heart", "收藏所选", enabled: !selectedIDs.isEmpty) { likeSelection() }
-            selectionAction("text.badge.plus", "添加到歌单", enabled: !selectedIDs.isEmpty) {
-                addSelectionToPlaylist = true
-            }
-            Button("完成") {
-                withAnimation(AppAnimation.standard) {
-                    isSelecting = false
-                    selectedIDs = []
-                }
-            }
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(Theme.accent)
-            .accessibilityIdentifier("playlist-select-done")
-        }
-        .padding(.vertical, 2)
-        .addToPlaylistPicker(isPresented: $addSelectionToPlaylist) {
-            AddToPlaylistSheet(tracks: selectedTrackList)
-        }
+        PlaylistSelectionBar(isSelecting: $isSelecting, selectedIDs: $selectedIDs,
+                             selectedTrackList: { selectedTrackList }, toggleSelectAll: toggleSelectAll,
+                             downloadSelection: { downloadSelection(detail) }, likeSelection: likeSelection)
     }
 
     private var selectedTrackList: [Track] {

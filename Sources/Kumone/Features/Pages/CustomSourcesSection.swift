@@ -365,12 +365,23 @@ struct CustomSourcesSection: View {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    private static let platformNames = ["wy": "网易云", "tx": "QQ 音乐", "kg": "酷狗", "kw": "酷我", "mg": "咪咕"]
+    private static let platformNames = [
+        "wy": "网易云", "tx": "QQ 音乐", "kg": "酷狗", "kw": "酷我",
+        "mg": "咪咕", "qs": "汽水", "qsvip": "汽水",
+    ]
 
     static func capabilitySummary(_ capabilities: [String: [String]]?) -> String? {
         guard let capabilities, !capabilities.isEmpty else { return nil }
-        let order = ["wy", "tx", "kg", "kw", "mg"]
-        let names = order.filter { capabilities[$0] != nil }.compactMap { platformNames[$0] }
+        let order = ["wy", "tx", "kg", "kw", "mg", "qs", "qsvip"]
+        var names: [String] = []
+        for key in order where capabilities[key] != nil {
+            if let label = platformNames[key], !names.contains(label) {
+                names.append(label)
+            }
+        }
+        for key in capabilities.keys.sorted() where !order.contains(key) {
+            if !key.isEmpty, !names.contains(key) { names.append(key) }
+        }
         let best = CustomSourceResolver.tokenOrder.last { token in capabilities.values.contains { $0.contains(token) } }
         return names.joined(separator: "、") + (best.map { " · 最高 \($0)" } ?? "")
     }

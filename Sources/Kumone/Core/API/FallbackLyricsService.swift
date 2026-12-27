@@ -86,7 +86,7 @@ enum FallbackLyricsService {
 
     static func resolve(for track: Track, source: LyricsSourcePreference) async -> LyricResponse? {
         let cleaned = cleanMeta(title: track.name, artist: track.artistNames)
-        guard !cleaned.title.isEmpty else { return nil }
+        guard !cleaned.title.isEmpty || source == .qq else { return nil }
         let durationSec = track.duration > 0 ? track.duration : 0
         switch source {
         case .auto:
@@ -94,7 +94,7 @@ enum FallbackLyricsService {
         case .netease:
             return await matchNetease(title: cleaned.title, artist: cleaned.artist, durationSec: durationSec, excludeID: -1)
         case .qq:
-            return await matchQQ(title: cleaned.title, artist: cleaned.artist, durationSec: durationSec)
+            return await manualQQ(track, title: cleaned.title, artist: cleaned.artist)
         case .kugou:
             return await matchKugou(title: cleaned.title, artist: cleaned.artist, durationSec: durationSec)
         case .bodian:
@@ -178,6 +178,52 @@ enum FallbackLyricsService {
 
     // MARK: - 1.5. QQ Music Public Lyrics
 
+    // Manual QQ selection uses the same catalog and lyric reader as QQ playback.
+    // Keep the automatic fallback order and source preferences independent.
+    @MainActor
+    private static func manualQQ(_ track: Track, title: String, artist: String) async -> LyricResponse? {
+        let qq = QQMusicAuth.shared
+        var tried = Set<String>()
+        let knownMID = track.platformSong?.qqMid ?? (track.platformSong == nil ? qq.trackMeta(for: track.id)?.mid : nil)
+        if let mid = knownMID, !mid.isEmpty {
+            tried.insert(mid)
+            if let result = await qq.fetchLyrics(songmid: mid), hasUsableLyrics(result) { return result }
+        }
+        guard !title.isEmpty else { return nil }
+        let separators = CharacterSet(charactersIn: "、/,，;；&")
+        let parts = artist.components(separatedBy: separators)
+        let artists = Set(parts.map(normalize).filter { !$0.isEmpty })
+        let first = parts.first?.trimmingCharacters(in: .whitespaces) ?? ""
+        let queries = first.isEmpty ? [title] : [title + " " + first, title]
+        func edition(_ name: String) -> String {
+            let value = name.lowercased()
+            guard let range = value.range(of: "live|现场|伴奏|纯音乐|remix|dj|翻唱|cover", options: .regularExpression) else { return "" }
+            return String(value[range])
+        }
+        let wanted = normalize(title)
+        let version = edition(title)
+        for query in queries {
+            guard !Task.isCancelled else { return nil }
+            let hits = await qq.lyricCandidates(query: query)
+            var matches: [(mid: String, delta: TimeInterval)] = []
+            for hit in hits {
+                let song = hit.track
+                guard normalize(song.name) == wanted, edition(song.name) == version else { continue }
+                let names = song.artistNames.components(separatedBy: separators).map(normalize).filter { !$0.isEmpty }
+                guard artists.isEmpty || names.isEmpty || !artists.isDisjoint(with: names) else { continue }
+                let known = track.duration > 5 && song.duration > 5
+                let delta = known ? abs(track.duration - song.duration) : 11
+                if !known || delta <= 10 { matches.append((hit.mid, delta)) }
+            }
+            for hit in matches.sorted(by: { $0.delta < $1.delta }) {
+                guard !Task.isCancelled, tried.count < 4 else { return nil }
+                guard tried.insert(hit.mid).inserted else { continue }
+                if let result = await qq.fetchLyrics(songmid: hit.mid), hasUsableLyrics(result) { return result }
+            }
+        }
+        return nil
+    }
+
     private static func matchQQ(title: String, artist: String, durationSec: TimeInterval) async -> LyricResponse? {
         let keyword = artist.isEmpty ? title : "\(title) \(artist)"
         guard var comps = URLComponents(string: "https://c.y.qq.com/soso/fcgi-bin/client_search_cp") else { return nil }
@@ -230,29 +276,8 @@ enum FallbackLyricsService {
                 bestMid = mid
             }
         }
-        guard let mid = bestMid,
-              var lrcComps = URLComponents(string: "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg") else { return nil }
-        lrcComps.queryItems = [
-            URLQueryItem(name: "songmid", value: mid),
-            URLQueryItem(name: "format", value: "json"),
-            URLQueryItem(name: "nobase64", value: "1"),
-            URLQueryItem(name: "g_tk", value: "5381"),
-        ]
-        guard let lrcURL = lrcComps.url else { return nil }
-        var lrcReq = URLRequest(url: lrcURL, timeoutInterval: 5)
-        lrcReq.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
-        lrcReq.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
-        guard let (lrcData, _) = try? await URLSession.shared.data(for: lrcReq),
-              let lrcRoot = try? JSONSerialization.jsonObject(with: lrcData) as? [String: Any],
-              let lyric = lrcRoot["lyric"] as? String,
-              !lyric.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        let trans = lrcRoot["trans"] as? String ?? ""
-        var payload: [String: Any] = ["lrc": ["lyric": lyric], "nolyric": false]
-        if !trans.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            payload["tlyric"] = ["lyric": trans]
-        }
-        guard let jsonData = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
-        return try? JSONDecoder().decode(LyricResponse.self, from: jsonData)
+        guard let mid = bestMid else { return nil }
+        return await QQMusicAuth.fetchPlayLyrics(songmid: mid)
     }
 
     // MARK: - 1. NetEase Catalog Match
