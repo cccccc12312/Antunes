@@ -592,7 +592,7 @@ struct AppleMusicNowPlayingView: View {
 
     private func transportControlsRow(height: CGFloat) -> some View {
         HStack(spacing: 0) {
-            if player.isFMMode {
+            if player.isFMMode || player.isStyleRadioMode {
                 if let track = player.currentTrack {
                     let liked = account.isLiked(track)
                     FavoriteAccountButton(track: track) {
@@ -1161,7 +1161,7 @@ struct AppleMusicInlineQueueView: View {
                         .padding(.vertical, 5)
                         .background(.white.opacity(0.12), in: Capsule())
                 }
-                .disabled(player.isFMMode)
+                .disabled(player.isFMMode || player.isStyleRadioMode)
             }
             .padding(.top, 4)
 

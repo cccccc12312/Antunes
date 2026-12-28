@@ -541,7 +541,7 @@ public class PlaybackService extends Service {
             }
             @Override public void onPause() { pause(); }
             @Override public void onSkipToNext() { next(1, false); }
-            @Override public void onSkipToPrevious() { if (radio != null) nextRadio(true); else next(-1, false); }
+            @Override public void onSkipToPrevious() { if (radio != null && radio.style == null) nextRadio(true); else next(-1, false); }
             @Override public void onSeekTo(long pos) { seek(pos); }
             @Override public void onStop() { pause(); if (!host.anyPlaying()) host.stopForeground(STOP_FOREGROUND_REMOVE); }
         }, handler);
@@ -599,7 +599,7 @@ public class PlaybackService extends Service {
                     nextRadio(false);
                 }
             } else if ("radioTrash".equals(action)) {
-                if (radio != null) nextRadio(true);
+                if (radio != null && radio.style == null) nextRadio(true);
             } else if ("queue".equals(action)) {
                 radio = null;
                 radioWaiting = false;
@@ -701,7 +701,6 @@ public class PlaybackService extends Service {
     private CustomAudioFiles.Lease customPlaybackFile;
 
     private OfflineDownload.Entry downloaded(JSONObject track, String owner) {
-        if ("guest".equals(owner)) return null;
         String platform = PlaybackSources.originalPlatform(track);
         String id = ""+track.optLong("id");
         return OfflineDownload.read(this, OfflineDownload.directory(this, owner), "netease".equals(platform) ? id : platform+"_"+id, owner);
@@ -1674,7 +1673,11 @@ public class PlaybackService extends Service {
     void next(int direction, boolean ended) {
         if(ended&&direction>0&&promoteMix())return;
         cancelMix();
-        if (radio != null) { nextRadio(direction < 0); return; }
+        if (radio != null) {
+            if (direction < 0 && radio.style != null) { seek(0); return; }
+            nextRadio(direction < 0);
+            return;
+        }
         if(queue.length()==0)return;
         if (ended && repeatsCurrentPass()) {
             if (repeatPassesLeft > 1) repeatPassesLeft--;
@@ -1886,10 +1889,11 @@ public class PlaybackService extends Service {
             visible = new JSONArray().put(queue.optJSONObject(index));
             for (JSONObject item : station.buffer.inserted) visible.put(item);
         }
+        boolean isStyleRadio = station != null && station.style != null;
+        boolean isPersonalFM = station != null && station.style == null;
         try { s.put("queue",visible).put("index",index).put("radioInserted",station != null && station.buffer.playingInsertion())
-            .put("fm",radio != null).put("liveRadio",radio != null)
-            .put("styleSeedName",station == null || station.style == null ? "" : station.style.title)
-            .put("radioPlatform",radio == null ? "" : radio.platform).put("radioScene",radio == null ? "" : radio.sceneMode)
+            .put("fm",isPersonalFM).put("liveRadio",isPersonalFM).put("styleRadio",isStyleRadio)
+            .put("radioPlatform",isPersonalFM ? radio.platform : "").put("radioScene",isPersonalFM ? radio.sceneMode : "")
             .put("playing",isPlaying()).put("loading",loading).put("error",error).put("mode",mode).put("repeatPassesLeft",repeatPassesLeft).put("sleepAt",sleepAt).put("position",currentPositionMs()).put("duration",currentDurationMs()).put("quality",servedQuality).put("platform",servedPlatform).put("sourcePlatform",servedSourcePlatform).put("borrowed",borrowedPlatform).put("local",playedLocal); } catch(Exception ignored){}
         return s;
     }
@@ -2142,8 +2146,8 @@ public class PlaybackService extends Service {
             .setOngoing(playing)
             .setOnlyAlertOnce(true)
             .setContentIntent(openPlayer)
-            .addAction(mediaAction(R.drawable.ic_media_previous, radio == null ? "上一首" : "不喜欢，换一首",
-                radio == null ? "previous" : "radioTrash", 1))
+            .addAction(mediaAction(R.drawable.ic_media_previous, (radio != null && radio.style == null) ? "不喜欢，换一首" : "上一首",
+                (radio != null && radio.style == null) ? "radioTrash" : "previous", 1))
             .addAction(mediaAction(playing ? R.drawable.ic_media_pause : R.drawable.ic_media_play,
                 playing ? "暂停" : "播放", "toggle", 2))
             .addAction(mediaAction(R.drawable.ic_media_next, "下一首", "next", 3))

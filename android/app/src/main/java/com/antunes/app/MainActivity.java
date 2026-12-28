@@ -357,14 +357,13 @@ public class MainActivity extends Activity {
     private JSONObject savedDeck(int slot) throws JSONException {
         SharedPreferences p=getSharedPreferences(PlaybackService.stateName(slot),MODE_PRIVATE);
         String seed = p.getString("styleSeed", "");
-        String seedName = seed.isEmpty() ? "" : new JSONObject(seed).optString("name");
+        boolean isStyleRadio = !seed.isEmpty();
         return new JSONObject().put("queue",new JSONArray(p.getString("queue","[]")))
-            .put("styleSeedName",seedName).put("radioScene",seedName.isEmpty() ? "" : "similarStyle")
             .put("index",p.getInt("index",0)).put("mode",p.getString("mode","list")).put("repeatPassesLeft",p.getInt("repeatPassesLeft",0))
             .put("playing",false).put("savedPlaying",p.getBoolean("playing",false))
             .put("deckPlaying",false).put("level",p.getFloat("deckVolume",1f))
             .put("position",p.getInt("position",0)).put("duration",0).put("deck",slot)
-            .put("loading",false).put("error","").put("live",false).put("fm",!seedName.isEmpty());
+            .put("loading",false).put("error","").put("live",false).put("fm",false).put("styleRadio",isStyleRadio);
     }
 
     private JSONObject phoneSnapshot() throws JSONException {
@@ -406,7 +405,7 @@ public class MainActivity extends Activity {
         JSONObject state = service.phoneState();
         JSONArray queue = state.optJSONArray("queue");
         int index = state.optInt("index");
-        boolean reusable = queue != null && !state.optBoolean("fm");
+        boolean reusable = queue != null && !state.optBoolean("fm") && !state.optBoolean("styleRadio");
         boolean unchanged = periodic && reusable && queue == sentQueue.get()
             && queue.length() == sentLength && index == sentIndex;
         if (unchanged) {
@@ -1036,7 +1035,6 @@ public class MainActivity extends Activity {
                         boolean qqDel="qq".equals(delPlatform)||(qqAuth!=null&&qqAuth.isLoggedIn());
                         boolean extraDel="kugou".equals(delPlatform)||"qishui".equals(delPlatform)||"bodian".equals(delPlatform);
                         requireDownloadOwner(requestDownloadOwner,requestSession,requestDownloadRevision);
-                        if("guest".equals(requestDownloadOwner))throw new IOException("请先登录");
                         File delDir=OfflineDownload.directory(MainActivity.this,requestDownloadOwner);
                         String delKey=extraDel&&OfflineDownload.read(MainActivity.this,delDir,delPlatform+"_"+songId,requestDownloadOwner)!=null
                                 ?delPlatform+"_"+songId:(qqDel&&OfflineDownload.read(MainActivity.this,delDir,"qq_"+songId,requestDownloadOwner)!=null?("qq_"+songId):String.valueOf(songId));
@@ -1355,7 +1353,7 @@ public class MainActivity extends Activity {
     File audioDir(){return OfflineDownload.directory(this,currentDownloadOwner());}
     boolean isDownloaded(String id){
         String owner=currentDownloadOwner();
-        return id!=null && !"guest".equals(owner) && OfflineDownload.read(this,OfflineDownload.directory(this,owner),id,owner)!=null;
+        return id!=null && OfflineDownload.read(this,OfflineDownload.directory(this,owner),id,owner)!=null;
     }
     File lyricFile(String id){return new File(isDownloaded(id)?audioDir():lyricsDir(),id+".txt");}
     synchronized void saveLyric(String id,String text)throws Exception{
@@ -1435,7 +1433,6 @@ public class MainActivity extends Activity {
 
     synchronized JSONArray downloads() throws Exception{
         String owner=currentDownloadOwner();
-        if("guest".equals(owner))return new JSONArray();
         OfflineDownload.migrateLegacy(this,owner,currentDownloadFolder(owner));
         JSONArray list=new JSONArray();
         File dir=OfflineDownload.directory(this,owner);
@@ -1454,7 +1451,6 @@ public class MainActivity extends Activity {
     }
 
     synchronized JSONObject download(JSONObject track,long session,String owner,String quality,PlaybackSources.Mode mode,long revision)throws Exception{
-        if("guest".equals(owner))throw new IOException("登录后即可下载歌曲");
         requireDownloadOwner(owner,session,revision);
         OfflineDownload.migrateLegacy(this,owner,currentDownloadFolder(owner));
         IOException last = null;

@@ -2060,7 +2060,6 @@ private struct IOSMiniPlayerAccessory: View {
 }
 
 /// The accessory can change width independently of device orientation.
-@available(iOS 26.0, *)
 private struct SafariSongCaption: View {
     @EnvironmentObject private var player: PlayerService
     let track: Track
@@ -2120,7 +2119,15 @@ private struct SafariTimedText: View {
 private struct KumoneSafariMiniPlayer: View {
     let presentation: IOSMiniPlayerBar.Presentation
     @EnvironmentObject private var player: PlayerService
+    @ObservedObject private var settings = SettingsManager.shared
     @Environment(\.ios26DockLockedColorScheme) private var dockScheme
+    @State private var trackSwipeOffset: CGFloat = 0
+    @State private var trackSwipeEndedAt: Date?
+    @State private var swipeTouchStart: Date?
+    @State private var swipeMaxAbsX: CGFloat = 0
+    @State private var swipeMaxAbsY: CGFloat = 0
+    @State private var didHorizontalSwipe = false
+    @State private var captionWidth: CGFloat = 140
 
     private var isInline: Bool { presentation == .inlineAccessory }
 
@@ -2136,17 +2143,16 @@ private struct KumoneSafariMiniPlayer: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Button {
-                player.showNowPlaying = true
-            } label: {
-                summary
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(accessibilityLabel)
-            .accessibilityHint("打开正在播放")
-            .accessibilityIdentifier("mini-player-now-playing")
+            summary
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+                .highPriorityGesture(trackSwipeGesture)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityLabel(accessibilityLabel)
+                .accessibilityHint("打开正在播放")
+                .accessibilityIdentifier("mini-player-now-playing")
 
-            if !isInline {
+            if !isInline && settings.miniPlayerTrackButtonsEnabled {
                 transportButton(
                     symbol: "backward.fill",
                     size: 14,
@@ -2168,7 +2174,7 @@ private struct KumoneSafariMiniPlayer: View {
                 action: player.togglePlayPause
             )
 
-            if !isInline {
+            if !isInline && settings.miniPlayerTrackButtonsEnabled {
                 transportButton(
                     symbol: "forward.fill",
                     size: 14,
@@ -2184,8 +2190,11 @@ private struct KumoneSafariMiniPlayer: View {
         .padding(.vertical, 4)
         .frame(maxWidth: .infinity)
         .background {
-            if let dockScheme {
-                Capsule().fill(Color(IOS26DockPalette.uiBackingColor(isDark: dockScheme == .dark)))
+            ZStack {
+                if let dockScheme {
+                    Capsule().fill(Color(IOS26DockPalette.uiBackingColor(isDark: dockScheme == .dark)))
+                }
+                MiniPlayerProgressFill(clock: player.clock, duration: player.duration, trackID: player.miniPlayerTrack?.id)
             }
         }
         .contentShape(Rectangle())
@@ -2199,26 +2208,53 @@ private struct KumoneSafariMiniPlayer: View {
                 .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous))
                 .shadow(color: .black.opacity(0.15), radius: 2, y: 1)
 
-            if isInline, let track = player.miniPlayerTrack {
-                SafariSongCaption(track: track, cursor: player.lyricsCursor,
-                                  primary: primaryForeground, secondary: secondaryForeground)
-            } else {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(player.miniPlayerTrack?.name ?? "")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(primaryForeground)
-                        .lineLimit(1)
-                    Text(player.miniPlayerTrack?.artistNames ?? "")
-                        .font(.system(size: 10))
-                        .foregroundStyle(secondaryForeground)
-                        .lineLimit(1)
+            ZStack(alignment: .leading) {
+                if trackSwipeOffset > 0, let prev = player.previousPreviewTrack {
+                    safariTrackLabels(for: prev)
+                        .offset(x: trackSwipeOffset - captionWidth)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if (isInline || settings.miniPlayerLyricsEnabled), let track = player.miniPlayerTrack {
+                    SafariSongCaption(track: track, cursor: player.lyricsCursor,
+                                      primary: primaryForeground, secondary: secondaryForeground)
+                        .offset(x: trackSwipeOffset)
+                } else {
+                    safariTrackLabels(for: player.miniPlayerTrack)
+                        .offset(x: trackSwipeOffset)
+                }
+
+                if trackSwipeOffset < 0, let next = player.nextPreviewTrack {
+                    safariTrackLabels(for: next)
+                        .offset(x: trackSwipeOffset + captionWidth)
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { if proxy.size.width > 1 { captionWidth = proxy.size.width } }
+                        .onChange(of: proxy.size.width) { _, w in if w > 1 { captionWidth = w } }
+                }
+            }
+            .clipped()
         }
         .contentShape(Rectangle())
         .frame(maxWidth: .infinity, alignment: .leading)
         .opacity(player.miniPlayerTrack == nil ? 0 : 1)
+    }
+
+    private func safariTrackLabels(for track: Track?) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(track?.name ?? "")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(primaryForeground)
+                .lineLimit(1)
+            Text(track?.artistNames ?? "")
+                .font(.system(size: 10))
+                .foregroundStyle(secondaryForeground)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var artworkSize: CGFloat { isInline ? 28 : 32 }
@@ -2251,13 +2287,126 @@ private struct KumoneSafariMiniPlayer: View {
         return "\(title)，\(artist)"
     }
 
+    private var trackSwipeGesture: some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .local)
+            .onChanged { value in
+                if swipeTouchStart == nil { swipeTouchStart = Date() }
+                let dx = value.translation.width
+                let dy = value.translation.height
+                swipeMaxAbsX = max(swipeMaxAbsX, abs(dx))
+                swipeMaxAbsY = max(swipeMaxAbsY, abs(dy))
+                if swipeMaxAbsX > 2.5 {
+                    trackSwipeEndedAt = Date()
+                }
+                guard player.miniPlayerTrack != nil else { return }
+                if !didHorizontalSwipe {
+                    guard swipeMaxAbsX > 2.5 && swipeMaxAbsX >= swipeMaxAbsY else { return }
+                    didHorizontalSwipe = true
+                }
+                trackSwipeEndedAt = Date()
+                let width = max(80, captionWidth)
+                if dx > 0 {
+                    if player.previousPreviewTrack != nil {
+                        trackSwipeOffset = min(width, dx)
+                    } else {
+                        trackSwipeOffset = min(24, dx * 0.22)
+                    }
+                } else {
+                    if player.nextPreviewTrack != nil {
+                        trackSwipeOffset = max(-width, dx)
+                    } else {
+                        trackSwipeOffset = max(-24, dx * 0.22)
+                    }
+                }
+            }
+            .onEnded { value in
+                let dx = value.translation.width
+                let dy = value.translation.height
+                let predictedDx = value.predictedEndTranslation.width
+                let predictedDy = value.predictedEndTranslation.height
+                let maxX = max(swipeMaxAbsX, abs(dx))
+                let maxY = max(swipeMaxAbsY, abs(dy))
+                let elapsed = swipeTouchStart.map { Date().timeIntervalSince($0) } ?? 0
+                let hadAnyHorizontalMove = didHorizontalSwipe || maxX > 2.5
+                let width = max(80, captionWidth)
+                let threshold = min(56, max(38, width * 0.38))
+
+                swipeTouchStart = nil
+                swipeMaxAbsX = 0
+                swipeMaxAbsY = 0
+                didHorizontalSwipe = false
+
+                var didSyncSwitch = false
+                if hadAnyHorizontalMove {
+                    trackSwipeEndedAt = Date()
+                    if player.miniPlayerTrack != nil && abs(dx) >= abs(dy)
+                        && (abs(dx) >= threshold || abs(predictedDx) >= 84) {
+                        if dx < 0 {
+                            let hadSyncNext = player.nextPreviewTrack != nil && !player.isFMMode && !player.isStyleRadioMode
+                            AppTouchFeedback.perform()
+                            player.next()
+                            if hadSyncNext {
+                                didSyncSwitch = true
+                                var tx = Transaction()
+                                tx.disablesAnimations = true
+                                withTransaction(tx) {
+                                    trackSwipeOffset = max(-width, dx) + width
+                                }
+                            }
+                        } else if player.previousPreviewTrack != nil {
+                            AppTouchFeedback.perform()
+                            player.previous()
+                            didSyncSwitch = true
+                            var tx = Transaction()
+                            tx.disablesAnimations = true
+                            withTransaction(tx) {
+                                trackSwipeOffset = min(width, dx) - width
+                            }
+                        }
+                    }
+                } else if abs(dy) > abs(dx) * 1.5,
+                          NowPlayingPresentationMetrics.shouldExpandFromMiniPlayer(
+                              translation: dy,
+                              predictedTranslation: predictedDy
+                          ) {
+                    if !player.showNowPlaying {
+                        AppTouchFeedback.perform()
+                        player.showNowPlaying = true
+                    }
+                } else if maxX <= 2.5 && maxY <= 4 && elapsed < 0.4 {
+                    if let t = trackSwipeEndedAt, Date().timeIntervalSince(t) < 0.6 {
+                        // Ignore lingering tap right after horizontal swipe.
+                    } else {
+                        trackSwipeEndedAt = nil
+                        player.showNowPlaying = true
+                    }
+                }
+                if didSyncSwitch {
+                    DispatchQueue.main.async {
+                        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                            trackSwipeOffset = 0
+                        }
+                    }
+                } else {
+                    withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                        trackSwipeOffset = 0
+                    }
+                }
+            }
+    }
+
     private var expandGesture: some Gesture {
         DragGesture(minimumDistance: 8)
             .onEnded { value in
+                guard !didHorizontalSwipe else { return }
+                if let t = trackSwipeEndedAt, Date().timeIntervalSince(t) < 0.6 { return }
+                guard abs(value.translation.width) <= 2.5,
+                      abs(value.translation.height) > abs(value.translation.width) * 1.5 else { return }
                 guard NowPlayingPresentationMetrics.shouldExpandFromMiniPlayer(
                     translation: value.translation.height,
                     predictedTranslation: value.predictedEndTranslation.height
                 ) else { return }
+                guard !player.showNowPlaying else { return }
                 AppTouchFeedback.perform()
                 player.showNowPlaying = true
             }
@@ -2298,6 +2447,7 @@ struct IOSMiniPlayerBar: View {
 
     @EnvironmentObject private var player: PlayerService
     @EnvironmentObject private var account: AccountStore
+    @ObservedObject private var settings = SettingsManager.shared
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.ios26DockLockedColorScheme) private var dockScheme
     @Environment(\.openDestination) private var openDestination
@@ -2323,6 +2473,13 @@ struct IOSMiniPlayerBar: View {
     /// 抬手当成无效动作丢掉——长按只算按住，不产生跳转。
     @State private var longPressAt: Date?
     @State private var showPlaybackQueue = false
+    @State private var trackSwipeOffset: CGFloat = 0
+    @State private var trackSwipeEndedAt: Date?
+    @State private var swipeTouchStart: Date?
+    @State private var swipeMaxAbsX: CGFloat = 0
+    @State private var swipeMaxAbsY: CGFloat = 0
+    @State private var didHorizontalSwipe = false
+    @State private var captionWidth: CGFloat = 140
 
     var body: some View {
         playerBarSurface
@@ -2348,10 +2505,13 @@ struct IOSMiniPlayerBar: View {
             }
     }
 
-    /// 轻点一次进入播放页；长按之后的那次抬手不算。
+    /// 轻点一次进入播放页；长按或发生过横向滑动（无论是否切歌）之后的那次抬手不算。
     private func openNowPlayingIfShortTap() {
         if let t = longPressAt, Date().timeIntervalSince(t) < 0.6 { return }
+        if didHorizontalSwipe { return }
+        if let s = trackSwipeEndedAt, Date().timeIntervalSince(s) < 0.6 { return }
         longPressAt = nil
+        trackSwipeEndedAt = nil
         showNowPlaying()
     }
 
@@ -2368,6 +2528,9 @@ struct IOSMiniPlayerBar: View {
             // never had one; the blur and the hairline are the separation.
             content
                 .frame(height: overlayHeight)
+                .background {
+                    MiniPlayerProgressFill(clock: player.clock, duration: player.duration, trackID: player.miniPlayerTrack?.id)
+                }
                 .nativeGlassCapsule()
                 .glassMorphID("player", in: morphNamespace)
                 .overlay {
@@ -2377,22 +2540,27 @@ struct IOSMiniPlayerBar: View {
                 }
         } else {
             content
+                .background {
+                    MiniPlayerProgressFill(clock: player.clock, duration: player.duration, trackID: player.miniPlayerTrack?.id)
+                }
         }
     }
 
     private var transportWidth: CGFloat {
         guard let verticalWidth else { return 44 }
-        return min(44, max(32, (verticalWidth - 112) / 4))
+        let count: CGFloat = settings.miniPlayerTrackButtonsEnabled ? 4 : 2
+        return min(44, max(32, (verticalWidth - 112) / count))
     }
 
     private var content: some View {
         HStack(spacing: verticalWidth == nil ? 4 : 0) {
             summarySlot
+                .padding(.trailing, settings.miniPlayerTrackButtonsEnabled ? 0 : 4)
                 .accessibilityIdentifier("mini-player-now-playing")
 
 
-            if !presentation.isInline {
-                if player.isFMMode {
+            if !presentation.isInline && settings.miniPlayerTrackButtonsEnabled {
+                if player.isFMMode || player.isStyleRadioMode {
                     if let track = player.currentTrack {
                         let liked = account.isLiked(track)
                         FavoriteAccountButton(track: track) {
@@ -2433,15 +2601,17 @@ struct IOSMiniPlayerBar: View {
             .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
 
             if !presentation.isInline {
-                Button(action: player.next) {
-                    Image(systemName: "forward.fill")
-                        .font(.system(size: transportWidth < 40 ? 16 : 19, weight: .heavy))
-                        .foregroundStyle(primaryForeground)
-                        .frame(width: transportWidth, height: 44)
-                        .contentShape(Rectangle())
+                if settings.miniPlayerTrackButtonsEnabled {
+                    Button(action: player.next) {
+                        Image(systemName: "forward.fill")
+                            .font(.system(size: transportWidth < 40 ? 16 : 19, weight: .heavy))
+                            .foregroundStyle(primaryForeground)
+                            .frame(width: transportWidth, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.pressable)
+                    .accessibilityLabel("下一首")
                 }
-                .buttonStyle(.pressable)
-                .accessibilityLabel("下一首")
 
                 Button {
                     showPlaybackQueue = true
@@ -2464,13 +2634,13 @@ struct IOSMiniPlayerBar: View {
     }
 
     private var summarySlot: some View {
-        Button(action: openNowPlayingIfShortTap) {
-            trackSummary(for: player.miniPlayerTrack)
-        }
-        .buttonStyle(.plain)
-        .frame(height: artworkSize)
-        .accessibilityLabel(nowPlayingAccessibilityLabel)
-        .accessibilityHint("打开正在播放")
+        trackSummary(for: player.miniPlayerTrack)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+            .highPriorityGesture(trackSwipeGesture)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(nowPlayingAccessibilityLabel)
+            .accessibilityHint("打开正在播放")
     }
 
     private func trackSummary(for track: Track?) -> some View {
@@ -2483,22 +2653,54 @@ struct IOSMiniPlayerBar: View {
                 .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous))
                 .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
 
-            VStack(alignment: .leading, spacing: metadataSpacing) {
-                Text(track?.name ?? "")
-                    .font(titleFont)
-                    .foregroundStyle(primaryForeground)
-                    .lineLimit(1)
+            ZStack(alignment: .leading) {
+                if trackSwipeOffset > 0, let prev = player.previousPreviewTrack {
+                    trackLabels(for: prev)
+                        .offset(x: trackSwipeOffset - captionWidth)
+                }
 
-                Text(track?.artistNames ?? "")
-                    .font(artistFont)
-                    .foregroundStyle(secondaryForeground)
-                    .lineLimit(1)
+                if settings.miniPlayerLyricsEnabled, let track {
+                    SafariSongCaption(track: track, cursor: player.lyricsCursor,
+                                      primary: primaryForeground, secondary: secondaryForeground)
+                        .offset(x: trackSwipeOffset)
+                } else {
+                    trackLabels(for: track)
+                        .offset(x: trackSwipeOffset)
+                }
+
+                if trackSwipeOffset < 0, let next = player.nextPreviewTrack {
+                    trackLabels(for: next)
+                        .offset(x: trackSwipeOffset + captionWidth)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .topLeading)
+            .background {
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { if proxy.size.width > 1 { captionWidth = proxy.size.width } }
+                        .onChange(of: proxy.size.width) { w in if w > 1 { captionWidth = w } }
+                }
+            }
+            .clipped()
         }
         .contentShape(Rectangle())
         .frame(maxWidth: .infinity, alignment: .leading)
         .opacity(track == nil ? 0 : 1)
+    }
+
+    private func trackLabels(for track: Track?) -> some View {
+        VStack(alignment: .leading, spacing: metadataSpacing) {
+            Text(track?.name ?? "")
+                .font(titleFont)
+                .foregroundStyle(primaryForeground)
+                .lineLimit(1)
+
+            Text(track?.artistNames ?? "")
+                .font(artistFont)
+                .foregroundStyle(secondaryForeground)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
     private var artworkSize: CGFloat {
@@ -2525,9 +2727,113 @@ struct IOSMiniPlayerBar: View {
         return "\(title)，\(artist)"
     }
 
+    private var trackSwipeGesture: some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .local)
+            .onChanged { value in
+                if swipeTouchStart == nil { swipeTouchStart = Date() }
+                let dx = value.translation.width
+                let dy = value.translation.height
+                swipeMaxAbsX = max(swipeMaxAbsX, abs(dx))
+                swipeMaxAbsY = max(swipeMaxAbsY, abs(dy))
+                if swipeMaxAbsX > 2.5 {
+                    trackSwipeEndedAt = Date()
+                }
+                guard player.miniPlayerTrack != nil else { return }
+                if !didHorizontalSwipe {
+                    guard swipeMaxAbsX > 2.5 && swipeMaxAbsX >= swipeMaxAbsY else { return }
+                    didHorizontalSwipe = true
+                }
+                trackSwipeEndedAt = Date()
+                let width = max(80, captionWidth)
+                if dx > 0 {
+                    if player.previousPreviewTrack != nil {
+                        trackSwipeOffset = min(width, dx)
+                    } else {
+                        trackSwipeOffset = min(24, dx * 0.22)
+                    }
+                } else {
+                    if player.nextPreviewTrack != nil {
+                        trackSwipeOffset = max(-width, dx)
+                    } else {
+                        trackSwipeOffset = max(-24, dx * 0.22)
+                    }
+                }
+            }
+            .onEnded { value in
+                let dx = value.translation.width
+                let dy = value.translation.height
+                let predictedDx = value.predictedEndTranslation.width
+                let predictedDy = value.predictedEndTranslation.height
+                let maxX = max(swipeMaxAbsX, abs(dx))
+                let maxY = max(swipeMaxAbsY, abs(dy))
+                let elapsed = swipeTouchStart.map { Date().timeIntervalSince($0) } ?? 0
+                let hadAnyHorizontalMove = didHorizontalSwipe || maxX > 2.5
+                let width = max(80, captionWidth)
+                let threshold = min(56, max(38, width * 0.38))
+
+                swipeTouchStart = nil
+                swipeMaxAbsX = 0
+                swipeMaxAbsY = 0
+                didHorizontalSwipe = false
+
+                var didSyncSwitch = false
+                if hadAnyHorizontalMove {
+                    trackSwipeEndedAt = Date()
+                    if player.miniPlayerTrack != nil && abs(dx) >= abs(dy)
+                        && (abs(dx) >= threshold || abs(predictedDx) >= 84) {
+                        if dx < 0 {
+                            let hadSyncNext = player.nextPreviewTrack != nil && !player.isFMMode && !player.isStyleRadioMode
+                            AppTouchFeedback.perform()
+                            player.next()
+                            if hadSyncNext {
+                                didSyncSwitch = true
+                                var tx = Transaction()
+                                tx.disablesAnimations = true
+                                withTransaction(tx) {
+                                    trackSwipeOffset = max(-width, dx) + width
+                                }
+                            }
+                        } else if player.previousPreviewTrack != nil {
+                            AppTouchFeedback.perform()
+                            player.previous()
+                            didSyncSwitch = true
+                            var tx = Transaction()
+                            tx.disablesAnimations = true
+                            withTransaction(tx) {
+                                trackSwipeOffset = min(width, dx) - width
+                            }
+                        }
+                    }
+                } else if abs(dy) > abs(dx) * 1.5,
+                          NowPlayingPresentationMetrics.shouldExpandFromMiniPlayer(
+                              translation: dy,
+                              predictedTranslation: predictedDy
+                          ) {
+                    showNowPlaying()
+                } else if maxX <= 2.5 && maxY <= 4 && elapsed < 0.4 {
+                    openNowPlayingIfShortTap()
+                }
+                if didSyncSwitch {
+                    DispatchQueue.main.async {
+                        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                            trackSwipeOffset = 0
+                        }
+                    }
+                } else {
+                    withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                        trackSwipeOffset = 0
+                    }
+                }
+            }
+    }
+
     private var expandGesture: some Gesture {
         DragGesture(minimumDistance: 8)
             .onEnded { value in
+                guard !didHorizontalSwipe else { return }
+                if let t = trackSwipeEndedAt, Date().timeIntervalSince(t) < 0.6 { return }
+                guard abs(value.translation.width) <= 2.5,
+                      abs(value.translation.height) > abs(value.translation.width) * 1.5 else { return }
                 guard NowPlayingPresentationMetrics.shouldExpandFromMiniPlayer(
                     translation: value.translation.height,
                     predictedTranslation: value.predictedEndTranslation.height
@@ -2537,8 +2843,46 @@ struct IOSMiniPlayerBar: View {
     }
 
     private func showNowPlaying() {
+        guard !player.showNowPlaying, !didHorizontalSwipe else { return }
+        if let s = trackSwipeEndedAt, Date().timeIntervalSince(s) < 0.6 { return }
         AppTouchFeedback.perform()
         player.showNowPlaying = true
+    }
+}
+
+private struct MiniPlayerProgressShape: Shape {
+    var fraction: Double
+
+    var animatableData: Double {
+        get { fraction }
+        set { fraction = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let w = max(0, min(rect.width, rect.width * fraction))
+        return Path(CGRect(x: 0, y: 0, width: w, height: rect.height))
+    }
+}
+
+private struct MiniPlayerProgressFill: View {
+    @ObservedObject var clock: PlaybackClock
+    let duration: TimeInterval
+    let trackID: Int?
+    @ObservedObject private var settings = SettingsManager.shared
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        if settings.miniPlayerProgressEnabled, duration > 0 {
+            let fraction = min(1, max(0, clock.progress / duration))
+            let baseOpacity = colorScheme == .dark ? 0.28 : 0.20
+            MiniPlayerProgressShape(fraction: fraction)
+                .fill(Theme.accent.opacity(baseOpacity))
+                .animation(.linear(duration: 0.28), value: fraction)
+                .id(trackID)
+                .clipShape(Capsule())
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
     }
 }
 

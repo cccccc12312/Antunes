@@ -387,7 +387,11 @@ final class SettingsManager: ObservableObject {
         static let nowPlayingMode = "settings.nowPlayingMode"
         static let landscapeNowPlayingStyle = "settings.landscapeNowPlayingStyle"
         static let motionCoverEnabled = "player.motionCoverEnabled"
+        static let miniPlayerProgressEnabled = "player.miniPlayerProgressEnabled"
+        static let miniPlayerTrackButtonsEnabled = "player.miniPlayerTrackButtonsEnabled"
+        static let miniPlayerLyricsEnabled = "player.miniPlayerLyricsEnabled"
         static let motionCoverAndSystemLyricsDefaultOnMigrated = "settings.motionCoverAndSystemLyricsDefaultOnMigrated"
+        static let chorusRegionAndControlBarDefaultsMigrated = "settings.chorusRegionAndControlBarDefaultsMigrated"
         static let lockScreenArtworkEnabled = "player.lockScreenArtworkEnabled"
         #if os(iOS)
         static let systemPlayerLyricsEnabled = "player.systemPlayerLyricsEnabled"
@@ -787,6 +791,18 @@ final class SettingsManager: ObservableObject {
 
     @Published var motionCoverEnabled: Bool {
         didSet { UserDefaults.standard.set(motionCoverEnabled, forKey: Keys.motionCoverEnabled) }
+    }
+
+    @Published var miniPlayerProgressEnabled: Bool {
+        didSet { UserDefaults.standard.set(miniPlayerProgressEnabled, forKey: Keys.miniPlayerProgressEnabled) }
+    }
+
+    @Published var miniPlayerTrackButtonsEnabled: Bool {
+        didSet { UserDefaults.standard.set(miniPlayerTrackButtonsEnabled, forKey: Keys.miniPlayerTrackButtonsEnabled) }
+    }
+
+    @Published var miniPlayerLyricsEnabled: Bool {
+        didSet { UserDefaults.standard.set(miniPlayerLyricsEnabled, forKey: Keys.miniPlayerLyricsEnabled) }
     }
 
     /// iOS 26+ 锁屏全屏封面：用本机生成的 3:4 静态封面视频作为动态插图。
@@ -1556,14 +1572,25 @@ final class SettingsManager: ObservableObject {
             #endif
             defaults.set(true, forKey: Keys.motionCoverAndSystemLyricsDefaultOnMigrated)
         }
+        // 用户要求：副歌定位默认开启「区域」，播放控制条进度条美化默认关闭、切歌按钮默认开启；老安装一次性迁移，用户后续仍可在设置中修改。
+        // 回滚：移除 Keys.chorusRegionAndControlBarDefaultsMigrated 并将 chorusDisplayMode 默认值恢复为 .marker。
+        if defaults.object(forKey: Keys.chorusRegionAndControlBarDefaultsMigrated) == nil {
+            defaults.set(ChorusDisplayMode.region.rawValue, forKey: Keys.chorusDisplayMode)
+            defaults.set(false, forKey: Keys.miniPlayerProgressEnabled)
+            defaults.set(true, forKey: Keys.miniPlayerTrackButtonsEnabled)
+            defaults.set(true, forKey: Keys.chorusRegionAndControlBarDefaultsMigrated)
+        }
         motionCoverEnabled = defaults.object(forKey: Keys.motionCoverEnabled) as? Bool ?? true
+        miniPlayerProgressEnabled = defaults.object(forKey: Keys.miniPlayerProgressEnabled) as? Bool ?? false
+        miniPlayerTrackButtonsEnabled = defaults.object(forKey: Keys.miniPlayerTrackButtonsEnabled) as? Bool ?? true
+        miniPlayerLyricsEnabled = defaults.object(forKey: Keys.miniPlayerLyricsEnabled) as? Bool ?? false
         lockScreenArtworkEnabled = defaults.object(forKey: Keys.lockScreenArtworkEnabled) as? Bool ?? false
         #if os(iOS)
         systemPlayerLyricsEnabled = defaults.object(forKey: Keys.systemPlayerLyricsEnabled) as? Bool ?? true
         #endif
         appleMusicPlayerEnabled = defaults.object(forKey: Keys.appleMusicPlayerEnabled) as? Bool ?? false
         chorusDisplayMode = defaults.string(forKey: Keys.chorusDisplayMode)
-            .flatMap(ChorusDisplayMode.init(rawValue:)) ?? .marker
+            .flatMap(ChorusDisplayMode.init(rawValue:)) ?? .region
         playerBottomActions = PlayerBottomAction.normalize(defaults.stringArray(forKey: Keys.playerBottomActions) ?? [])
         playerBottomLiquidButtons = defaults.object(forKey: Keys.playerBottomLiquidButtons) as? Bool ?? true
         lyricsScale = min(

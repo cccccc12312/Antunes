@@ -838,7 +838,9 @@ struct TrackContextMenu: ViewModifier {
         Button("下一首播放") {
             player.addToPlayNext(track)
         }
-        Button("相似风格漫游") { player.startFM(styleSeed: track) }
+        #if os(iOS)
+        Button("相似风格漫游") { player.startSimilarStyleRadio(seed: track) }
+        #endif
         Divider()
         let targets = savedRemovals(track)
         if !targets.contains(where: { $0.playlistID == nil }) {

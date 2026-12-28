@@ -67,6 +67,7 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
     let pinsTools: Bool
     let landscapeLeftWidth: CGFloat?
     let coverURL: URL?
+    var motionCoverURL: URL? = nil
     let style: CollectionGradientStyle
     var portraitSquareCover = false
     /// 横屏 Cover Flow 的封面来源；空歌单保留导航标题和状态提示。
@@ -119,6 +120,7 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
         rowsProvideClearance: Bool = false,
         landscapeLeftWidth: CGFloat?,
         coverURL: URL?,
+        motionCoverURL: URL? = nil,
         style: CollectionGradientStyle,
         portraitSquareCover: Bool = false,
         pinsTools: Bool = false,
@@ -151,6 +153,7 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
         self.width = width
         self.landscapeLeftWidth = landscapeLeftWidth
         self.coverURL = coverURL
+        self.motionCoverURL = motionCoverURL
         self.style = style
         self.portraitSquareCover = portraitSquareCover
         self.coverFlowItems = coverFlowItems
@@ -628,6 +631,13 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
                     .scaledToFill()
                     .accessibilityHidden(true)
             }
+            #if os(iOS)
+            if let motionCoverURL {
+                LoopingVideo(url: motionCoverURL, playing: true, onReady: {})
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            #endif
         }
         .frame(width: size.width, height: size.height)
         .clipped()

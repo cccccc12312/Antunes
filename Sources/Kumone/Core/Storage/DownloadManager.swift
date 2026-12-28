@@ -141,7 +141,6 @@ final class DownloadManager: ObservableObject {
     private(set) var accountScope: String?
     /// Scope whose guest downloads were already adopted, so the scan runs once
     /// per launch instead of on every scope activation.
-    private var adoptedGuestWork: String?
     private let store: OfflineStore
     private let metadata: OfflineMetadataStore
     private let persistence: DownloadCatalogStore
@@ -310,26 +309,6 @@ final class DownloadManager: ObservableObject {
         Task {
             defer { batchOperations -= 1; schedule() }
             guard accountScope == scope else { return }
-            // Audio downloaded before anyone signed in belongs to whoever just
-            // did; move it into this account instead of leaving it orphaned.
-            if let scope, scope != AccountStore.guestScope, adoptedGuestWork != scope {
-                do {
-                    let guest = AccountStore.guestScope
-                    let records = try await store.availableRecords(accountScope: guest)
-                    for trackID in Set(records.map { $0.descriptor.identity.trackID }) {
-                        guard accountScope == scope else { return }
-                        if let track = await metadata.track(id: trackID, scope: guest),
-                           await metadata.track(id: trackID, scope: scope) == nil {
-                            try await metadata.save(track: track, scope: scope)
-                        }
-                    }
-                    guard accountScope == scope else { return }
-                    _ = try await store.adopt(recordsFrom: guest, into: scope)
-                    adoptedGuestWork = scope
-                } catch {
-                    // Keep the original records and retry on a later activation.
-                }
-            }
             await reconcileCompletedAssets()
             guard accountScope == scope else { return }
             publish()
@@ -349,9 +328,7 @@ final class DownloadManager: ObservableObject {
         let sourceMode = PlaybackSources.shared.mode.rawValue
         await start()
         guard isReady else { return false }
-        guard let scope = accountScope, scope == requestedScope,
-              scope != AccountStore.guestScope else {
-            if accountScope == requestedScope { errorMessage = String(localized: "登录后即可下载歌曲") }
+        guard let scope = accountScope, scope == requestedScope else {
             return false
         }
         guard !tracks.isEmpty else { return false }
@@ -931,9 +908,13 @@ final class DownloadManager: ObservableObject {
                              ext: format)
     }
 
-    /// scope（`netease:123` / `qq:456` / `extra:...`）→（平台名, 用户名）。
+    /// scope（`guest` / `netease:123` / `qq:456` / `extra:...`）→（平台名, 用户名）。
+    /// 未登录（`guest`）使用同级目录名「本地聚合」。
     @MainActor
     private static func mirrorFolder(scope: String) -> (String, String) {
+        if scope == AccountStore.guestScope {
+            return ("本地聚合", "")
+        }
         if scope.hasPrefix("qq:") {
             return ("QQ音乐", QQMusicAuth.shared.nickname)
         }

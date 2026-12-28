@@ -263,7 +263,7 @@ struct IOSLegacyPlayerMoreMenuButton: UIViewRepresentable {
             let repeatAction = UIAction(
                 title: repeatTitle,
                 image: UIImage(systemName: "number"),
-                attributes: (player.isFMMode || player.currentTrack == nil) ? .disabled : []
+                attributes: (player.isFMMode || player.isStyleRadioMode || player.currentTrack == nil) ? .disabled : []
             ) { _ in
                 onEditRepeatCount()
             }

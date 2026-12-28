@@ -16,10 +16,13 @@ enum OfflineMirror {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
     }
 
-    /// `<平台>-<用户名>`，两段都做文件名清洗；空值回落到 id。
+    /// `<平台>-<用户名>`（未登录归属的「本地聚合」直接作为同级目录名），两段都做文件名清洗。
     static func folderName(platform: String, user: String) -> String {
-        let name = sanitize(user).isEmpty ? "未登录" : sanitize(user)
-        return "\(sanitize(platform))-\(name)"
+        let p = sanitize(platform)
+        let u = sanitize(user)
+        if p == "本地聚合", u.isEmpty { return "本地聚合" }
+        let name = u.isEmpty ? "未登录" : u
+        return "\(p)-\(name)"
     }
 
     static func directory(platform: String, user: String) -> URL? {
