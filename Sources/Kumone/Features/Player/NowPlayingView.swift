@@ -486,7 +486,12 @@ struct NowPlayingView: View {
             }
             .frame(maxWidth: .infinity)
 
-            if player.isFMMode {
+            #if os(iOS)
+            let showFavoriteLeft = player.isFMMode || player.isStyleRadioMode
+            #else
+            let showFavoriteLeft = player.isFMMode
+            #endif
+            if showFavoriteLeft {
                 Group {
                     if let track = player.currentTrack {
                         let liked = account.isLiked(track)
@@ -1382,7 +1387,12 @@ struct NowPlayingView: View {
             }
             .frame(maxWidth: .infinity)
 
-            if player.isFMMode {
+            #if os(iOS)
+            let showFavoriteLeft = player.isFMMode || player.isStyleRadioMode
+            #else
+            let showFavoriteLeft = player.isFMMode
+            #endif
+            if showFavoriteLeft {
                 Group {
                     if let track = player.currentTrack {
                         let liked = account.isLiked(track)
@@ -2469,7 +2479,7 @@ private struct CompactTransportControls: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            if player.isFMMode {
+            if player.isFMMode || player.isStyleRadioMode {
                 if let track = player.currentTrack {
                     let liked = account.isLiked(track)
                     FavoriteAccountButton(track: track) {
@@ -3618,7 +3628,7 @@ private struct MinimalTransportControls: View {
             .accessibilityIdentifier("immersivePlaylistButton")
                 .frame(maxWidth: .infinity)
 
-            if player.isFMMode {
+            if player.isFMMode || player.isStyleRadioMode {
                 if let track = player.currentTrack {
                     let liked = account.isLiked(track)
                     FavoriteAccountButton(track: track) {

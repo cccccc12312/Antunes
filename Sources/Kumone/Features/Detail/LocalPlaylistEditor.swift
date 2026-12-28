@@ -4,6 +4,7 @@ import PhotosUI
 
 struct LocalPlaylistEditor: View {
     let playlist: LocalPlaylist
+    var onDeleted: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
     @State private var summary: String
@@ -11,10 +12,12 @@ struct LocalPlaylistEditor: View {
     @State private var inCreated: Bool
     @State private var selection: PhotosPickerItem?
     @State private var message = ""
+    @State private var confirmDeletion = false
     @AppStorage("libraryShowsCreatedPlaylists") private var showsCreated = true
 
-    init(playlist: LocalPlaylist) {
+    init(playlist: LocalPlaylist, onDeleted: (() -> Void)? = nil) {
         self.playlist = playlist
+        self.onDeleted = onDeleted
         _name = State(initialValue: playlist.name)
         _summary = State(initialValue: playlist.description)
         _jpeg = State(initialValue: playlist.coverJPEG)
@@ -56,9 +59,25 @@ struct LocalPlaylistEditor: View {
                          : "移入后可与其他歌单一起排序。关闭开关即可移回本地聚合。")
                 }
                 if !message.isEmpty { Text(message).foregroundStyle(.red) }
+                Section {
+                    Button("删除歌单", role: .destructive) { confirmDeletion = true }
+                }
             }
-            .navigationTitle("编辑聚合歌单")
+            .navigationTitle("歌单编辑")
             .navigationBarTitleDisplayMode(.inline)
+            .confirmationDialog("确认删除歌单？", isPresented: $confirmDeletion, titleVisibility: .visible) {
+                Button("确认删除", role: .destructive) {
+                    guard LocalPlaylistStore.shared.deletePlaylist(id: playlist.id) else {
+                        message = "删除歌单失败。"
+                        return
+                    }
+                    onDeleted?()
+                    dismiss()
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("删除后也会通过 iCloud 从其他设备同步移除。")
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {

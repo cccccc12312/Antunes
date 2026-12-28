@@ -37,6 +37,15 @@ struct AlbumDetailView: View {
     var coverPreference = CollectionCoverPreference()
     @State private var showGradientSearch = false
     @State private var gradientQuery = ""
+    @ObservedObject private var settings = SettingsManager.shared
+    @StateObject private var motionCover = MotionCoverModel()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var motionCoverEnabled: Bool {
+        settings.motionCoverEnabled && !reduceMotion
+    }
+    private var activeMotionCoverURL: URL? {
+        motionCoverEnabled ? motionCover.cover?.url : nil
+    }
     #endif
     @State private var loadGeneration = 0
     @ObservedObject private var downloads = DownloadManager.shared
@@ -80,6 +89,11 @@ struct AlbumDetailView: View {
         .task(id: "\(albumID):\(downloads.network.connected)") {
             if downloads.network.connected || savedCollectionID == nil { await load() }
         }
+        #if os(iOS)
+        .task(id: "\(album?.id ?? 0):\(tracks.first?.id ?? 0):\(motionCoverEnabled)") {
+            await motionCover.load(motionCoverEnabled ? tracks.first : nil)
+        }
+        #endif
         .toolbar {
             if errorMessage != nil, downloads.network.connected, album != nil || savedCollectionID != nil {
                 ToolbarItem(placement: .primaryAction) {
@@ -199,6 +213,7 @@ struct AlbumDetailView: View {
             }
             GradientCollectionPage(
                 width: width, landscapeLeftWidth: landscapeLeftWidth, coverURL: album.picUrl?.resizedImageURL(960),
+                motionCoverURL: activeMotionCoverURL,
                 style: style,
                 title: album.name, author: album.artist?.name,
                 authorLink: album.artist.map { .artist($0.id) },
@@ -356,6 +371,15 @@ struct AlbumDetailView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 14) {
                 CachedAsyncImage(url: album.picUrl?.resizedImageURL(384))
+                    #if os(iOS)
+                    .overlay {
+                        if let url = activeMotionCoverURL {
+                            LoopingVideo(url: url, playing: true, onReady: {})
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    #endif
                     .frame(width: 120, height: 120)
                     .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.standard, style: .continuous))
                     .shadow(color: .black.opacity(0.2), radius: 10, y: 4)
@@ -468,6 +492,15 @@ struct AlbumDetailView: View {
     private func regularHeader(_ album: AlbumDetail) -> some View {
         HStack(alignment: .bottom, spacing: 24) {
             CachedAsyncImage(url: album.picUrl?.resizedImageURL(512))
+                #if os(iOS)
+                .overlay {
+                    if let url = activeMotionCoverURL {
+                        LoopingVideo(url: url, playing: true, onReady: {})
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+                #endif
                 .frame(width: 200, height: 200)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.large, style: .continuous))
                 .shadow(color: .black.opacity(0.25), radius: 16, y: 8)

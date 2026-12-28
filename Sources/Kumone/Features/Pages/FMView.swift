@@ -198,9 +198,6 @@ struct FMView: View {
                             VIPBadge()
                         }
                     }
-                    if let seed = player.styleRadio?.seed {
-                        Text("相似风格漫游 · \(seed.name)").font(.caption).lineLimit(1)
-                    }
                     Text(track?.artistNames ?? String(localized: "根据你的口味漫游好音乐"))
                         .font(.system(size: 14))
                         .foregroundStyle(.secondary)

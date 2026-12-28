@@ -161,6 +161,8 @@ final class PlayerService: ObservableObject {
     @Published private(set) var styleRadio: SimilarStyleRadio? {
         willSet { styleRadio?.loading?.cancel(); styleRadio?.retry?.cancel() }
     }
+    var isStyleRadioMode: Bool { styleRadio != nil }
+    private var isRadioSession: Bool { isFMMode || styleRadio != nil }
     private var fmRequestID: UUID?
     @Published private(set) var activeQishuiScene: QishuiListeningScene?
     private var qishuiFeedState: QishuiFeedState?
@@ -203,6 +205,27 @@ final class PlayerService: ObservableObject {
     @Published private(set) var stationPlaceholder: Track?
     var miniPlayerTrack: Track? {
         currentTrack ?? stationPlaceholder
+    }
+
+    /// 迷你条右滑预览的上一首（与 `previous()` 逻辑一致）。
+    var previousPreviewTrack: Track? {
+        guard !isRadioSession, !activeQueue.isEmpty else { return nil }
+        let idx = currentIndex - 1
+        if idx >= 0, idx < activeQueue.count { return activeQueue[idx] }
+        if repeatMode == .all { return activeQueue.last }
+        return nil
+    }
+
+    /// 迷你条左滑预览的下一首（与 `advanceToNext()` 逻辑一致）。
+    var nextPreviewTrack: Track? {
+        if usesOfflineQueue { return nextCandidates().first?.track }
+        if let inserted = playNextList.first { return inserted }
+        if isRadioSession { return fmUpcoming.first }
+        guard !activeQueue.isEmpty else { return nil }
+        let idx = currentIndex + 1
+        if idx < activeQueue.count { return activeQueue[idx] }
+        if repeatMode == .all { return activeQueue.first }
+        return nil
     }
 
     private func finishStationRequest() {
@@ -700,7 +723,7 @@ final class PlayerService: ObservableObject {
     }
 
     func playShuffled(tracks: [Track], source: PlaySource, origin: QueuePlaylistOrigin? = nil, context: PlayContext? = nil) {
-        if shuffleEnabled && !isFMMode {
+        if shuffleEnabled && !isRadioSession {
             applyPlaybackMode(.loopAll)
             return
         }
@@ -869,7 +892,7 @@ final class PlayerService: ObservableObject {
     }
 
     func toggleShuffle() {
-        guard !isFMMode else { return }
+        guard !isRadioSession else { return }
         repeatMode = .all
         shuffleEnabled.toggle()
         guard let current = currentTrack else { return }
@@ -892,7 +915,7 @@ final class PlayerService: ObservableObject {
     enum PlaybackMode { case shuffle, loopAll, loopOne }
 
     func applyPlaybackMode(_ mode: PlaybackMode, passes: Int = 0) {
-        guard !isFMMode else { return }
+        guard !isRadioSession else { return }
         if shuffleEnabled != (mode == .shuffle) { toggleShuffle() }
         cancelMix()
         repeatPassesLeft = mode == .loopOne ? max(0, passes) : 0
@@ -1019,7 +1042,7 @@ final class PlayerService: ObservableObject {
         guard let selected = upcomingCandidate(at: index, matching: trackID) else { return }
         switch selected.origin {
         case .inserted(let offset):
-            if isFMMode {
+            if isRadioSession {
                 beginPlaybackIntent()
                 finishStationRequest()
                 fmPlayingInsertion = true
@@ -1074,11 +1097,11 @@ final class PlayerService: ObservableObject {
     private var qishuiPlayed: [QishuiPlayedMedia] = []
 
     func startFM(preferCurrentOfficial: Bool? = nil, platform: MusicPlatform? = nil,
-                 scene: QishuiListeningScene? = nil, styleSeed: Track? = nil) {
-        let target: MusicPlatform = styleSeed == nil ? (platform ?? AccountStore.shared.activePlatform) : .netease
+                 scene: QishuiListeningScene? = nil) {
+        let target = platform ?? AccountStore.shared.activePlatform
         let scene = target == .qishui ? (scene ?? .defaultRecommendation) : nil
-        if styleSeed == nil, styleRadio == nil, isFMMode, radioPlatform == target, activeQishuiScene == scene, isPlaying || fmRequestID != nil { return }
-        let intent = beginPlaybackIntent()
+        if isFMMode, radioPlatform == target, activeQishuiScene == scene, isPlaying || fmRequestID != nil { return }
+        beginPlaybackIntent()
         pausePlayback(keepingStationDisplay: scene != nil)
         resolveGeneration += 1
         engine.replaceCurrentItem(with: nil)
@@ -1088,8 +1111,8 @@ final class PlayerService: ObservableObject {
         if scene != nil, let currentTrack { stationPlaceholder = currentTrack }
         currentTrack = nil
         consecutiveFailures = 0
-        styleRadio = styleSeed.map { SimilarStyleRadio(seed: $0) }
-        if styleSeed == nil { recordRecent(scene.map { PlayContext(kind: .fm, id: 0, name: $0.title) } ?? .fm) }
+        styleRadio = nil
+        recordRecent(scene.map { PlayContext(kind: .fm, id: 0, name: $0.title) } ?? .fm)
         radioPlatform = target
         #if os(iOS)
         // The station chooses the list; resolve its audio like ordinary recommendations.
@@ -1115,34 +1138,66 @@ final class PlayerService: ObservableObject {
         playNextList = []
         currentIndex = -1
         source = .none
-        if let styleSeed {
-            isBuffering = false
-            selectedCustomStream = nil
-            pendingCachedStream = nil
-            startPlaying(styleSeed.preferringActiveOfficial(false))
-            ToastCenter.shared.show("相似风格漫游 · " + styleSeed.name)
-        } else {
-            Task { if isCurrentPlaybackIntent(intent) { await fmAdvance() } }
-        }
+        Task { await fmAdvance() }
+    }
+
+    /// 独立的「相似风格漫游」入口：与私人漫游（`isFMMode` / `FMView`）严格隔离，不占用或改写私人漫游状态。
+    func startSimilarStyleRadio(seed: Track) {
+        _ = beginPlaybackIntent()
+        pausePlayback(keepingStationDisplay: false)
+        resolveGeneration += 1
+        engine.replaceCurrentItem(with: nil)
+        stopFLAC()
+        releaseCurrentPlaybackResources()
+        currentTrack = nil
+        consecutiveFailures = 0
+        isFMMode = false
+        styleRadio = SimilarStyleRadio(seed: seed)
+        radioPlatform = .netease
+        #if os(iOS)
+        fmPrefersCurrentOfficial = true
+        #else
+        fmPrefersCurrentOfficial = false
+        #endif
+        activeQishuiScene = nil
+        qishuiFeedState = nil
+        qishuiPlayed = []
+        fmRecent = []
+        fmRejected = []
+        fmUpcoming = []
+        fmPlayingInsertion = false
+        isBuffering = false
+        shuffleEnabled = false
+        repeatMode = .all
+        finishCountedRepeat()
+        playlistOrigin = nil
+        queue = []
+        shuffledQueue = []
+        playNextList = []
+        currentIndex = -1
+        source = .none
+        selectedCustomStream = nil
+        pendingCachedStream = nil
+        startPlaying(seed.preferringActiveOfficial(false))
+        ToastCenter.shared.show("相似风格漫游 · " + seed.name)
     }
 
     func fmNext() {
-        let intent = beginPlaybackIntent()
-        guard isFMMode else { return }
-        Task { if isCurrentPlaybackIntent(intent) { await fmAdvance() } }
+        beginPlaybackIntent()
+        guard isRadioSession else { return }
+        Task { await fmAdvance() }
     }
 
     func fmTrash() {
-        let intent = beginPlaybackIntent()
+        beginPlaybackIntent()
         guard isFMMode, let track = currentTrack else { return }
         if fmPlayingInsertion { fmNext(); return }
         if fmRejected.count >= 256 { fmRejected.removeAll() }
         fmRejected.insert(track.id)
         fmUpcoming.removeAll { $0.id == track.id }
         let scope = offlineAccountScope
-        let netease = styleRadio == nil && (radioPlatform ?? AccountStore.shared.activePlatform) == .netease && AccountStore.shared.hasAuthCookie
+        let netease = (radioPlatform ?? AccountStore.shared.activePlatform) == .netease && AccountStore.shared.hasAuthCookie
         Task {
-            guard isCurrentPlaybackIntent(intent) else { return }
             await fmAdvance()
             if netease, scope == offlineAccountScope { try? await MusicAPI.fmTrash(id: track.id) }
         }
@@ -1242,7 +1297,7 @@ final class PlayerService: ObservableObject {
     }
 
     private func fmAdvance() async {
-        guard isFMMode, fmRequestID == nil else { return }
+        guard isRadioSession, fmRequestID == nil else { return }
         styleRadio?.retry?.cancel()
         styleRadio?.retry = nil
         if usesOfflineQueue {
@@ -1258,7 +1313,7 @@ final class PlayerService: ObservableObject {
         defer { if fmRequestID == request { finishStationRequest() } }
 
         func isCurrent() -> Bool {
-            fmRequestID == request && isFMMode && scope == offlineAccountScope
+            fmRequestID == request && isRadioSession && scope == offlineAccountScope
                 && generation == resolveGeneration && !Task.isCancelled
         }
         if DurationReporter.shared.isEnabled(for: .qishui), !fmPlayingInsertion, activeQishuiScene != nil, let played = QishuiPlayedMedia(track: currentTrack, position: progress) {
@@ -1327,11 +1382,11 @@ final class PlayerService: ObservableObject {
             advanceOffline()
             return
         }
-        if isFMMode {
+        if isRadioSession {
             let intent = playbackIntent
             beginBackgroundTransitionTask()
             Task {
-                guard isCurrentPlaybackIntent(intent), isFMMode else { return }
+                guard isCurrentPlaybackIntent(intent), isRadioSession else { return }
                 await fmAdvance()
             }
             return
@@ -1380,7 +1435,7 @@ final class PlayerService: ObservableObject {
 
         guard isPlaying else { return }
 
-        if repeatsCurrentPass, !isFMMode {
+        if repeatsCurrentPass, !isRadioSession {
             if repeatPassesLeft > 1 { repeatPassesLeft -= 1 }
             scrobbled = false
             isPlaying = true
@@ -1599,7 +1654,7 @@ final class PlayerService: ObservableObject {
         Task {
             await loadChorus(for: track, generation: generation)
         }
-        if isFMMode, styleRadio == nil, !fmPlayingInsertion, radioMetadataPlatform(for: track) == .netease,
+        if isFMMode, !fmPlayingInsertion, radioMetadataPlatform(for: track) == .netease,
            track.album.picUrl?.isEmpty != false {
             Task {
                 guard let details = try? await MusicAPI.songDetails(ids: [track.id], sourcePlatform: .netease),
@@ -3120,7 +3175,7 @@ final class PlayerService: ObservableObject {
     }
 
     private func usesRadioLyrics(for track: Track) -> Bool {
-        styleRadio == nil && isFMMode && !fmPlayingInsertion && currentTrack?.id == track.id
+        isFMMode && !fmPlayingInsertion && currentTrack?.id == track.id
     }
 
     private func radioMetadataPlatform(for track: Track) -> MusicPlatform {
@@ -3296,7 +3351,7 @@ final class PlayerService: ObservableObject {
 
     private func nextCandidates() -> [PlaybackQueueCandidate] {
         PlaybackQueuePlan.next(queue: activeQueue, currentIndex: currentIndex, inserted: playNextList,
-                               fm: fmUpcoming, isFM: isFMMode, repeatAll: wrapsQueue)
+                               fm: fmUpcoming, isFM: isRadioSession, repeatAll: wrapsQueue)
     }
 
     /// Everything the prefetch window depends on. `@Published` fires before
@@ -3307,6 +3362,7 @@ final class PlayerService: ObservableObject {
             $shuffleEnabled.map { _ in }.eraseToAnyPublisher(), $playNextList.map { _ in }.eraseToAnyPublisher(),
             $currentIndex.map { _ in }.eraseToAnyPublisher(), $currentTrack.map { _ in }.eraseToAnyPublisher(),
             $fmUpcoming.map { _ in }.eraseToAnyPublisher(), $isFMMode.map { _ in }.eraseToAnyPublisher(),
+            $styleRadio.map { _ in }.eraseToAnyPublisher(),
             $repeatPassesLeft.map { _ in }.eraseToAnyPublisher(),
             $repeatMode.map { _ in }.eraseToAnyPublisher(), $isPlaying.map { _ in }.eraseToAnyPublisher(),
             $isBuffering.map { _ in }.eraseToAnyPublisher(),
@@ -3330,12 +3386,12 @@ final class PlayerService: ObservableObject {
     func prepareNextLockScreenCover() {
         guard #available(iOS 26.0, *), systemSession != nil else { return }
         guard SettingsManager.shared.lockScreenArtworkEnabled, isPlaying, currentTrack != nil,
-              !repeatsCurrentPass || isFMMode, sleepTimer.state != .endOfCurrentTrack else {
+              !repeatsCurrentPass || isRadioSession, sleepTimer.state != .endOfCurrentTrack else {
             LockScreenArtworkStore.shared.prepareNext(nil)
             return
         }
         let next = PlaybackQueuePlan.next(queue: activeQueue, currentIndex: currentIndex,
-            inserted: playNextList, fm: fmUpcoming, isFM: isFMMode, repeatAll: wrapsQueue, limit: 1).first
+            inserted: playNextList, fm: fmUpcoming, isFM: isRadioSession, repeatAll: wrapsQueue, limit: 1).first
         let cover = next?.track.album.picUrl
         LockScreenArtworkStore.shared.prepareNext(cover?.isEmpty == false ? cover?.resizedImageURL(1024) : nil)
     }
@@ -3519,14 +3575,14 @@ final class PlayerService: ObservableObject {
             }
             // The queue may have been edited while the scan ran.
             guard self.stillHolds(selected.candidate),
-                  !self.isFMMode || self.playNextList.map(\.id) == pendingIDs else {
+                  !self.isRadioSession || self.playNextList.map(\.id) == pendingIDs else {
                 if let lease = selected.lease { try? await OfflineStore.shared.release(lease) }
                 self.advanceOffline(initialSkipped: initialSkipped, excludingFailedCurrent: excludingFailedCurrent)
                 return
             }
             switch selected.candidate.origin {
             case .inserted(let index):
-                self.fmPlayingInsertion = self.isFMMode
+                self.fmPlayingInsertion = self.isRadioSession
                 self.playNextList.removeSubrange(0...index)
             case .queue(let index):
                 if !self.playNextList.isEmpty { self.playNextList.removeAll() }
@@ -3704,20 +3760,20 @@ final class PlayerService: ObservableObject {
         shuffledQueue = session.shuffled ? session.orderedQueue : []
         shuffleEnabled = session.shuffled
         currentIndex = session.currentIndex
-        currentTrack = session.isFM && session.styleSeed != nil ? session.currentTrack.preferringActiveOfficial(false) : session.currentTrack
+        currentTrack = session.styleSeed != nil ? session.currentTrack.preferringActiveOfficial(false) : session.currentTrack
         playbackAccountID = session.accountID
         playNextList = session.playNext
         source = session.source
         repeatMode = !session.shuffled && session.repeatMode == RepeatMode.one.rawValue ? .one : .all
         fmPlayingInsertion = false
-        styleRadio = session.isFM ? session.styleSeed.map { SimilarStyleRadio(seed: $0) } : nil
+        styleRadio = session.styleSeed.map { SimilarStyleRadio(seed: $0) }
         if styleRadio != nil {
             activeQishuiScene = nil
             radioPlatform = .netease
             fmRejected = []
             fmRecent = []
         }
-        isFMMode = session.isFM
+        isFMMode = styleRadio == nil && session.isFM
         finishStationRequest()
         fmUpcoming = []
         progress = session.progress
@@ -3986,10 +4042,10 @@ private extension PlayerService {
     }
 
     var preloadCandidates: [PlaybackQueueCandidate] {
-        guard !isSwitchingTrack, !isTrial, isFMMode || !repeatsCurrentPass,
+        guard !isSwitchingTrack, !isTrial, isRadioSession || !repeatsCurrentPass,
               sleepTimer.state != .endOfCurrentTrack else { return [] }
         return PlaybackQueuePlan.next(queue: activeQueue, currentIndex: currentIndex, inserted: playNextList,
-            fm: fmUpcoming, isFM: isFMMode, repeatAll: wrapsQueue, limit: 2)
+            fm: fmUpcoming, isFM: isRadioSession, repeatAll: wrapsQueue, limit: 2)
     }
 
     func validMix(_ deck: MixDeck) -> Bool {
@@ -4301,7 +4357,7 @@ private extension PlayerService {
         if let skipped = deck.skipped, case .inserted = skipped.origin,
            case .queue = deck.candidate.origin { playNextList.removeFirst() }
         switch deck.candidate.origin {
-        case .inserted(let n): playNextList.removeFirst(n + 1); fmPlayingInsertion = isFMMode
+        case .inserted(let n): playNextList.removeFirst(n + 1); fmPlayingInsertion = isRadioSession
         case .queue(let n): currentIndex = n
         case .fm(let n):
             fmPlayingInsertion = false

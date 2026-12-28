@@ -52,7 +52,7 @@ struct RepeatCountButton: View {
                 Label("单曲循环次数", systemImage: "number")
             }
         }
-        .disabled(player.isFMMode || player.currentTrack == nil)
+        .disabled(player.isFMMode || player.isStyleRadioMode || player.currentTrack == nil)
     }
 }
 
@@ -62,7 +62,7 @@ struct QueuePlaylistButton: View {
     var close: () -> Void = {}
 
     var body: some View {
-        if let origin = player.playlistOrigin, !player.isFMMode, !player.playbackList.isEmpty {
+        if let origin = player.playlistOrigin, !player.isFMMode, !player.isStyleRadioMode, !player.playbackList.isEmpty {
             Button {
                 let track = player.currentTrack
                 let platform = track.map { CrossPlatformTrackMatcher.originPlatform(for: $0) }
@@ -234,12 +234,12 @@ struct IOSPlaybackQueueView: View {
                             Image(systemName: "chevron.up.chevron.down")
                                 .font(.system(size: 9, weight: .semibold))
                         }
-                        .foregroundStyle(player.isFMMode ? Color.secondary.opacity(0.5) : Color.primary)
+                        .foregroundStyle(player.isFMMode || player.isStyleRadioMode ? Color.secondary.opacity(0.5) : Color.primary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 6)
                         .contentShape(Rectangle())
                     }
-                    .disabled(player.isFMMode)
+                    .disabled(player.isFMMode || player.isStyleRadioMode)
                     .accessibilityLabel("选择播放模式")
                     .accessibilityValue(Text(playbackMode))
                 }

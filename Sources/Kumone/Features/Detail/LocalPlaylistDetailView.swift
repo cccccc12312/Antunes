@@ -234,7 +234,12 @@ struct LocalPlaylistDetailView: View {
     @ObservedObject private var settings = SettingsManager.shared
     @Environment(\.dismiss) private var dismiss
     #if os(iOS)
-    var coverPreference = CollectionCoverPreference()
+    @Environment(\.miniPlayerFrame) private var miniPlayerFrame
+    @Environment(\.floatingChromeClearance) private var floatingChromeClearance
+    private var coverPreference = CollectionCoverPreference()
+    @State private var locateTrackID: Int?
+    @State private var locateRequest = 0
+    @State private var playlistWasDeleted = false
     #endif
     @State private var isSelecting = false
     @State private var selectedEntryIDs: Set<String> = []
@@ -242,7 +247,6 @@ struct LocalPlaylistDetailView: View {
     @State private var showSearch = false
     @State private var showRenameAlert = false
     @State private var showDeleteConfirm = false
-    @State private var showRemoveSheet = false
     @State private var pendingEntryRemoval: LocalPlaylistEntry?
     @State private var draftName = ""
     @State private var draftDesc = ""
@@ -318,8 +322,14 @@ struct LocalPlaylistDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         #if os(iOS)
-        .sheet(isPresented: $showRenameAlert) {
-            if let playlist { LocalPlaylistEditor(playlist: playlist) }
+        .sheet(isPresented: $showRenameAlert, onDismiss: {
+            if playlistWasDeleted { dismiss() }
+        }) {
+            if let playlist {
+                LocalPlaylistEditor(playlist: playlist) {
+                    playlistWasDeleted = true
+                }
+            }
         }
         #else
         .alert("编辑本地聚合歌单", isPresented: $showRenameAlert) {
@@ -347,134 +357,139 @@ struct LocalPlaylistDetailView: View {
                       store.removeEntry(id: entry.id, from: playlistID)
                   }, secondaryButton: .cancel())
         }
-        .sheet(isPresented: $showRemoveSheet) {
-            NavigationStack {
-                List {
-                    ForEach(entries) { entry in
-                        HStack(spacing: 12) {
-                            CachedAsyncImage(url: entry.track.album.picUrl?.resizedImageURL(96), animated: false)
-                                .frame(width: 40, height: 40)
-                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(entry.track.name)
-                                    .font(.subheadline.weight(.medium))
-                                    .lineLimit(1)
-                                Text("\(entry.track.artistNames) · \(entry.originPlatform.shortBadge)")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                            Spacer()
-                            Button(role: .destructive) {
-                                store.removeEntry(id: entry.id, from: playlistID)
-                            } label: {
-                                Image(systemName: "minus.circle.fill")
-                                    .foregroundStyle(.red)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-                .navigationTitle("管理歌曲")
-                #if os(iOS)
-                .navigationBarTitleDisplayMode(.inline)
-                #endif
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("完成") { showRemoveSheet = false }
-                    }
-                }
-            }
-        }
     }
 
     @ViewBuilder
     private func content(for playlist: LocalPlaylist) -> some View {
         let (tracks, filtered, visibleTracks) = snapshot(for: playlist)
         #if os(iOS)
-        GeometryReader { geo in
-            let isLandscape = HomeView.splitsLandscape(geo.size)
-            let leftWidth = isLandscape ? max(240, min(420, geo.size.width * 0.42)) : nil
-            let styleRaw = coverPreference.style(landscape: geo.size.width > geo.size.height)
-            let gradientStyle = CollectionGradientStyle(rawValue: styleRaw)
-            Group {
-                if let gradientStyle {
-                    GradientCollectionPage(
-                        width: geo.size.width,
-                        landscapeLeftWidth: leftWidth,
-                        coverURL: playlist.coverURL?.absoluteString.resizedImageURL(1200) ?? playlist.coverURL,
-                        style: gradientStyle,
-                        portraitSquareCover: true,
-                        pinsTools: isSelecting,
-                        coverFlowItems: gradientStyle == .coverFlow ? tracks.map { track in
-                            CoverFlowStripItem(
-                                id: String(track.id),
-                                coverURL: track.album.picUrl?.resizedImageURL(768),
-                                title: track.name,
-                                subtitle: track.artistNames
-                            )
-                        } : [],
-                        coverFlowOpen: { index in
-                            guard tracks.indices.contains(index) else { return }
-                            for e in playlist.entries { e.hydratePlaybackMetadata() }
-                            player.play(tracks: tracks, source: .playlist(0), origin: queueOrigin,
-                                        startAt: tracks[index],
-                                        context: .playlist(id: 0, name: playlist.name))
-                        },
-                        title: playlist.name,
-                        author: "本地聚合 · \(tracks.count) 首",
-                        description: playlist.description.isEmpty ? nil : playlist.description,
-                        canPlay: !tracks.isEmpty,
-                        play: {
-                            for e in playlist.entries { e.hydratePlaybackMetadata() }
-                            player.play(tracks: tracks, source: .playlist(0), origin: queueOrigin, context: .playlist(id: 0, name: playlist.name))
-                        },
-                        shuffle: {
-                            for e in playlist.entries { e.hydratePlaybackMetadata() }
-                            player.playShuffled(tracks: tracks, source: .playlist(0), origin: queueOrigin, context: .playlist(id: 0, name: playlist.name))
-                        },
-                        searchLabel: "在歌单内查找",
-                        search: {
-                            showSearch.toggle()
-                            if !showSearch { searchText = "" }
-                        },
-                        floatingSearchText: $searchText,
-                        floatingSearchActive: $showSearch,
-                        floatingSearchPlaceholder: "搜索歌曲 / 歌手 / 平台"
-                    ) {
-                        if isSelecting { selectionBar(playlist) }
-                        else { actionTools(playlist: playlist, tracks: tracks) }
-                    } rows: {
-                        trackRows(tracks: tracks, filtered: filtered, visibleTracks: visibleTracks)
-                    }
-                } else if showSearch {
-                    LocalPlaylistSearchResults(text: $searchText, presented: $showSearch, hint: "搜索歌曲 / 歌手 / 平台") {
-                        trackRows(tracks: tracks, filtered: filtered, visibleTracks: visibleTracks)
-                    }
-                } else {
-                    classicScrollContent(playlist: playlist, tracks: tracks, filtered: filtered, visibleTracks: visibleTracks)
-                }
-            }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if gradientStyle == nil && isSelecting {
-                    selectionBar(playlist).padding(.horizontal, 16).background(.regularMaterial)
-                }
-            }
-            .navigationTitle(gradientStyle == nil && !showSearch ? playlist.name : "")
-            .toolbar {
-                if gradientStyle != nil && leftWidth == nil {
-                    GlassToolbarItem {
-                        Button {
-                            showSearch.toggle()
-                            if !showSearch { searchText = "" }
-                        } label: {
-                            Label("在歌单内查找", systemImage: "magnifyingglass")
+        ScrollViewReader { proxy in
+            GeometryReader { geo in
+                let isLandscape = HomeView.splitsLandscape(geo.size)
+                let leftWidth = isLandscape ? max(240, min(420, geo.size.width * 0.42)) : nil
+                let styleRaw = coverPreference.style(landscape: geo.size.width > geo.size.height)
+                let gradientStyle = CollectionGradientStyle(rawValue: styleRaw)
+                Group {
+                    if let gradientStyle {
+                        GradientCollectionPage(
+                            width: geo.size.width,
+                            landscapeLeftWidth: leftWidth,
+                            coverURL: playlist.coverURL?.absoluteString.resizedImageURL(1200) ?? playlist.coverURL,
+                            style: gradientStyle,
+                            portraitSquareCover: true,
+                            pinsTools: isSelecting,
+                            coverFlowItems: gradientStyle == .coverFlow ? tracks.map { track in
+                                CoverFlowStripItem(
+                                    id: String(track.id),
+                                    coverURL: track.album.picUrl?.resizedImageURL(768),
+                                    title: track.name,
+                                    subtitle: track.artistNames
+                                )
+                            } : [],
+                            coverFlowOpen: { index in
+                                guard tracks.indices.contains(index) else { return }
+                                for e in playlist.entries { e.hydratePlaybackMetadata() }
+                                player.play(tracks: tracks, source: .playlist(0), origin: queueOrigin,
+                                            startAt: tracks[index],
+                                            context: .playlist(id: 0, name: playlist.name))
+                            },
+                            locateCurrent: {
+                                searchText = ""
+                                showSearch = false
+                                guard let id = player.currentTrack?.id else { return }
+                                locateTrackID = id
+                                locateRequest += 1
+                            },
+                            canLocateCurrent: player.currentTrack.map { track in tracks.contains { $0.id == track.id } } ?? false,
+                            title: playlist.name,
+                            author: "本地聚合",
+                            description: playlist.description.isEmpty ? nil : playlist.description,
+                            editDescription: { showRenameAlert = true },
+                            canPlay: !tracks.isEmpty,
+                            play: {
+                                for e in playlist.entries { e.hydratePlaybackMetadata() }
+                                player.play(tracks: tracks, source: .playlist(0), origin: queueOrigin, context: .playlist(id: 0, name: playlist.name))
+                            },
+                            shuffle: {
+                                for e in playlist.entries { e.hydratePlaybackMetadata() }
+                                player.playShuffled(tracks: tracks, source: .playlist(0), origin: queueOrigin, context: .playlist(id: 0, name: playlist.name))
+                            },
+                            searchLabel: "在歌单内查找",
+                            search: {
+                                showSearch.toggle()
+                                if !showSearch { searchText = "" }
+                            },
+                            floatingSearchText: $searchText,
+                            floatingSearchActive: $showSearch,
+                            floatingSearchPlaceholder: "搜索歌单内歌曲"
+                        ) {
+                            if isSelecting { selectionBar(playlist) }
+                            else { actionTools(playlist: playlist, tracks: tracks, landscapeLeftWidth: leftWidth) }
+                        } rows: {
+                            trackRows(tracks: tracks, filtered: filtered, visibleTracks: visibleTracks)
+                                .id("playlistTop")
                         }
-                        .accessibilityIdentifier("playlistSearchButton")
+                        .overlay {
+                            if leftWidth == nil {
+                                GeometryReader { overlayGeo in
+                                    let clearance = miniPlayerFrame.map { max(0, overlayGeo.frame(in: .global).maxY - $0.minY) }
+                                        ?? floatingChromeClearance ?? Theme.Layout.playerChromeClearance
+                                    PlaylistLocateButton(trackIDs: Set(tracks.map(\.id))) { id in
+                                        searchText = ""
+                                        showSearch = false
+                                        locateTrackID = id
+                                        locateRequest += 1
+                                    }
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                                    .padding(.trailing, 16)
+                                    .padding(.bottom, clearance + 24)
+                                }
+                            }
+                        }
+                    } else if showSearch {
+                        LocalPlaylistSearchResults(text: $searchText, presented: $showSearch, hint: "搜索歌单内歌曲") {
+                            trackRows(tracks: tracks, filtered: filtered, visibleTracks: visibleTracks)
+                        }
+                    } else {
+                        classicScrollContent(playlist: playlist, tracks: tracks, filtered: filtered, visibleTracks: visibleTracks)
                     }
                 }
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if gradientStyle == nil && isSelecting {
+                        selectionBar(playlist).padding(.horizontal, 16).background(.regularMaterial)
+                    }
+                }
+                .navigationTitle(gradientStyle == nil && !showSearch ? playlist.name : "")
+                .toolbar {
+                    if gradientStyle != nil && leftWidth == nil {
+                        GlassToolbarItem {
+                            Button {
+                                showSearch.toggle()
+                                if !showSearch { searchText = "" }
+                            } label: {
+                                Label("在歌单内查找", systemImage: "magnifyingglass")
+                            }
+                            .accessibilityIdentifier("playlistSearchButton")
+                        }
+                    }
+                    if gradientStyle != nil && (leftWidth == nil || gradientStyle != .coverFlow) {
+                        ToolbarItem(placement: .principal) {
+                            Text("搜索歌单内歌曲")
+                                .font(.headline)
+                                .lineLimit(1)
+                                .opacity(showSearch ? 1 : 0)
+                                .animation(.easeOut(duration: 0.18), value: showSearch)
+                        }
+                    }
+                }
+                .toolbarBackground(gradientStyle != nil ? .hidden : .automatic, for: .navigationBar)
             }
-            .toolbarBackground(gradientStyle != nil ? .hidden : .automatic, for: .navigationBar)
+            .onChange(of: locateRequest) { _ in
+                guard let id = locateTrackID else { return }
+                DispatchQueue.main.async {
+                    withAnimation(AppAnimation.standard) { proxy.scrollTo(id, anchor: .center) }
+                }
+            }
         }
         #else
         classicScrollContent(playlist: playlist, tracks: tracks, filtered: filtered, visibleTracks: visibleTracks)
@@ -482,22 +497,26 @@ struct LocalPlaylistDetailView: View {
     }
 
     @ViewBuilder
-    private func actionTools(playlist: LocalPlaylist, tracks: [Track]) -> some View {
+    private func actionTools(playlist: LocalPlaylist, tracks: [Track], landscapeLeftWidth: CGFloat? = nil) -> some View {
+        #if os(iOS)
         HStack(spacing: 10) {
-            Text("\(tracks.count) 首跨平台歌曲")
+            Text("\(tracks.count) 首")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            selectToggleButton()
+            DownloadCollectionButton(tracks: tracks, owner: "local:\(playlist.id)", name: playlist.name,
+                                     enabled: !tracks.isEmpty, compact: true)
+        }
+        .padding(.top, 8)
+        .padding(.bottom, landscapeLeftWidth == nil ? 4 : 8)
+        #else
+        HStack(spacing: 10) {
+            Text("\(tracks.count) 首")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             Spacer()
-            if !tracks.isEmpty {
-                Button {
-                    showRemoveSheet = true
-                } label: {
-                    Label("管理", systemImage: "checklist")
-                        .font(.footnote.weight(.medium))
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
             Button {
                 draftName = playlist.name
                 draftDesc = playlist.description
@@ -508,10 +527,6 @@ struct LocalPlaylistDetailView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
-
-            #if os(iOS)
-            .accessibilityLabel("编辑封面、简介和显示位置")
-            #endif
             Button(role: .destructive) {
                 showDeleteConfirm = true
             } label: {
@@ -522,7 +537,28 @@ struct LocalPlaylistDetailView: View {
             .controlSize(.small)
         }
         .padding(.vertical, 6)
+        #endif
     }
+
+    #if os(iOS)
+    private func selectToggleButton() -> some View {
+        Button {
+            withAnimation(AppAnimation.standard) {
+                isSelecting.toggle()
+                if !isSelecting { selectedEntryIDs = [] }
+            }
+        } label: {
+            Image(systemName: isSelecting ? "checkmark.circle.fill" : "checkmark.circle")
+                .font(.system(size: 18, weight: .regular))
+                .foregroundStyle(isSelecting ? Theme.accent : Color.primary)
+                .frame(width: 38, height: 38)
+                .background(.primary.opacity(0.06), in: Circle())
+        }
+        .buttonStyle(.pressable)
+        .accessibilityLabel(isSelecting ? "退出选择" : "选择歌曲")
+        .accessibilityIdentifier("playlist-select-toggle")
+    }
+    #endif
 
     #if os(iOS)
     private func selectionBar(_ playlist: LocalPlaylist) -> some View {
@@ -604,9 +640,24 @@ struct LocalPlaylistDetailView: View {
                         Text(playlist.name)
                             .font(.title3.bold())
                             .lineLimit(2)
-                        Text("本地聚合 · \(tracks.count) 首")
+                        #if os(iOS)
+                        Button {
+                            showRenameAlert = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text("本地聚合")
+                                Image(systemName: "arrow.right")
+                            }
                             .font(.footnote)
                             .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("打开歌单编辑")
+                        #else
+                        Text("本地聚合")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        #endif
                         if !playlist.description.isEmpty {
                             Text(playlist.description)
                                 .font(.footnote)

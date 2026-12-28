@@ -164,12 +164,15 @@ fileprivate enum SettingsCategory: String, CaseIterable, Codable {
             ("自定义音源", "脚本 导入")
         ]
         case .player: return [
-            ("动态封面", ""),
-            ("锁屏全屏封面", "锁屏封面"),
-            ("系统播放器歌词", "锁屏歌词 控制中心歌词"),
-            ("Apple Music播放器", "AppleMusic 播放器风格"),
-            ("副歌定位", "副歌 高潮 定位点 区域 进度条"),
-            ("底部常用功能管理", "底部按钮 液态按钮 扁平化"),
+            ("动态封面", "播放器页面"),
+            ("Apple Music播放器", "AppleMusic 播放器风格 播放器页面"),
+            ("副歌定位", "副歌 高潮 定位点 区域 进度条 播放器页面"),
+            ("底部常用功能管理", "底部按钮 液态按钮 扁平化 播放器页面"),
+            ("播放控制条进度条美化", "播放控制器进度条美化 播放控制器进度 迷你播放器进度 进度填充 播放控制条"),
+            ("播放控制条切歌按钮", "播放控制器切歌按钮 控制器切歌按钮 切歌按钮 上一首 下一首 播放控制条"),
+            ("播放控制条歌词", "迷你播放器歌词 控制条歌词 播放控制条"),
+            ("系统锁屏全屏封面", "锁屏全屏封面 锁屏封面 系统播放器"),
+            ("系统播放器歌词", "锁屏歌词 控制中心歌词 系统播放器"),
             ("竖屏歌单封面风格", "经典 渐变"),
             ("横屏歌单封面风格", "Cover Flow 流光")
         ]
@@ -655,11 +658,14 @@ struct SettingsView: View {
 
     private var matchesPortraitCoverRow: Bool { matchesSearch("竖屏歌单封面风格", "经典歌单封面", "渐变封面柔和", "渐变封面压暗", "外观") }
     private var matchesLandscapeCoverRow: Bool { matchesSearch("横屏歌单封面风格", "Cover Flow", "渐变封面流光", "外观") }
-    private var matchesMotionCoverRow: Bool { matchesSearch("动态封面", "Apple Music 网页") }
-    private var matchesLockScreenArtworkRow: Bool { matchesSearch("锁屏全屏封面", "锁屏", "全屏静态封面", "锁屏封面") }
+    private var matchesMotionCoverRow: Bool { matchesSearch("动态封面", "Apple Music 网页", "播放器页面") }
+    private var matchesMiniPlayerProgressRow: Bool { matchesSearch("播放控制条进度条美化", "播放控制器进度条美化", "播放控制器进度", "迷你播放器进度", "进度填充", "播放条进度", "播放控制条", "播放器") }
+    private var matchesMiniPlayerTrackButtonsRow: Bool { matchesSearch("播放控制条切歌按钮", "播放控制器切歌按钮", "控制器切歌按钮", "切歌按钮", "上一首", "下一首", "播放控制条", "播放器") }
+    private var matchesMiniPlayerLyricsRow: Bool { matchesSearch("播放控制条歌词", "迷你播放器歌词", "控制条歌词", "歌词", "播放控制条", "播放器") }
+    private var matchesLockScreenArtworkRow: Bool { matchesSearch("系统锁屏全屏封面", "锁屏全屏封面", "锁屏", "全屏静态封面", "锁屏封面", "系统播放器") }
     private var matchesSystemPlayerLyricsRow: Bool {
         #if os(iOS)
-        matchesSearch("系统播放器歌词", "锁屏歌词", "控制中心歌词", "锁屏", "播放器")
+        matchesSearch("系统播放器歌词", "锁屏歌词", "控制中心歌词", "锁屏", "系统播放器", "播放器")
         #else
         false
         #endif
@@ -702,7 +708,7 @@ struct SettingsView: View {
     #endif
 
     private var matchesPlayerSection: Bool {
-        matchesSearch("播放器") || matchesMotionCoverRow || matchesLockScreenArtworkRow || matchesSystemPlayerLyricsRow || matchesAppleMusicPlayerRow || matchesChorusPositioningRow || matchesBottomActionsRow
+        matchesSearch("播放器") || matchesMotionCoverRow || matchesMiniPlayerProgressRow || matchesMiniPlayerTrackButtonsRow || matchesMiniPlayerLyricsRow || matchesLockScreenArtworkRow || matchesSystemPlayerLyricsRow || matchesAppleMusicPlayerRow || matchesChorusPositioningRow || matchesBottomActionsRow
     }
     private var matchesCustomGlassRow: Bool {
         #if os(iOS)
@@ -1678,65 +1684,113 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var playerSection: some View {
-        Section("播放器") {
-            if matchesSearch("播放器") || matchesMotionCoverRow {
-            Toggle(isOn: $settings.motionCoverEnabled) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("动态封面")
-                    Text("用歌名、歌手与专辑名在 Apple Music 网页匹配动态封面，在播放页大封面中全屏显示")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .id("动态封面")
-            }
-            if matchesSearch("播放器") || matchesLockScreenArtworkRow {
-            Toggle(isOn: $settings.lockScreenArtworkEnabled) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("锁屏全屏封面")
-                    Text("在支持的锁定屏幕上显示全屏静态封面。视频由封面在本机生成并缓存，最多占用 100 MiB。实际展示由系统及辅助功能设置决定。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .id("锁屏全屏封面")
-            }
-            #if os(iOS)
-            if matchesSystemPlayerLyricsRow {
-                Toggle(isOn: $settings.systemPlayerLyricsEnabled) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("系统播放器歌词")
-                        Text("关闭后，锁屏和控制中心第一行显示歌名，第二行显示歌手。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+        let showPlayerPage = matchesSearch("播放器", "播放器页面") || matchesMotionCoverRow || matchesAppleMusicPlayerRow || matchesChorusPositioningRow || matchesBottomActionsRow
+        if showPlayerPage {
+            Section("播放器页面") {
+                if matchesSearch("播放器", "播放器页面") || matchesMotionCoverRow {
+                    Toggle(isOn: $settings.motionCoverEnabled) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("动态封面")
+                            Text("用歌名、歌手与专辑名在 Apple Music 网页匹配动态封面，在播放页与专辑页中显示")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
+                    .id("动态封面")
                 }
-                .id("系统播放器歌词")
-            }
-            #endif
-            if matchesSearch("播放器") || matchesAppleMusicPlayerRow {
-            Toggle(isOn: $settings.appleMusicPlayerEnabled) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Apple Music播放器")
-                    Text("开启后将播放页替换为 Apple Music 风格播放器，关闭则保留默认播放器")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                if matchesSearch("播放器", "播放器页面") || matchesAppleMusicPlayerRow {
+                    Toggle(isOn: $settings.appleMusicPlayerEnabled) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Apple Music播放器")
+                            Text("开启后将播放页替换为 Apple Music 风格播放器，关闭则保留默认播放器")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .id("Apple Music播放器")
+                }
+                if matchesSearch("播放器", "播放器页面") || matchesChorusPositioningRow {
+                    Picker("副歌定位", selection: $settings.chorusDisplayMode) {
+                        ForEach(ChorusDisplayMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .id("副歌定位")
+                }
+                if matchesSearch("播放器", "播放器页面") || matchesBottomActionsRow {
+                    bottomActionsLink
+                        .accessibilityIdentifier("playerBottomActionsSettingsLink")
+                        .id("底部常用功能管理")
                 }
             }
-            .id("Apple Music播放器")
-            }
-            if matchesSearch("播放器") || matchesChorusPositioningRow {
-            Picker("副歌定位", selection: $settings.chorusDisplayMode) {
-                ForEach(ChorusDisplayMode.allCases) { mode in
-                    Text(mode.title).tag(mode)
+        }
+        #if os(iOS)
+        let showControlBar = matchesSearch("播放器", "播放控制条") || matchesMiniPlayerProgressRow || matchesMiniPlayerTrackButtonsRow || matchesMiniPlayerLyricsRow
+        if showControlBar {
+            Section("播放控制条") {
+                if matchesSearch("播放器", "播放控制条") || matchesMiniPlayerProgressRow {
+                    Toggle(isOn: $settings.miniPlayerProgressEnabled) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("播放控制条进度条美化")
+                            Text("在底部播放控制条中用主题色填充显示当前播放进度")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .id("播放控制条进度条美化")
+                }
+                if matchesSearch("播放器", "播放控制条") || matchesMiniPlayerTrackButtonsRow {
+                    Toggle(isOn: $settings.miniPlayerTrackButtonsEnabled) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("播放控制条切歌按钮")
+                            Text("关闭后隐藏底部播放控制条的上下切歌按钮，可通过左右滑动歌曲信息切换")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .id("播放控制条切歌按钮")
+                }
+                if matchesSearch("播放器", "播放控制条") || matchesMiniPlayerLyricsRow {
+                    Toggle(isOn: $settings.miniPlayerLyricsEnabled) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("播放控制条歌词")
+                            Text("在底部播放控制条中显示当前歌词，宽度自动适应按钮布局")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .id("播放控制条歌词")
                 }
             }
-            .id("副歌定位")
-            }
-            if matchesSearch("播放器") || matchesBottomActionsRow {
-            bottomActionsLink
-                .accessibilityIdentifier("playerBottomActionsSettingsLink")
-                .id("底部常用功能管理")
+        }
+        #endif
+        let showSystemPlayer = matchesSearch("播放器", "系统播放器") || matchesLockScreenArtworkRow || matchesSystemPlayerLyricsRow
+        if showSystemPlayer {
+            Section("系统播放器") {
+                if matchesSearch("播放器", "系统播放器") || matchesLockScreenArtworkRow {
+                    Toggle(isOn: $settings.lockScreenArtworkEnabled) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("系统锁屏全屏封面")
+                            Text("在支持的锁定屏幕上显示全屏静态封面。视频由封面在本机生成并缓存，最多占用 100 MiB。实际展示由系统及辅助功能设置决定。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .id("系统锁屏全屏封面")
+                }
+                #if os(iOS)
+                if matchesSearch("播放器", "系统播放器") || matchesSystemPlayerLyricsRow {
+                    Toggle(isOn: $settings.systemPlayerLyricsEnabled) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("系统播放器歌词")
+                            Text("关闭后，锁屏和控制中心第一行显示歌名，第二行显示歌手。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .id("系统播放器歌词")
+                }
+                #endif
             }
         }
         #if os(iOS)

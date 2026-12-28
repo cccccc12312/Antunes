@@ -52,7 +52,7 @@ final class OfflineDownload {
      * 每个账号首次绑定后持久化，后续昵称变更保持目录名不变，避免同一账号分裂出多个文件夹。
      */
     static synchronized String folderName(Context context, String owner, MusicApi api, QQMusicAuth qq, ExtraPlatformAuth extra) {
-        if (owner == null || owner.isEmpty() || "guest".equals(owner)) return "未登录";
+        if (owner == null || owner.isEmpty() || "guest".equals(owner)) return "本地聚合";
         SharedPreferences prefs = context.getSharedPreferences(FOLDER_PREFS, Context.MODE_PRIVATE);
         String saved = prefs.getString(owner, null);
         if (saved != null && !saved.isEmpty()) return saved;
