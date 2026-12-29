@@ -72,32 +72,48 @@ private struct BottomBarWholeMinimize: ViewModifier {
 }
 
 /// 控制条：缩小保留，横屏平移到屏幕中心，竖屏下移到底栏行。
+/// 宽度随进度收缩到内容宽（封面+歌名+四按钮），最小化形态是
+/// 居中小胶囊，不再保留展开态的整段宽度。
 private struct BottomBarPlayerMinimize: ViewModifier {
     @ObservedObject var model: BottomBarMinimizeModel
     let horizontal: Bool
     let centerShift: CGFloat
     let dropShift: CGFloat
+    let expandedWidth: CGFloat
+    let minimizedWidth: CGFloat
     func body(content: Content) -> some View {
+        let p = model.progress
         content
-            .scaleEffect(1 - 0.18 * model.progress, anchor: .center)
-            .offset(x: horizontal ? centerShift * model.progress : 0,
-                    y: horizontal ? 0 : dropShift * model.progress)
-            .opacity(1 - 0.08 * model.progress)
+            .frame(width: expandedWidth + (minimizedWidth - expandedWidth) * p)
+            .scaleEffect(1 - 0.12 * p, anchor: .center)
+            .offset(x: horizontal ? centerShift * p : 0,
+                    y: horizontal ? 0 : dropShift * p)
     }
 }
 
-/// 两翼（歌词胶囊/tab）：向中间收缩淡出。
+/// 两翼（歌词胶囊/tab）：向中间收缩并完全淡出。玻璃材质在
+/// GlassEffectContainer 里不完全跟随 opacity，进度过半后直接
+/// hidden 摘掉渲染，避免「词」圆钮残影叠到控制条按钮上。
 private struct BottomBarWingsMinimize: ViewModifier {
     @ObservedObject var model: BottomBarMinimizeModel
     let horizontal: Bool
     func body(content: Content) -> some View {
+        let p = model.progress
         content
-            .scaleEffect(x: 1 - 0.45 * model.progress,
-                         y: 1 - 0.08 * model.progress, anchor: .center)
-            .offset(y: horizontal ? 0 : -24 * model.progress)
-            .opacity(max(0, 1 - 1.3 * model.progress))
-            .allowsHitTesting(model.progress < 0.5)
-            .accessibilityHidden(model.progress > 0.5)
+            .scaleEffect(x: 1 - 0.7 * p,
+                         y: 1 - 0.25 * p, anchor: .center)
+            .offset(y: horizontal ? 0 : -24 * p)
+            .opacity(max(0, 1 - 2.2 * p))
+            .minimizeHidden(p > 0.5)
+            .allowsHitTesting(p < 0.3)
+            .accessibilityHidden(p > 0.3)
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func minimizeHidden(_ isHidden: Bool) -> some View {
+        if isHidden { hidden() } else { self }
     }
 }
 
@@ -944,7 +960,6 @@ private struct IOSPlaybackWindow: View {
                                          overlayHeight: horizontal || playerOnly ? barHeight : nil,
                                          morphNamespace: horizontal ? barGlass : nil)
                             .nowPlayingTransitionSource(in: nowPlayingTransition)
-                            .frame(width: horizontal ? playerWidth : nil)
                             // 把播放条中线报给详情页，横屏封面据此决定高度。
                             .background {
                                 GeometryReader { proxy in
@@ -960,8 +975,14 @@ private struct IOSPlaybackWindow: View {
                             .modifier(BottomBarPlayerMinimize(
                                 model: bottomBarModel,
                                 horizontal: horizontal,
-                                centerShift: max(0, size.width / 2 - playerWidth / 2 - sideInset),
-                                dropShift: barHeight + Theme.Layout.FloatingChrome.barSpacing))
+                                centerShift: max(0, size.width / 2
+                                    - min(horizontal ? playerWidth : size.width - sideInset * 2,
+                                          settings.miniPlayerTrackButtonsEnabled ? 348 : 264) / 2
+                                    - sideInset),
+                                dropShift: barHeight + Theme.Layout.FloatingChrome.barSpacing,
+                                expandedWidth: horizontal ? playerWidth : size.width - sideInset * 2,
+                                minimizedWidth: min(horizontal ? playerWidth : size.width - sideInset * 2,
+                                                    settings.miniPlayerTrackButtonsEnabled ? 348 : 264)))
                             .zIndex(1)
                     }
 
