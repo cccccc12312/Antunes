@@ -17,6 +17,8 @@ extension EnvironmentValues {
 struct SwipeHideBottomBar: ViewModifier {
     @Binding var hidden: Bool
     @State private var progress: CGFloat = 0
+    /// frame 高度只跟吸附终态走：拖动中改 frame 每帧触发布局，掉帧。
+    @State private var snapProgress: CGFloat = 0
     @State private var dragStartProgress: CGFloat?
     @State private var dragStartTranslation: CGFloat = 0
     @GestureState private var isDragging = false
@@ -50,7 +52,7 @@ struct SwipeHideBottomBar: ViewModifier {
                 }
             }
             // 收缩成小胶囊保留（高度留 30%），不完全隐藏。
-            .frame(height: measuredHeight > 0 ? measuredHeight * (1 - 0.7 * progress) : nil)
+            .frame(height: measuredHeight > 0 ? measuredHeight * (1 - 0.7 * snapProgress) : nil)
             .scaleEffect(1 - 0.18 * progress, anchor: .bottom)
             .opacity(1 - 0.08 * progress)
             .animation(nil, value: progress)
@@ -71,7 +73,7 @@ struct SwipeHideBottomBar: ViewModifier {
                         .accessibilityAction { snap(hidden: false) }
                 }
             }
-            .onAppear { progress = hidden ? 1 : 0 }
+            .onAppear { progress = hidden ? 1 : 0; snapProgress = progress }
             .onChange(of: dynamicTypeSize) { _ in
                 if progress > 0 { measuredHeight = 0 }
             }
@@ -89,13 +91,14 @@ struct SwipeHideBottomBar: ViewModifier {
                 // 外部重置（关全屏页）时同步进度。
                 if dragStartProgress == nil {
                     progress = newValue ? 1 : 0
+                    snapProgress = progress
                 }
             }
     }
 
     private var dragGesture: some Gesture {
         DragGesture(minimumDistance: 8)
-            .updating($isDragging) { _, state, _ in state = true }
+            .updating($isDragging) { _, state, _ in if !state { state = true } }
             .onChanged { value in
                 // 起点在首次 onChanged 就记（含横向阶段），方向守卫迟到
                 // 通过时用相对位移，避免先横后纵时进度跳变。
@@ -107,8 +110,11 @@ struct SwipeHideBottomBar: ViewModifier {
                 guard abs(value.translation.height) > abs(value.translation.width) * 1.5 else { return }
                 let start = dragStartProgress ?? progress
                 // 110pt 位移走满程：上拖收缩，下拖展开，实时跟随。
+                let raw = min(1, max(0, start - dy / 110))
+                let next = (raw * 220).rounded() / 220
+                guard next != progress else { return }
                 var t = Transaction(); t.disablesAnimations = true
-                withTransaction(t) { progress = min(1, max(0, start - dy / 110)) }
+                withTransaction(t) { progress = next }
             }
             .onEnded { value in
                 dragStartProgress = nil
@@ -122,6 +128,7 @@ struct SwipeHideBottomBar: ViewModifier {
         // 松手同步 spring 吸附（拖动段无隐式动画，不再双轨冲突）。
         withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
             progress = newValue ? 1 : 0
+            snapProgress = progress
         }
         hidden = newValue
     }
