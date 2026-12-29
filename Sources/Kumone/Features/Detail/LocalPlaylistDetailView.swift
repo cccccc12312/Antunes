@@ -245,6 +245,7 @@ struct LocalPlaylistDetailView: View {
     @State private var selectedEntryIDs: Set<String> = []
     @State private var searchText = ""
     @State private var showSearch = false
+    @State private var resultsFocused = false
     @State private var showRenameAlert = false
     @State private var showDeleteConfirm = false
     @State private var pendingEntryRemoval: LocalPlaylistEntry?
@@ -447,7 +448,7 @@ struct LocalPlaylistDetailView: View {
                             }
                         }
                     } else if showSearch {
-                        LocalPlaylistSearchResults(text: $searchText, presented: $showSearch, hint: "搜索歌单内歌曲") {
+                        LocalPlaylistSearchResults(text: $searchText, presented: $showSearch, focused: $resultsFocused, hint: "搜索歌单内歌曲") {
                             trackRows(tracks: tracks, filtered: filtered, visibleTracks: visibleTracks)
                         }
                     } else {
@@ -459,6 +460,10 @@ struct LocalPlaylistDetailView: View {
                         selectionBar(playlist).padding(.horizontal, 16).background(.regularMaterial)
                     }
                 }
+                .onChange(of: showSearch) { visible in
+                    resultsFocused = visible && gradientStyle == nil
+                }
+                .onChange(of: gradientStyle) { _ in resultsFocused = false }
                 .navigationTitle(gradientStyle == nil && !showSearch ? playlist.name : "")
                 .toolbar {
                     if gradientStyle != nil && leftWidth == nil {
@@ -713,9 +718,9 @@ struct LocalPlaylistDetailView: View {
 struct LocalPlaylistSearchResults<Rows: View>: View {
     @Binding var text: String
     @Binding var presented: Bool
+    @Binding var focused: Bool
     let hint: String
     @ViewBuilder let rows: () -> Rows
-    @State private var focused = true
 
     var body: some View {
         VStack(spacing: 0) {

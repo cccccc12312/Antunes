@@ -844,6 +844,8 @@ struct PlayerFlowArtwork: View {
     var body: some View {
         NowPlayingFluidBackground(artwork: loaded.image(for: url) ?? preview, artworkKey: key,
                                   colors: colors, playing: playing)
+            .background(LinearGradient(colors: [colors.primary, colors.secondary],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing).ignoresSafeArea())
             .task(id: url) {
                 guard let url else { loaded = CachedImageState(); return }
                 let image = await ImageCache.shared.image(for: url)

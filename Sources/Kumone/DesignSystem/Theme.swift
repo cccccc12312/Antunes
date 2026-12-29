@@ -23,8 +23,10 @@ enum Theme {
     }
 
     /// Heart / favorite color: pink-red (#FF4D6D) in non-NetEase modes, Theme.accent in NetEase mode.
+    /// 自定义主题色启用时跟随自定义色，保持全应用一个主题色。
     static var heartColor: Color {
-        monochrome ? .primary : activePlatform == .netease ? accent : Color(red: 1.0, green: 77 / 255, blue: 109 / 255)
+        if customAccentComponents != nil { return accent }
+        return monochrome ? .primary : activePlatform == .netease ? accent : Color(red: 1.0, green: 77 / 255, blue: 109 / 255)
     }
 
     private static let neteaseAccent = Color(red: 0.925, green: 0.286, blue: 0.286) // #EC4949
@@ -139,7 +141,48 @@ enum Theme {
     private static var monochrome: Bool {
         (UserDefaults.standard.object(forKey: "settings.platformColors") as? Bool) == false
     }
+
+    // MARK: - 自定义主题色
+    //
+    // 优先级：自定义主题色 > 平台主题色开关（关 = 黑白单色）> 当前平台色。
+    // 只要用户在设置里选了自定义色（存了非空 hex），accent/accentDeep/
+    // accentGradient/onAccent/heartColor 就全部以自定义色为准，哪怕
+    // 「平台主题色」开关是关的；点「恢复平台色」清掉 hex 后回到原逻辑。
+    // brandColors/brandCardColors 是各平台板块自己的品牌标识色，不跟随
+    // 自定义色（多平台板块靠颜色区分平台），仅黑白单色时照旧压成灰阶。
+    //
+    // 刷新机制：与 platformColors 相同——根视图 IOSPlaybackWindow 以
+    // @ObservedObject 持有 SettingsManager，customThemeColorHex 是
+    // @Published，改色即触发根视图重渲染，Theme.accent 每次访问都重读
+    // UserDefaults（带一层 hex 缓存避免反复解析），界面即时换色。
+    static let customAccentStorageKey = "settings.customThemeColor"
+
+    /// 上次解析的 hex 与分量缓存；accent 每帧会被读很多次，避免反复解析字符串。
+    nonisolated(unsafe) private static var cachedCustomHex: String?
+    nonisolated(unsafe) private static var cachedCustomComponents: (Double, Double, Double)?
+
+    /// 自定义主题色的 RGB 分量（0…1）；未设置或存的值不合法时为 nil。
+    static var customAccentComponents: (Double, Double, Double)? {
+        let stored = UserDefaults.standard.string(forKey: customAccentStorageKey) ?? ""
+        if stored == cachedCustomHex { return cachedCustomComponents }
+        let parsed = LyricColor.rgba(hex: stored).map { ($0.0, $0.1, $0.2) }
+        cachedCustomHex = stored
+        cachedCustomComponents = parsed
+        return parsed
+    }
+
+    static var hasCustomAccent: Bool { customAccentComponents != nil }
+
+    private static func customColor(scale: Double = 1, lighten: Double = 0) -> Color? {
+        guard let (r, g, b) = customAccentComponents else { return nil }
+        // lighten：向白色混合的比例（渐变浅端用）；scale：整体压暗（深端用）。
+        return Color(red: min(1, r * scale + (1 - r * scale) * lighten),
+                     green: min(1, g * scale + (1 - g * scale) * lighten),
+                     blue: min(1, b * scale + (1 - b * scale) * lighten))
+    }
+
     static var accent: Color {
+        if let custom = customColor() { return custom }
         if monochrome { return .primary }
         switch activePlatform {
         case .netease: return neteaseAccent
@@ -151,6 +194,8 @@ enum Theme {
     }
 
     static var accentDeep: Color {
+        // 自定义色的深端：各分量 ×0.78，与平台色 accent→deep 的压暗幅度接近。
+        if let custom = customColor(scale: 0.78) { return custom }
         if monochrome { return .primary }
         switch activePlatform {
         case .netease: return neteaseAccentDeep
@@ -182,6 +227,16 @@ enum Theme {
 
     /// Foreground color (text/icon) drawn on top of a filled `Theme.accent` surface.
     static var onAccent: Color {
+        // 自定义色：按相对亮度选前景，浅色（如波点黄）上用近黑、深色上用白，
+        // 保证填充按钮/胶囊上的文字可读。阈值 0.35 是在 WCAG 对比度等值点
+        // （≈0.18）与「饱和色习惯配白字」之间的折中。
+        if let (r, g, b) = customAccentComponents {
+            func linear(_ c: Double) -> Double {
+                c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+            }
+            let luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+            return luminance > 0.35 ? Color(white: 0.08) : .white
+        }
         guard monochrome else { return .white }
         #if canImport(UIKit)
         return Color(UIColor { traits in
@@ -270,6 +325,10 @@ enum Theme {
     }
 
     static var accentGradient: LinearGradient {
+        // 自定义色渐变：浅端向白混合 25%，深端同 accentDeep（×0.78）。
+        if let light = customColor(lighten: 0.25), let deep = customColor(scale: 0.78) {
+            return LinearGradient(colors: [light, deep], startPoint: .topLeading, endPoint: .bottomTrailing)
+        }
         if monochrome { return LinearGradient(colors: [monochromeElevatedStart, monochromeElevatedEnd], startPoint: .topLeading, endPoint: .bottomTrailing) }
         switch activePlatform {
         case .qq:

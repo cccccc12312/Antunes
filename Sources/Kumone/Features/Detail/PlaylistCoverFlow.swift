@@ -141,8 +141,7 @@ struct CoverFlowCaption: View {
 
 struct PlaylistCoverFlow: View {
     let items: [CoverFlowStripItem]
-    /// The cover to start from.
-    let initialID: String?
+    let playingID: String?
     /// Kept free below the row for floating controls.
     var bottomInset: CGFloat = 0
     /// 整排封面往下挪的像素：顶部要留给歌单名和导航按钮。
@@ -162,7 +161,7 @@ struct PlaylistCoverFlow: View {
     @State private var position: CGFloat = 0
     @State private var motion = CoverFlowMotion()
     @State private var dragOrigin: CGFloat?
-    @State private var isPlaced = false
+    @State private var pendingFollow = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
 
@@ -197,7 +196,8 @@ struct PlaylistCoverFlow: View {
                 settle(velocity: 0)
             }
         }
-        .onChange(of: items) { _ in place() }
+        .onChange(of: items) { newItems in place(in: newItems) }
+        .onChange(of: playingID) { newID in followPlayback(to: newID) }
         .onChange(of: focusNonce) { _ in
             guard let id = focusID, let index = items.firstIndex(where: { $0.id == id }) else { return }
             move(to: CGFloat(index))
@@ -219,16 +219,17 @@ struct PlaylistCoverFlow: View {
 
     private var lastIndex: CGFloat { CGFloat(max(0, items.count - 1)) }
 
-    private func place() {
-        let start = isPlaced ? selection : initialID
-        let index = items.firstIndex { $0.id == start } ?? (isPlaced ? Int(min(lastIndex, max(0, motion.target.rounded()))) : 0)
-        isPlaced = true
-        guard dragOrigin == nil else { return }
+    private func place(in sourceItems: [CoverFlowStripItem]? = nil) {
+        let list = sourceItems ?? items
+        guard dragOrigin == nil else { pendingFollow = true; return }
+        let start = list.contains(where: { $0.id == playingID }) ? playingID : selection
+        let index = list.firstIndex { $0.id == start } ?? 0
+
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) { position = CGFloat(index) }
         motion.rest(at: CGFloat(index))
-        publish(CGFloat(index))
+        publish(CGFloat(index), in: list)
     }
 
     private func tap(_ index: Int) {
@@ -266,22 +267,52 @@ struct PlaylistCoverFlow: View {
     }
 
     /// Coasts to the cover the release speed reaches.
+    private func followPlayback(to targetID: String? = nil) {
+        let id = targetID ?? playingID
+        guard let id, let index = items.firstIndex(where: { $0.id == id }) else { return }
+        guard dragOrigin == nil else { pendingFollow = true; return }
+        let target = CGFloat(index)
+        // 切歌当帧主线程同时在刷新底栏、歌词与封面缓存，延迟到下一帧再启动平滑曲线，
+        // 避免动画前段被主线程吞掉造成按帧跳动；必须用本次传入的新 target，不读旧结构体捕获的 playingID。
+        DispatchQueue.main.async {
+            guard dragOrigin == nil else { pendingFollow = true; return }
+            move(to: target, velocity: 0, autoFollow: true)
+        }
+    }
+
     private func settle(velocity: CGFloat) {
+        if pendingFollow {
+            pendingFollow = false
+            if items.contains(where: { $0.id == playingID }) { followPlayback(); return }
+        }
         let from = motion.presented
         move(to: (from + velocity * 0.22).rounded(), velocity: velocity)
     }
 
-    private func move(to target: CGFloat, velocity: CGFloat = 0) {
+    private func move(to target: CGFloat, velocity: CGFloat = 0, autoFollow: Bool = false) {
         let target = min(lastIndex, max(0, target))
-        let from = motion.presented
+        let from = dragOrigin != nil ? motion.presented : position
         motion.target = target
+        motion.suppressHaptics = autoFollow
         publish(target)
         if reduceMotion {
             follow(target)
             return
         }
         let distance = target - from
-        guard distance != 0 else { position = target; return }
+        guard abs(distance) > 0.001 else {
+            position = target
+            motion.rest(at: target)
+            return
+        }
+        if autoFollow {
+            // 切歌自动跟随：平滑缓入缓出曲线，时长随跨度自适应（0.52s ~ 0.78s），无过冲。
+            let duration = min(0.78, max(0.52, 0.44 + Double(abs(distance)) * 0.08))
+            withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: duration)) {
+                position = target
+            }
+            return
+        }
         // Critically damped, so the row never swings past its cover.
         let frequency: Double = abs(distance) > 4 ? 7 : 10
         let initial = max(-frequency, min(frequency, Double(velocity / distance)))
@@ -290,10 +321,11 @@ struct PlaylistCoverFlow: View {
         }
     }
 
-    private func publish(_ position: CGFloat) {
-        guard !items.isEmpty else { return }
-        let index = min(items.count - 1, max(0, Int(position.rounded())))
-        let id = items[index].id
+    private func publish(_ position: CGFloat, in sourceItems: [CoverFlowStripItem]? = nil) {
+        let list = sourceItems ?? items
+        guard !list.isEmpty else { return }
+        let index = min(list.count - 1, max(0, Int(position.rounded())))
+        let id = list[index].id
         if selectedIndex != index { selectedIndex = index }
         guard selection != id else { return }
         selection = id
@@ -324,6 +356,7 @@ private struct CoverFlowLiveCaption: View, Animatable {
 final class CoverFlowMotion {
     var presented: CGFloat = 0
     var target: CGFloat = 0
+    var suppressHaptics = false
     private var ticker = CoverFlowTicker()
     #if os(iOS)
     /// Made on first use; SwiftUI builds and drops many of these.
@@ -349,6 +382,7 @@ final class CoverFlowMotion {
 
     func tick(count: Int) {
         guard ticker.passes(presented, count: count) else { return }
+        guard !suppressHaptics else { return }
         #if os(iOS)
         // A fast coast keeps single clicks apart instead of one long buzz.
         let now = CACurrentMediaTime()

@@ -386,14 +386,14 @@ Android 和 iOS 启动时查询本仓库最新正式 Release。仅发现更高�
 - Android 由系统安装器确认覆盖安装。iOS 可下载 IPA 后分享给签名工具，也可直接将远程链接交给 TrollStore。应用内下载会核对文件长度及可用的 SHA-256 摘要，交给 TrollStore 的链接由它自行下载。
 - iOS 侧载使用同一个 IPA。普通证书重签时，请让签名工具按描述文件匹配权限，保留未授权的 CarPlay 权限可能导致安装失败。TrollStore 安装后也以系统实际授予的权限为准。可在「设置 → 播放器 → CarPlay」查看状态。
 
-## 本分支：5.5
+## 本分支：5.6
 
-Antunes 5.5 发布分支，也是仓库默认分支。分支里放两样东西：
+Antunes 5.6 发布分支，也是仓库默认分支。分支里放两样东西：
 
 - **源码**：`Sources/`（iOS 与共享逻辑，Swift）、`android/`（Android 壳与同一份 `app.js` / `app.css` 界面）、`ios/`（Xcode 工程与配置）、`Scripts/package.sh`（一条命令出双端安装包）。按本文件「构建」一节即可重新出包。
-- **安装包**：`dist/Antunes-5.5.ipa`（iOS，构建号 72）、`dist/Antunes-5.5.apk`（Android，versionCode 55），与 Release 附件一致。
+- **安装包**：`dist/Antunes-5.6.ipa`（iOS，构建号 73）、`dist/Antunes-5.6.apk`（Android，versionCode 56），与 Release 附件一致。
 
-本版本聚焦播放控制条、离线下载与专辑封面体验：双端新增控制条左右滑动切歌、进度条美化、切歌按钮与实时歌词开关、专辑页动态封面及未登录下载到独立的「本地聚合」歌单；同时对齐本地聚合歌单的编辑与批量操作，重构「播放器与歌单风格」设置分区与默认值，并修复相似风格漫游与私人漫游的隔离问题。完整的新增、优化与修复说明见 [Release 5.5](https://github.com/Anyu1014/Antunes/releases/tag/5.5)。
+本版本聚焦播放器外观、车载体验与听歌时长上报：双端新增实体底栏和大图主页，补齐汽水音乐听歌时长同步；iOS 支持 CarPlay 滚动歌词与 QQ 音乐逐字歌词补全，Android 补全 Android Auto 播控图标，并优化板块默认配置、歌词切换锚定和横屏 Cover Flow 跟随播放。完整的新增与优化说明见 [Release 5.6](https://github.com/Anyu1014/Antunes/releases/tag/5.6)。
 
 ## 本分支：4.5
 

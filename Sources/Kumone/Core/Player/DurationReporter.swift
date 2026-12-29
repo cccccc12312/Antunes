@@ -133,6 +133,7 @@ final class DurationReporter {
     private var startReported = false
     private var qqReportedAny = false
     private var qishuiProgressReported = false
+    private var qishuiFinishReported = false
     private var sessionClosed = false
 
     private let worker = DurationReporterWorker()
@@ -300,9 +301,14 @@ final class DurationReporter {
 
     func flushAllPending() {
         for platform in Platform.allCases where isEnabled(for: platform) {
-            let creds = credentialsSnapshot(for: platform)
-            Task { await worker.flush(platform: platform, credentials: creds) }
+            flushPending(for: platform)
         }
+    }
+
+    func flushPending(for platform: Platform) {
+        guard isEnabled(for: platform) else { return }
+        let creds = credentialsSnapshot(for: platform)
+        Task { await worker.flush(platform: platform, credentials: creds) }
     }
 
     // MARK: - Segment Accounting
@@ -316,6 +322,7 @@ final class DurationReporter {
         startReported = false
         qqReportedAny = false
         qishuiProgressReported = false
+        qishuiFinishReported = false
         sessionClosed = false
     }
 
@@ -374,18 +381,21 @@ final class DurationReporter {
         let cappedPlayed = min(Int(accumulatedSeconds), cap)
         let segment = cappedPlayed - reportedSeconds
         let minimum = completed ? 1 : 5
-        guard segment >= minimum, cappedPlayed < 3 * 3600 else {
+        // 汽水播完切歌前若暂停已把整首秒数报满，segment=0 仍要补发一次
+        // audio_finish + player_metrics(finish)（每曲最多一次）。
+        let finishCatchUp = current.platform == .qishui && final && !qishuiFinishReported && cappedPlayed >= minimum
+        guard (segment >= minimum || finishCatchUp), cappedPlayed < 3 * 3600 else {
             if final { sessionClosed = true }
             return
         }
         let dailyAllowance = 24 * 3600 - DurationReporterStorage.dailyReportedSeconds(for: current.platform)
-        guard dailyAllowance > 0 else {
+        guard dailyAllowance > 0 || finishCatchUp else {
             reportedSeconds += segment
             if final { sessionClosed = true }
             return
         }
-        let reportSeconds = min(segment, dailyAllowance)
-        let cumulative = reportedSeconds + reportSeconds
+        let reportSeconds = max(0, min(segment, dailyAllowance))
+        let cumulative = max(cappedPlayed, reportedSeconds + reportSeconds)
         let isFirstQQ = current.platform == .qq && !qqReportedAny
         if current.platform == .qq { qqReportedAny = true }
 
@@ -414,7 +424,10 @@ final class DurationReporter {
             first: isFirstQQ
         )
         reportedSeconds += segment
-        if final { sessionClosed = true }
+        if final {
+            if current.platform == .qishui { qishuiFinishReported = true }
+            sessionClosed = true
+        }
         enqueueAndFlush(pending)
     }
 
@@ -549,6 +562,10 @@ private actor DurationReporterWorker {
     private var flushing: Set<DurationReporter.Platform> = []
     private var qqVkeyCache: [String: (vkey: String, at: TimeInterval)] = [:]
     private var qqVkeyCooldown: [String: TimeInterval] = [:]
+    private let qishuiSessionID = UUID().uuidString
+    private let qishuiLaunchUptime = ProcessInfo.processInfo.systemUptime
+    private var qishuiReportCount = 0
+    private var qishuiRetryTask: Task<Void, Never>?
 
     func enqueueAndFlush(_ segment: PendingSegment, credentials: [String: String]) async {
         var list = DurationReporterStorage.loadQueue(for: segment.platform)
@@ -604,18 +621,26 @@ private actor DurationReporterWorker {
             switch outcome {
             case .preSendFailed:
                 let attempts = segment.attemptCount + 1
-                let delay = Int64(min(60 * (1 << min(attempts - 1, 5)), 1800))
+                let delay: Int64
+                if platform == .qishui {
+                    delay = attempts <= 1 ? 10 : (attempts == 2 ? 30 : Int64(min(60 * (1 << min(attempts - 3, 5)), 1800)))
+                } else {
+                    delay = Int64(min(60 * (1 << min(attempts - 1, 5)), 1800))
+                }
                 segment.attempted = false
                 segment.attemptCount = attempts
                 segment.nextAttemptAt = now + delay
                 segment.queuedAt = now
                 if let idx = foundIndex { list[idx] = segment }
                 DurationReporterStorage.saveQueue(list, for: platform)
+                if platform == .qishui {
+                    scheduleQishuiRetry(afterSeconds: delay)
+                }
                 return
             case .accepted:
                 if let idx = foundIndex { list.remove(at: idx) }
                 DurationReporterStorage.saveQueue(list, for: platform)
-                if segment.kind == "duration" {
+                if segment.kind == "duration" && segment.seconds > 0 {
                     DurationReporterStorage.addDailyReportedSeconds(segment.seconds, for: platform)
                 }
             case .drop:
@@ -1280,29 +1305,66 @@ private actor DurationReporterWorker {
         return .accepted
     }
 
-    // MARK: - 3. Qishui (Slardar applog + played_media + recent/action)
+    // MARK: - 3. Qishui (PC 4.0.0 MCS applog + signed mcheck/action/played_media)
 
-    private func qishuiDeviceID() -> String {
-        DurationReporterStorage.persistedValue(forKey: "antunes.dr.qishuiDeviceID") {
-            let val = UInt64.random(in: 0..<10_000_000_000_000)
-            return String(format: "100000%013llu", val)
+    private static let qishuiFixedDeviceID = "3515564171222387"
+    private static let qishuiFixedInstallID = "3515564171226483"
+    private static let qishuiPCUserAgent = "LunaPC/4.0.0(604844871)"
+    private static let qishuiCronetUserAgent = "Cronet/TTNetVersion:992a646e 2026-06-12 QuicVersion:40cc763c 2025-07-01"
+    private static let qishuiSignerURLKey = "antunes.dr.qishuiSignerURL"
+    private static let qishuiSignerTokenKey = "antunes.dr.qishuiSignerToken"
+    private static let qishuiSignerFetchedAtKey = "antunes.dr.qishuiSignerURLFetchedAt"
+
+    private static func qishuiBuiltInSignerToken() -> String {
+        ["12a43d3b4a940156", "2721cf3070447090", "2954805fdf0cda29"].joined()
+    }
+
+    private func scheduleQishuiRetry(afterSeconds delay: Int64) {
+        qishuiRetryTask?.cancel()
+        qishuiRetryTask = Task {
+            try? await Task.sleep(nanoseconds: UInt64(max(1, delay)) * 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            await DurationReporter.shared.flushPending(for: .qishui)
         }
     }
 
-    private func qishuiCommonQuery(deviceID: String) -> String {
-        let installID = DurationReporterStorage.persistedValue(forKey: "antunes.dr.qishuiInstallID") {
-            String(1_000_000_000_000_000 + UInt64.random(in: 0..<9_000_000_000_000_000))
+    private func qishuiDeviceID() -> String {
+        let d = UserDefaults.standard
+        if d.string(forKey: "antunes.dr.qishuiDeviceID") != Self.qishuiFixedDeviceID {
+            d.set(Self.qishuiFixedDeviceID, forKey: "antunes.dr.qishuiDeviceID")
         }
+        return Self.qishuiFixedDeviceID
+    }
+
+    private func qishuiInstallID() -> String {
+        let d = UserDefaults.standard
+        if d.string(forKey: "antunes.dr.qishuiInstallID") != Self.qishuiFixedInstallID {
+            d.set(Self.qishuiFixedInstallID, forKey: "antunes.dr.qishuiInstallID")
+        }
+        return Self.qishuiFixedInstallID
+    }
+
+    private func qishuiLaunchDurationMS() -> Double {
+        max(0, ProcessInfo.processInfo.systemUptime - qishuiLaunchUptime) * 1000.0 + 1000.0
+    }
+
+    private func qishuiNextReportCount() -> Int {
+        qishuiReportCount += 1
+        return qishuiReportCount
+    }
+
+    private func qishuiCommonQuery(deviceID: String) -> String {
+        let installID = qishuiInstallID()
         let common: [String: String] = [
             "aid": "386088", "app_name": "luna_pc", "region": "cn",
             "geo_region": "cn", "os_region": "cn", "sim_region": "",
             "device_id": deviceID, "cdid": "", "iid": installID,
-            "version_name": "3.7.0", "version_code": "3.7.0",
+            "version_name": "4.0.0", "version_code": "40000000",
             "channel": "official", "build_mode": "master",
             "network_carrier": "", "ac": "wifi",
             "tz_name": TimeZone.current.identifier,
             "resolution": "", "device_platform": "windows",
-            "device_type": "Windows", "os_version": "Windows 10 Pro",
+            "device_type": "Windows", "os_version": "Windows 11 Home China",
             "fp": deviceID,
         ]
         return common.map { k, v in
@@ -1320,27 +1382,210 @@ private actor DurationReporterWorker {
         return cookie
     }
 
+    private static func qishuiResponseBodyOK(_ data: Data?) -> Bool {
+        guard let data, !data.isEmpty,
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return true
+        }
+        for key in ["status_code", "code", "err_code"] {
+            if let num = dict[key] as? NSNumber {
+                if num.intValue != 0 { return false }
+            } else if let str = dict[key] as? String, let val = Int(str) {
+                if val != 0 { return false }
+            }
+        }
+        return true
+    }
+
+    private func qishuiFillBuiltInTokenIfNeeded() -> Bool {
+        let d = UserDefaults.standard
+        if let existing = d.string(forKey: Self.qishuiSignerTokenKey), !existing.isEmpty {
+            return false
+        }
+        d.set(Self.qishuiBuiltInSignerToken(), forKey: Self.qishuiSignerTokenKey)
+        return true
+    }
+
+    private func qishuiRefreshSignerConfig(force: Bool, overwriteToken: Bool) async -> Bool {
+        let d = UserDefaults.standard
+        let now = Date().timeIntervalSince1970
+        if !force && now - d.double(forKey: Self.qishuiSignerFetchedAtKey) < 600 {
+            return qishuiFillBuiltInTokenIfNeeded()
+        }
+        d.set(now, forKey: Self.qishuiSignerFetchedAtKey)
+        let ts = Int64(now)
+
+        // 先取 main 最新 commit SHA，把不可变 SHA 路径的 raw / ghfast 源排到最前绕开 CDN 缓存。
+        var commitSHA = ""
+        if let shaURL = URL(string: "https://api.github.com/repos/AuqarX/coda-duration-tweak/commits/main?t=\(ts)") {
+            var shaReq = URLRequest(url: shaURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
+            shaReq.setValue("application/vnd.github.sha", forHTTPHeaderField: "Accept")
+            shaReq.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+            shaReq.setValue("CodaDurationTweak", forHTTPHeaderField: "User-Agent")
+            let (shaData, shaStatus, shaErr) = await Self.ephemeralRequest(.qishui, shaReq)
+            if shaErr == nil, shaStatus == 200, let shaData, !shaData.isEmpty, shaData.count <= 128,
+               let raw = String(data: shaData, encoding: .utf8) {
+                let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                let hexSet = CharacterSet(charactersIn: "0123456789abcdefABCDEF")
+                if text.count == 40 && text.unicodeScalars.allSatisfy({ hexSet.contains($0) }) {
+                    commitSHA = text.lowercased()
+                }
+            }
+        }
+
+        var sources: [String] = []
+        if !commitSHA.isEmpty {
+            sources.append("https://raw.githubusercontent.com/AuqarX/coda-duration-tweak/\(commitSHA)/signer-url.txt")
+            sources.append("https://ghfast.top/https://raw.githubusercontent.com/AuqarX/coda-duration-tweak/\(commitSHA)/signer-url.txt")
+        }
+        sources.append("https://api.github.com/repos/AuqarX/coda-duration-tweak/contents/signer-url.txt?ref=main&t=\(ts)")
+        sources.append("https://raw.githubusercontent.com/AuqarX/coda-duration-tweak/main/signer-url.txt?t=\(ts)")
+        sources.append("https://ghfast.top/https://raw.githubusercontent.com/AuqarX/coda-duration-tweak/main/signer-url.txt?t=\(ts)")
+
+        var matchedHost = ""
+        var matchedFields: [String]? = nil
+        for src in sources {
+            guard let sourceURL = URL(string: src) else { continue }
+            var req = URLRequest(url: sourceURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+            req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+            req.setValue("CodaDurationTweak", forHTTPHeaderField: "User-Agent")
+            if sourceURL.host?.lowercased() == "api.github.com" {
+                req.setValue("application/vnd.github.raw+json", forHTTPHeaderField: "Accept")
+            }
+            let (data, status, err) = await Self.ephemeralRequest(.qishui, req)
+            guard err == nil, status == 200, let data, !data.isEmpty, data.count <= 512,
+                  let text = String(data: data, encoding: .utf8) else { continue }
+            let fields = text.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
+            guard let candidate = fields.first, let url = URL(string: candidate),
+                  url.scheme?.lowercased() == "https",
+                  let host = url.host?.lowercased(),
+                  host.hasSuffix(".run.pinggy-free.link") || host.hasSuffix(".pinggy.link"),
+                  url.user == nil, url.password == nil, url.port == nil,
+                  url.path.isEmpty || url.path == "/" else { continue }
+            matchedHost = host
+            matchedFields = fields
+            break
+        }
+
+        guard let fields = matchedFields else {
+            return qishuiFillBuiltInTokenIfNeeded()
+        }
+        var changed = false
+        let clean = "https://\(matchedHost)"
+        if d.string(forKey: Self.qishuiSignerURLKey) != clean {
+            d.set(clean, forKey: Self.qishuiSignerURLKey)
+            changed = true
+        }
+        if fields.count > 1 {
+            let remoteToken = fields[1]
+            let tokenSet = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
+            let tokenOK = remoteToken.count >= 16 && remoteToken.count <= 128
+                && remoteToken.unicodeScalars.allSatisfy { tokenSet.contains($0) }
+            if tokenOK {
+                let oldToken = d.string(forKey: Self.qishuiSignerTokenKey) ?? ""
+                if remoteToken != oldToken && (overwriteToken || oldToken.isEmpty) {
+                    d.set(remoteToken, forKey: Self.qishuiSignerTokenKey)
+                    changed = true
+                }
+            }
+        }
+        if qishuiFillBuiltInTokenIfNeeded() { changed = true }
+        return changed
+    }
+
+    private func qishuiApplySignature(to request: inout URLRequest, bodyData: Data, allowRefresh: Bool, retried: Bool) async -> Bool {
+        let d = UserDefaults.standard
+        var base = (d.string(forKey: Self.qishuiSignerURLKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let token = d.string(forKey: Self.qishuiSignerTokenKey) ?? ""
+        if (base.isEmpty || token.isEmpty), !retried, allowRefresh {
+            _ = await qishuiRefreshSignerConfig(force: true, overwriteToken: false)
+            return await qishuiApplySignature(to: &request, bodyData: bodyData, allowRefresh: allowRefresh, retried: true)
+        }
+        guard !base.isEmpty, !token.isEmpty else { return false }
+        while base.hasSuffix("/") { base.removeLast() }
+        let bodyStr = String(data: bodyData, encoding: .utf8) ?? ""
+        let payload: [String: Any] = [
+            "url": request.url?.absoluteString ?? "",
+            "ua": request.value(forHTTPHeaderField: "User-Agent") ?? "",
+            "body": bodyStr,
+            "deviceId": qishuiDeviceID(),
+        ]
+        guard let signURL = URL(string: "\(base)/sign"),
+              let payloadData = try? JSONSerialization.data(withJSONObject: payload) else { return false }
+        var signReq = URLRequest(url: signURL)
+        signReq.httpMethod = "POST"
+        signReq.timeoutInterval = allowRefresh ? 20 : 8
+        signReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        signReq.setValue(token, forHTTPHeaderField: "x-signer-token")
+        signReq.httpBody = payloadData
+
+        let (data, status, err) = await Self.ephemeralRequest(.qishui, signReq)
+        let parsed = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let headers = parsed?["headers"] as? [String: Any]
+        let helios = headers?["X-Helios"] as? String ?? ""
+        let medusa = headers?["X-Medusa"] as? String ?? ""
+        if err != nil || status != 200 || helios.isEmpty || medusa.isEmpty {
+            if allowRefresh, !retried, await qishuiRefreshSignerConfig(force: true, overwriteToken: true) {
+                return await qishuiApplySignature(to: &request, bodyData: bodyData, allowRefresh: allowRefresh, retried: true)
+            }
+            return false
+        }
+        if let headers {
+            for (name, val) in headers {
+                if let strVal = val as? String {
+                    request.setValue(strVal, forHTTPHeaderField: name)
+                }
+            }
+        }
+        return true
+    }
+
     private func sendQishuiSegment(segment: PendingSegment, credentials: [String: String]) async -> SendOutcome {
         let cookieHeader = qishuiCookieHeader(credentials)
         let userID = credentials["userid"] ?? credentials["user_id"] ?? ""
         guard !cookieHeader.isEmpty || !userID.isEmpty else { return .preSendFailed }
 
         let deviceID = qishuiDeviceID()
-        let events = qishuiEvents(for: segment)
-        let body: [String: Any] = ["ev_type": "batch", "list": events]
-        guard let bodyData = try? JSONSerialization.data(withJSONObject: body) else { return .drop }
-
-        var urlStr = "https://mcs.zijieapi.com/v1/json?aid=386088&device_id=\(deviceID)"
-        if !userID.isEmpty, let enc = userID.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-            urlStr += "&user_id=\(enc)"
-        }
-        guard let url = URL(string: urlStr) else { return .drop }
+        let isPlaying = segment.kind != "duration" || !segment.final
+        let custom: [String: Any] = [
+            "pc_channel": "official", "scale_factor": 1.5,
+            "readable_os_version": "10",
+            "is_playing": isPlaying, "is_background": 0,
+            "background_type": "foreground",
+            "user_login_status": 1, "user_vip_status": 1,
+            "network_type": "", "os_arch": "x64",
+            "pc_channel_vip_buy_qualification": 1,
+            "auto_startup": 0,
+            "running_duration": Int64(qishuiLaunchDurationMS() / 1000.0),
+        ]
+        let customJSON = (try? JSONSerialization.data(withJSONObject: custom))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        let body: [String: Any] = [
+            "caller": "luna.desktop.client",
+            "user": [
+                "user_unique_id": deviceID, "user_type": 12,
+                "user_id": userID,
+                "user_is_auth": true, "user_is_login": true,
+                "device_id": deviceID,
+            ],
+            "header": [
+                "app_id": 386088, "app_channel": "master",
+                "channel": "master", "pc_channel": "official",
+                "app_version": "4.0.0", "os_name": "windows",
+                "os_version": "10.0.22631",
+                "resolution": "1707x1067",
+                "custom": customJSON,
+            ],
+            "events": qishuiEvents(for: segment),
+        ]
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: body),
+              let url = URL(string: "https://mcs.zijieapi.com/v1/json") else { return .drop }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.timeoutInterval = 20
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(Self.qishuiCronetUserAgent, forHTTPHeaderField: "User-Agent")
         req.setValue(Self.md5Hex(bodyData, uppercase: true), forHTTPHeaderField: "X-SS-STUB")
-        if !cookieHeader.isEmpty { req.setValue(cookieHeader, forHTTPHeaderField: "Cookie") }
         req.httpBody = bodyData
 
         let (_, status, err) = await Self.ephemeralRequest(.qishui, req)
@@ -1348,44 +1593,80 @@ private actor DurationReporterWorker {
         guard (200..<300).contains(status) else { return .drop }
 
         let query = qishuiCommonQuery(deviceID: deviceID)
-        if segment.kind == "start" && !cookieHeader.isEmpty {
-            // Recently played
-            if let rURL = URL(string: "https://api.qishui.com/luna/me/recently-played?\(query)"),
+        if segment.kind == "start" {
+            if !cookieHeader.isEmpty,
+               let rURL = URL(string: "https://api.qishui.com/luna/me/recently-played?\(query)"),
                let rData = try? JSONSerialization.data(withJSONObject: ["track_ids": [segment.qishuiTrackID]]) {
                 var rReq = URLRequest(url: rURL)
                 rReq.httpMethod = "POST"
                 rReq.timeoutInterval = 20
                 rReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                rReq.setValue("LunaPC/3.7.0(official)", forHTTPHeaderField: "User-Agent")
+                rReq.setValue(Self.qishuiPCUserAgent, forHTTPHeaderField: "User-Agent")
                 rReq.setValue("https://www.qishui.com/", forHTTPHeaderField: "Referer")
                 rReq.setValue(Self.md5Hex(rData, uppercase: true), forHTTPHeaderField: "X-SS-STUB")
                 rReq.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
                 rReq.httpBody = rData
                 _ = await Self.ephemeralRequest(.qishui, rReq)
             }
-            // Play count action
-            if let aURL = URL(string: "https://api.qishui.com/luna/pc/action?\(query)"),
-               let aData = try? JSONSerialization.data(withJSONObject: [
-                   "actions": [[
-                       "action_type": "play", "item_type": "track", "item_id": segment.qishuiTrackID,
-                       "scene_name": "feed", "queue_type": "feed", "sub_queue_type": "",
-                       "is_collected": false, "need_report_feed": false,
-                       "feed_request_id": "", "is_listen_video": false,
-                   ]]
+            // 开播前非阻塞 mcheck 试探（PC 4.0.0），失败直接跳过，不拖累主链路。
+            if let mURL = URL(string: "https://api.qishui.com/luna/pc/mcheck?\(query)"),
+               let mData = try? JSONSerialization.data(withJSONObject: [
+                   "media_list": [[
+                       "type": "track",
+                       "id": segment.qishuiTrackID,
+                       "play_count": ["600": 0, "3600": 0, "86400": 0],
+                       "attr": ["duration": max(0, segment.duration) * 1000],
+                   ]],
+                   "scene": 1,
+                   "scene_name": "track_reco",
+                   "queue_type": "daily_mix",
                ]) {
-                var aReq = URLRequest(url: aURL)
-                aReq.httpMethod = "POST"
-                aReq.timeoutInterval = 20
-                aReq.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-                aReq.setValue("LunaPC/3.7.0(official)", forHTTPHeaderField: "User-Agent")
-                aReq.setValue(Self.md5Hex(aData, uppercase: true), forHTTPHeaderField: "X-SS-STUB")
-                aReq.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
-                aReq.httpBody = aData
-                _ = await Self.ephemeralRequest(.qishui, aReq)
+                var mReq = URLRequest(url: mURL)
+                mReq.httpMethod = "POST"
+                mReq.timeoutInterval = 8
+                mReq.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+                mReq.setValue(Self.qishuiPCUserAgent, forHTTPHeaderField: "User-Agent")
+                mReq.setValue("foreground", forHTTPHeaderField: "x-luna-background-type")
+                mReq.setValue("0", forHTTPHeaderField: "x-luna-is-background-req")
+                mReq.setValue("1", forHTTPHeaderField: "x-luna-is-local-user")
+                mReq.setValue(Self.md5Hex(mData, uppercase: true), forHTTPHeaderField: "X-SS-STUB")
+                if await qishuiApplySignature(to: &mReq, bodyData: mData, allowRefresh: false, retried: false) {
+                    if !cookieHeader.isEmpty { mReq.setValue(cookieHeader, forHTTPHeaderField: "Cookie") }
+                    mReq.httpBody = mData
+                    _ = await Self.ephemeralRequest(.qishui, mReq)
+                }
             }
-        } else if segment.kind == "duration" {
+            // 播放计数通道（签名必选，被拒或取签失败留待补）。
+            guard let aURL = URL(string: "https://api.qishui.com/luna/pc/action?\(query)"),
+                  let aData = try? JSONSerialization.data(withJSONObject: [
+                      "actions": [[
+                          "action_type": "play", "item_type": "track", "item_id": segment.qishuiTrackID,
+                          "scene_name": "track_reco", "queue_type": "daily_mix", "sub_queue_type": "",
+                          "is_collected": false, "need_report_feed": false,
+                          "feed_request_id": "", "is_listen_video": false,
+                      ]]
+                  ]) else { return .preSendFailed }
+            var aReq = URLRequest(url: aURL)
+            aReq.httpMethod = "POST"
+            aReq.timeoutInterval = 20
+            aReq.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            aReq.setValue(Self.qishuiPCUserAgent, forHTTPHeaderField: "User-Agent")
+            aReq.setValue(Self.md5Hex(aData, uppercase: true), forHTTPHeaderField: "X-SS-STUB")
+            guard await qishuiApplySignature(to: &aReq, bodyData: aData, allowRefresh: true, retried: false) else {
+                return .preSendFailed
+            }
+            if !cookieHeader.isEmpty { aReq.setValue(cookieHeader, forHTTPHeaderField: "Cookie") }
+            aReq.httpBody = aData
+            let (aRespData, aStatus, aErr) = await Self.ephemeralRequest(.qishui, aReq)
+            if aErr != nil || !(200..<300).contains(aStatus) || !Self.qishuiResponseBodyOK(aRespData) {
+                return .preSendFailed
+            }
+        } else if segment.kind == "duration" && segment.seconds > 0 {
             let cumulative = segment.cumulativeSeconds > 0 ? segment.cumulativeSeconds : segment.seconds
-            if cumulative > 0, let fURL = URL(string: "https://api.qishui.com/luna/pc/feed/song-tab?\(query)") {
+            if cumulative > 0 {
+                guard let fURL = URL(string: "https://api.qishui.com/luna/pc/feed/song-tab?\(query)") else {
+                    return .preSendFailed
+                }
                 let d = UserDefaults.standard
                 let feedCount = d.integer(forKey: "antunes.dr.qishuiFeedCount") + 1
                 d.set(feedCount, forKey: "antunes.dr.qishuiFeedCount")
@@ -1401,45 +1682,73 @@ private actor DurationReporterWorker {
                     "is_did_first_request": false,
                     "feed_counts": ["mix_session_count": feedCount],
                 ]
-                if let fData = try? JSONSerialization.data(withJSONObject: feedBody) {
-                    var fReq = URLRequest(url: fURL)
-                    fReq.httpMethod = "POST"
-                    fReq.timeoutInterval = 20
-                    fReq.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-                    fReq.setValue("LunaPC/3.7.0(official)", forHTTPHeaderField: "User-Agent")
-                    fReq.setValue("foreground", forHTTPHeaderField: "x-luna-background-type")
-                    fReq.setValue("0", forHTTPHeaderField: "x-luna-is-background-req")
-                    fReq.setValue("1", forHTTPHeaderField: "x-luna-is-local-user")
-                    fReq.setValue(Self.md5Hex(fData, uppercase: true), forHTTPHeaderField: "X-SS-STUB")
-                    if !cookieHeader.isEmpty { fReq.setValue(cookieHeader, forHTTPHeaderField: "Cookie") }
-                    fReq.httpBody = fData
-                    _ = await Self.ephemeralRequest(.qishui, fReq)
+                guard let fData = try? JSONSerialization.data(withJSONObject: feedBody) else {
+                    return .preSendFailed
+                }
+                var fReq = URLRequest(url: fURL)
+                fReq.httpMethod = "POST"
+                fReq.timeoutInterval = 20
+                fReq.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+                fReq.setValue(Self.qishuiPCUserAgent, forHTTPHeaderField: "User-Agent")
+                fReq.setValue("foreground", forHTTPHeaderField: "x-luna-background-type")
+                fReq.setValue("0", forHTTPHeaderField: "x-luna-is-background-req")
+                fReq.setValue("1", forHTTPHeaderField: "x-luna-is-local-user")
+                fReq.setValue(Self.md5Hex(fData, uppercase: true), forHTTPHeaderField: "X-SS-STUB")
+                guard await qishuiApplySignature(to: &fReq, bodyData: fData, allowRefresh: true, retried: false) else {
+                    return .preSendFailed
+                }
+                if !cookieHeader.isEmpty { fReq.setValue(cookieHeader, forHTTPHeaderField: "Cookie") }
+                fReq.httpBody = fData
+                let (fRespData, fStatus, fErr) = await Self.ephemeralRequest(.qishui, fReq)
+                if fErr != nil || !(200..<300).contains(fStatus) || !Self.qishuiResponseBodyOK(fRespData) {
+                    return .preSendFailed
                 }
             }
         }
         return .accepted
     }
 
+    private func qishuiMediaParams(trackID: String) -> [String: Any] {
+        [
+            "group_type": "track", "group_id": trackID,
+            "media_type": "track", "scene_name": "track_reco",
+            "page": "track_reco", "queue_type": "daily_mix",
+            "is_red_collected": 0, "media_start_play_mode": "loop",
+            "play_action_type": "next", "risk_result": 0,
+            "is_preview": 0, "track_quality": "highest",
+            "user_selected_quality": "highest",
+        ]
+    }
+
     private func qishuiEvents(for segment: PendingSegment) -> [[String: Any]] {
         let now = Int64(Date().timeIntervalSince1970)
         func makeEvent(_ name: String, params: [String: Any]) -> [String: Any] {
-            let json = (try? JSONSerialization.data(withJSONObject: params))
+            var full = params
+            if full["report_count"] == nil { full["report_count"] = qishuiNextReportCount() }
+            if full["duration_from_launch"] == nil { full["duration_from_launch"] = qishuiLaunchDurationMS() }
+            let json = (try? JSONSerialization.data(withJSONObject: full))
                 .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
             return ["event": name, "params": json, "time": now]
         }
-        let base: [String: Any] = ["group_type": "track", "group_id": segment.qishuiTrackID, "media_type": "track"]
+        let base = qishuiMediaParams(trackID: segment.qishuiTrackID)
         if segment.kind == "start" {
             return [makeEvent("audio_play", params: base)]
         }
         if segment.kind == "progress" {
             var p = base
             p["type"] = "progressed"
+            p["engine_version"] = "v4"
+            p["enable_disk_cache"] = 1
+            p["enable_player_precreate"] = 1
+            p["session_id"] = qishuiSessionID
             p["extra_data"] = String(segment.progress)
             p["duration"] = max(0, segment.duration)
             return [makeEvent("player_metrics", params: p)]
         }
         let status = segment.completed ? "finished" : (segment.final ? "next" : "pause")
-        let playedMS = max(0, segment.seconds) * 1000
+        let segmentMS = max(0, segment.seconds) * 1000
+        let cumulativeSec = max(segment.cumulativeSeconds, max(0, segment.seconds))
+        let playedMS = cumulativeSec * 1000
         let totalMS = max(Double(segment.duration) * 1000.0, 1.0)
         let pct = min(max(Double(playedMS) / totalMS, 0.0), 1.0)
         var over = base
@@ -1460,10 +1769,23 @@ private actor DurationReporterWorker {
             var metric = base
             metric["type"] = "finish"
             metric["engine_version"] = "v4"
+            metric["enable_disk_cache"] = 1
+            metric["enable_player_precreate"] = 1
+            metric["session_id"] = qishuiSessionID
             metric["cost"] = playedMS
             metric["duration"] = max(0, segment.duration)
             metric["extra_data"] = ""
             events.append(makeEvent("player_metrics", params: metric))
+        }
+        if segment.seconds > 0 {
+            let nowMS = Int64(Date().timeIntervalSince1970 * 1000.0)
+            events.append(makeEvent("usage_statistics", params: [
+                "type": "tick",
+                "datetime": String(nowMS),
+                "foreground_duration": segmentMS,
+                "background_duration": 0,
+                "duration": segmentMS,
+            ]))
         }
         return events
     }

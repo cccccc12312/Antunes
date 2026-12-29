@@ -282,6 +282,30 @@ enum FallbackLyricsService {
 
     // MARK: - 1. NetEase Catalog Match
 
+    static func wordTimingForQQ(_ track: Track) async -> String? {
+        let meta = cleanMeta(title: track.name, artist: track.artistNames)
+        guard !meta.title.isEmpty, !meta.artist.isEmpty else { return nil }
+        let query = meta.title + " " + meta.artist
+        guard let hits = try? await MusicAPI.search(query, type: .songs, limit: 8, useActivePlatform: false).songs else { return nil }
+        let edition = #"(?i)live|现场|伴奏|纯音乐|remix|dj|翻唱|cover"#
+        func version(_ name: String) -> String {
+            guard let range = name.range(of: edition, options: .regularExpression) else { return "" }
+            return name[range].lowercased()
+        }
+        let artist = normalize(meta.artist)
+        let title = normalize(meta.title)
+        let variant = version(meta.title)
+        let matches = hits.filter { hit in
+            let name = normalize(hit.artistNames)
+            return hit.id > 0 && !artist.isEmpty && !name.isEmpty && !title.isEmpty &&
+                normalize(hit.name) == title && version(hit.name) == variant &&
+                (artist.contains(name) || name.contains(artist)) &&
+                (track.duration <= 5 || hit.duration <= 5 || abs(hit.duration - track.duration) <= 3)
+        }
+        guard let hit = matches.min(by: { abs($0.duration - track.duration) < abs($1.duration - track.duration) }) else { return nil }
+        return try? await MusicAPI.lyric(id: hit.id).yrc?.lyric
+    }
+
     private static func matchNetease(title: String, artist: String, durationSec: TimeInterval, excludeID: Int) async -> LyricResponse? {
         let keyword = artist.isEmpty ? title : "\(title) \(artist)"
         guard var comps = URLComponents(string: "https://music.163.com/api/search/get/web") else { return nil }

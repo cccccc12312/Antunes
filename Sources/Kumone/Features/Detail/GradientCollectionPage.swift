@@ -221,6 +221,20 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
         return coverFlowItems.firstIndex { $0.id == key }
     }
 
+    // 只改变封面展示顺序。点击仍按原歌单 ID 回查，未入队的歌曲保留原有相对顺序。
+    private var orderedCovers: [CoverFlowStripItem] {
+        guard player.shuffleEnabled, coverFlowCurrentIndex != nil else { return coverFlowItems }
+        var byID = Dictionary(grouping: coverFlowItems, by: { $0.id })
+        var result: [CoverFlowStripItem] = []
+        for track in player.activeQueue {
+            if let matches = byID.removeValue(forKey: String(track.id)) {
+                result.append(contentsOf: matches)
+            }
+        }
+        result.append(contentsOf: coverFlowItems.filter { byID[$0.id] != nil })
+        return result
+    }
+
     private var heroAccent: Color { portraitSquareCover ? (palette.heroAccent ?? palette.secondary) : palette.secondary }
     private var coverHeight: CGFloat { min(max(260, width), 520) }
     private var hasFlow: Bool { style == .flow && palette.flowEdges.count == 4 }
@@ -255,8 +269,8 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
                 // 下方给播放控制器留出的高度通过 bottomInset 交给几何计算，
                 // 这样封面、反光和标题不会被底栏压住。
                 GeometryReader { proxy in
-                    PlaylistCoverFlow(items: coverFlowItems,
-                                      initialID: coverFlowItems.first?.id,
+                    PlaylistCoverFlow(items: orderedCovers,
+                                      playingID: player.currentTrack.map { String($0.id) },
                                       // Safari 的安全区已包括播放条和板块栏，只有自绘底栏需要额外让位。
                                       bottomInset: proxy.safeAreaInsets.bottom + (usesSafariBottomBar ? 0 : 92),
                                       topInset: usesSafariBottomBar ? max(64, proxy.safeAreaInsets.top) : 64,
@@ -571,7 +585,15 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
             .allowsHitTesting(canLocateCurrent)
             .accessibilityIdentifier("collection-locate-current")
         }
-        Button(action: shuffle) {
+        Button {
+            if showsCoverFlow, coverFlowCurrentIndex != nil,
+               player.queue.count == coverFlowItems.count,
+               zip(player.queue, coverFlowItems).allSatisfy({ String($0.0.id) == $0.1.id }) {
+                player.toggleShuffle()
+            } else {
+                shuffle()
+            }
+        } label: {
             Label("随机播放", systemImage: "shuffle")
         }
         .labelStyle(.iconOnly)

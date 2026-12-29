@@ -48,6 +48,7 @@ public final class CarPlayConnector: NSObject {
 
     // MARK: - State
 
+    private weak var carWindow: UIWindow?
     private weak var connectedController: CPInterfaceController?
     private weak var interfaceController: CPInterfaceController?
     private var tabBar: CPTabBarTemplate?
@@ -63,12 +64,7 @@ public final class CarPlayConnector: NSObject {
     private var loadGeneration = 0
 
     // MARK: - Now Playing buttons
-    // like is created once in didConnect and cached, because its visual state is
-    // driven by mutable properties (isSelected / isEnabled). shuffle and repeat instead carry
-    // their state in the button *image*, and CPNowPlayingImageButton's image is immutable, so
-    // those two are rebuilt from scratch on every refresh.
-    private var likeButton: CPNowPlayingAddToLibraryButton?
-    private var dislikeButton: CPNowPlayingImageButton?
+    private var controlsInstalled = false
 
     override init() {
         super.init()
@@ -77,7 +73,8 @@ public final class CarPlayConnector: NSObject {
     // MARK: - Lifecycle
 
     /// Called when the CarPlay scene connects. Builds the root template and kicks off data loading.
-    public func didConnect(interfaceController: CPInterfaceController) {
+    public func didConnect(interfaceController: CPInterfaceController, window: UIWindow? = nil) {
+        carWindow = window
         CarPlayAccess.shared.confirmConnection()
         connectedController = interfaceController
         applyPreference(UserDefaults.standard.bool(forKey: "carPlayEnabled"))
@@ -102,6 +99,7 @@ public final class CarPlayConnector: NSObject {
 
     private func activate(_ interfaceController: CPInterfaceController) {
         self.interfaceController = interfaceController
+        NowPlayingManager.shared.setCarLyricsWindow(carWindow, active: true)
         content = CarPlayContentStore()
         cancellables.removeAll()
 
@@ -142,33 +140,23 @@ public final class CarPlayConnector: NSObject {
             .sink { [weak self] _ in self?.rebuildAllTabs() }
             .store(in: &cancellables)
 
-        // FM mode toggle → flips the FM tab action button between "Start Roaming" and "Next", and shows/hides the dislike button on Now Playing.
-        PlayerService.shared.$isFMMode
-            .dropFirst()
-            .removeDuplicates()
-            .sink { [weak self] _ in
-                self?.refreshNowPlayingButtons()
-                self?.updateFMTab()
-            }
-            .store(in: &cancellables)
+        // @Published 在赋值前发出通知，回到主队列后再读取最新图标状态。
+        let player = PlayerService.shared
+        Publishers.MergeMany([
+            player.$currentTrack.map { _ in () }.eraseToAnyPublisher(),
+            player.$shuffleEnabled.map { _ in () }.eraseToAnyPublisher(),
+            player.$repeatMode.map { _ in () }.eraseToAnyPublisher(),
+            player.$isFMMode.map { _ in () }.eraseToAnyPublisher(),
+            player.$styleRadio.map { _ in () }.eraseToAnyPublisher(),
+            AccountStore.shared.$likedTrackIDs.map { _ in () }.eraseToAnyPublisher(),
+            qq.$likedTrackIDs.map { _ in () }.eraseToAnyPublisher()
+        ])
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] _ in self?.refreshNowPlayingButtons() }
+        .store(in: &cancellables)
 
-        // Shuffle / repeat changes → rebuild those two buttons so their icons reflect the new mode.
-        // They can be toggled from the phone, the App UI or CarPlay itself, so CarPlay can't assume
-        // it is the only mutator and has to follow the published state.
-        PlayerService.shared.$shuffleEnabled
-            .dropFirst()
-            .removeDuplicates()
-            .sink { [weak self] _ in
-                self?.refreshNowPlayingButtons()
-            }
-            .store(in: &cancellables)
-
-        PlayerService.shared.$repeatMode
-            .dropFirst()
-            .removeDuplicates()
-            .sink { [weak self] _ in
-                self?.refreshNowPlayingButtons()
-            }
+        player.$isFMMode.removeDuplicates().dropFirst().receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.updateFMTab() }
             .store(in: &cancellables)
 
         // Subscribe to isPlaying in addition to isFMMode: the action button label
@@ -187,26 +175,6 @@ public final class CarPlayConnector: NSObject {
             }
             .store(in: &cancellables)
 
-        // Current track changes → sync the Now Playing "like" button's selected state.
-        PlayerService.shared.$currentTrack
-            .removeDuplicates(by: { $0?.id == $1?.id })
-            .sink { [weak self] track in
-                guard let self else { return }
-                let liked = track.map { AccountStore.shared.isLiked($0) } ?? false
-                self.likeButton?.isSelected = liked
-            }
-            .store(in: &cancellables)
-
-        // Liked-IDs changes (user toggled like somewhere else in the UI) → keep the Now Playing "like" button in sync.
-        AccountStore.shared.$likedTrackIDs
-            .sink { [weak self] _ in
-                guard let self,
-                      let track = PlayerService.shared.currentTrack else { return }
-                self.likeButton?.isSelected = AccountStore.shared.isLiked(track)
-            }
-            .store(in: &cancellables)
-
-        let player = PlayerService.shared
         Publishers.MergeMany([
             player.$queue.map { _ in () }.eraseToAnyPublisher(),
             player.$shuffledQueue.map { _ in () }.eraseToAnyPublisher(),
@@ -246,18 +214,19 @@ public final class CarPlayConnector: NSObject {
     public func didDisconnect(interfaceController: CPInterfaceController) {
         guard connectedController === interfaceController else { return }
         connectedController = nil
+        carWindow = nil
         clearSession()
     }
 
     private func clearSession() {
-        if likeButton != nil {
+        NowPlayingManager.shared.setCarLyricsWindow(nil, active: false)
+        if controlsInstalled {
             let now = CPNowPlayingTemplate.shared
             now.remove(self)
             now.isUpNextButtonEnabled = false
             now.isAlbumArtistButtonEnabled = false
             now.updateNowPlayingButtons([])
-            likeButton = nil
-            dislikeButton = nil
+            controlsInstalled = false
         }
         cancellables.removeAll()
         loadGeneration += 1
@@ -304,84 +273,41 @@ public final class CarPlayConnector: NSObject {
 
     // MARK: - Now Playing button configuration
 
-    /// Creates and caches the like / dislike buttons in didConnect, wires up the queue and
-    /// album-artist controls, then installs the button row on CPNowPlayingTemplate.
-    /// - like (CPNowPlayingAddToLibraryButton): always shown, mirrors the App's global LikeButton.
-    /// - dislike (CPNowPlayingImageButton): only shown while in FM mode, mirroring the trash button in the App's FMView.
-    /// - shuffle / repeat: only shown outside FM mode, where the queue is fixed and reorderable.
-    ///   FM has no queue to shuffle or loop, so showing them there would be dead controls.
     private func configureNowPlayingButtons() {
-        let nowPlaying = CPNowPlayingTemplate.shared
-
-        // Up Next: CarPlay leaves this button dead unless the app both enables it and pushes its
-        // own template from the observer callback below.
-        nowPlaying.isUpNextButtonEnabled = true
-        nowPlaying.upNextTitle = String(localized: "播放队列")
-        nowPlaying.isAlbumArtistButtonEnabled = true
-        nowPlaying.add(self)
-
-        // "Like" button — uses the system's "add to library" styled button.
-        let like = CPNowPlayingAddToLibraryButton(handler: { _ in
-            guard let track = PlayerService.shared.currentTrack else { return }
-            Task { await AccountStore.shared.toggleLike(track: track, chooseAccount: false) }
-        })
-        like.isEnabled = true
-        like.isSelected = PlayerService.shared.currentTrack
-            .map { AccountStore.shared.isLiked($0) } ?? false
-        self.likeButton = like
-
-        // "Dislike" button — custom SF Symbol icon, only shown and enabled while FM mode is on.
-        let dislike = CPNowPlayingImageButton(
-            image: UIImage(systemName: "hand.thumbsdown.fill")!,
-            handler: { _ in PlayerService.shared.fmTrash() }
-        )
-        dislike.isEnabled = PlayerService.shared.isFMMode
-        self.dislikeButton = dislike
-
+        let now = CPNowPlayingTemplate.shared
+        now.isUpNextButtonEnabled = false
+        now.isAlbumArtistButtonEnabled = true
+        now.add(self)
+        controlsInstalled = true
         refreshNowPlayingButtons()
     }
 
-    /// Recomputes the whole Now Playing button row from current player state.
     private func refreshNowPlayingButtons() {
-        guard let likeButton, let dislikeButton else { return }
+        guard controlsInstalled else { return }
         let player = PlayerService.shared
-        let isFMMode = player.isFMMode
-
-        dislikeButton.isEnabled = isFMMode
-
-        var buttons: [CPNowPlayingButton] = [likeButton]
-        if isFMMode {
-            buttons.append(dislikeButton)
-        } else {
-            buttons.append(makeShuffleButton(enabled: player.shuffleEnabled))
-            buttons.append(makeRepeatButton(mode: player.repeatMode))
+        let liked = player.currentTrack.map { AccountStore.shared.isLiked($0) } ?? false
+        let favorite = CPNowPlayingImageButton(image: nowPlayingGlyph(liked ? "heart.fill" : "heart", active: liked)) { [weak self] _ in
+            guard let track = PlayerService.shared.currentTrack else { return }
+            Task { @MainActor in
+                await AccountStore.shared.toggleLike(track: track, chooseAccount: false)
+                self?.refreshNowPlayingButtons()
+            }
         }
-
-        CPNowPlayingTemplate.shared.updateNowPlayingButtons(buttons)
-    }
-
-    /// A tinted `shuffle` glyph — red when shuffle is on, muted when off.
-    /// The tint has to be baked into the image (`.alwaysOriginal`) because
-    /// CPNowPlayingImageButton exposes no selected/tint state of its own.
-    private func makeShuffleButton(enabled: Bool) -> CPNowPlayingImageButton {
-        let image = nowPlayingGlyph("shuffle", active: enabled)
-        return CPNowPlayingImageButton(image: image) { _ in
-            PlayerService.shared.toggleShuffle()
+        favorite.isEnabled = player.currentTrack != nil
+        let symbol = player.shuffleEnabled ? "shuffle" : (player.repeatMode == .one ? "repeat.1" : "repeat")
+        let mode = CPNowPlayingImageButton(image: nowPlayingGlyph(symbol, active: false)) { _ in
+            PlayerService.shared.cyclePlaybackMode()
         }
-    }
-
-    /// A tinted `repeat` / `repeat.1` glyph tracking the three-state repeat mode.
-    private func makeRepeatButton(mode: RepeatMode) -> CPNowPlayingImageButton {
-        let symbol = mode == .one ? "repeat.1" : "repeat"
-        let image = nowPlayingGlyph(symbol, active: mode != .off)
-        return CPNowPlayingImageButton(image: image) { _ in
-            PlayerService.shared.cycleRepeatMode()
+        mode.isEnabled = !player.isFMMode && !player.isStyleRadioMode
+        let queue = CPNowPlayingImageButton(image: nowPlayingGlyph("list.bullet", active: false)) { [weak self] _ in
+            self?.showQueue()
         }
+        CPNowPlayingTemplate.shared.updateNowPlayingButtons([favorite, mode, queue])
     }
 
     private func nowPlayingGlyph(_ systemName: String, active: Bool) -> UIImage {
         let config = UIImage.SymbolConfiguration(pointSize: 18, weight: active ? .bold : .regular)
-        let tint: UIColor = active ? .systemRed : .secondaryLabel
+        let tint: UIColor = active ? .systemRed : .white
         return UIImage(systemName: systemName, withConfiguration: config)?
             .withTintColor(tint, renderingMode: .alwaysOriginal)
             ?? UIImage()
@@ -389,28 +315,38 @@ public final class CarPlayConnector: NSObject {
 
     // MARK: - Now Playing navigation
 
-    /// Pushes the live playback queue when the driver taps the Up Next button.
+    /// 当前曲目置顶，其后按实际播放顺序列出整圈，重复歌曲按原队列位置跳转。
     func queueSnapshot() -> CPListTemplate {
         let player = PlayerService.shared
         let scope = AccountStore.shared.offlineScope
+        let entries = player.playbackList
+        let remaining: [PlaybackQueuePlan.ListEntry]
+        if let current = entries.firstIndex(where: { $0.isCurrent }) {
+            remaining = Array(entries.dropFirst(current + 1)) + Array(entries.prefix(current))
+        } else {
+            remaining = entries
+        }
         return CarPlayTemplateFactory.queueTemplate(
-            current: player.currentTrack, upcoming: player.upcomingTracks,
+            current: player.currentTrack, upcoming: remaining.map { $0.track },
             onCurrentTap: { [weak self] in
                 guard scope == AccountStore.shared.offlineScope else { return }
                 self?.interfaceController?.popTemplate(animated: true, completion: nil)
             },
             onTrackTap: { [weak self] index, track in
                 guard scope == AccountStore.shared.offlineScope else { return }
-                player.jumpToUpcoming(at: index, matching: track.id)
+                guard remaining.indices.contains(index), remaining[index].track.id == track.id else { return }
+                player.jumpToPlaylistEntry(remaining[index])
                 self?.interfaceController?.popTemplate(animated: true, completion: nil)
             }
         )
     }
 
     private func showQueue() {
+        guard let controller = interfaceController else { return }
+        if let existing = playbackQueueTemplate, controller.topTemplate === existing { return }
         let template = queueSnapshot()
         playbackQueueTemplate = template
-        interfaceController?.pushTemplate(template, animated: true, completion: nil)
+        controller.pushTemplate(template, animated: true, completion: nil)
     }
 
     private func updateQueue() {

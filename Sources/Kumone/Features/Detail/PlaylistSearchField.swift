@@ -68,13 +68,14 @@ private struct AppSearchField: ViewModifier {
     @ObservedObject private var settings = SettingsManager.shared
     @State private var editing = false
     @State private var searchPresented = false
-    @State private var handledFocusRequestID = 0
+    @State private var focusTask: Task<Void, Never>?
 
     private func consumeFocusRequestIfNeeded(present: @escaping () -> Void) {
-        let reqID = settings.searchFocusRequestID
-        guard autoFocus, settings.searchAutoKeyboard, reqID > handledFocusRequestID, text.isEmpty else { return }
-        handledFocusRequestID = reqID
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+        guard autoFocus, text.isEmpty, let request = settings.consumeSearchFocusRequest() else { return }
+        focusTask?.cancel()
+        focusTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard !Task.isCancelled, settings.isCurrentSearchFocus(request), text.isEmpty else { return }
             present()
         }
     }
@@ -87,6 +88,7 @@ private struct AppSearchField: ViewModifier {
                     .onAppear {
                         consumeFocusRequestIfNeeded { searchPresented = true }
                     }
+                    .onDisappear { focusTask?.cancel() }
                     .onChange(of: settings.searchFocusRequestID) { _ in
                         consumeFocusRequestIfNeeded { searchPresented = true }
                     }
@@ -109,6 +111,7 @@ private struct AppSearchField: ViewModifier {
             .onAppear {
                 consumeFocusRequestIfNeeded { editing = true }
             }
+            .onDisappear { focusTask?.cancel() }
             .onChange(of: settings.searchFocusRequestID) { _ in
                 consumeFocusRequestIfNeeded { editing = true }
             }
@@ -189,7 +192,7 @@ private struct SystemPlaylistSearchField: UIViewRepresentable {
         if isFocused && !bar.searchTextField.isFirstResponder {
             // A newly revealed field joins the window after this update.
             DispatchQueue.main.async { [weak bar, weak coordinator = context.coordinator] in
-                guard coordinator?.parent.isFocused == true else { return }
+                guard bar?.window != nil, coordinator?.parent.isFocused == true else { return }
                 bar?.searchTextField.becomeFirstResponder()
             }
         } else if !isFocused && bar.searchTextField.isFirstResponder {

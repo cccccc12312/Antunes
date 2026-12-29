@@ -1,6 +1,79 @@
 import SwiftUI
 #if os(iOS)
 import UIKit
+import Combine
+
+/// 使用原文的屏幕坐标。注音和翻译在原文两侧，整行中心不能作为开关前后的参照。
+@MainActor
+final class LyricOriginalAnchor {
+    weak var marker: UIView?
+    var lineID: Int?
+    private var revision = 0
+    private(set) var pinned = false
+
+    func capture() {
+        guard let marker, let window = marker.window, let lineID else { return }
+        var ancestor = marker.superview
+        while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
+        guard let scroll = ancestor as? UIScrollView, !scroll.isTracking, !scroll.isDecelerating else { return }
+        let y = marker.convert(CGPoint.zero, to: window).y
+        let width = scroll.bounds.width
+        revision &+= 1
+        let token = revision
+        pinned = true
+        // LazyVStack 首次重排后仍会修正估算高度。只在短暂的重排期内补偿，换行和触摸立即停止。
+        for delay in [0.0, 0.016, 0.05, 0.12, 0.24] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak scroll, weak window] in
+                guard let self, self.revision == token else { return }
+                defer { if delay == 0.24 { self.pinned = false } }
+                guard let scroll, let window, self.lineID == lineID, !scroll.isTracking,
+                      !scroll.isDecelerating, scroll.bounds.width == width else {
+                    self.revision &+= 1
+                    self.pinned = false
+                    return
+                }
+                scroll.layoutIfNeeded()
+                guard let current = self.marker, current.window === window, current.isDescendant(of: scroll) else { return }
+                let delta = current.convert(CGPoint.zero, to: window).y - y
+                guard abs(delta) > 0.5 else { return }
+                let lower = -scroll.adjustedContentInset.top
+                let upper = scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom
+                var point = scroll.contentOffset
+                point.y = max(lower, min(upper, point.y + delta))
+                UIView.performWithoutAnimation { scroll.setContentOffset(point, animated: false) }
+            }
+        }
+    }
+}
+
+struct ActiveLyricPosition: View {
+    let lineID: Int
+    @State private var anchor = LyricOriginalAnchor()
+
+    var body: some View {
+        LyricOriginalMarker(anchor: anchor, lineID: lineID)
+            .onReceive(SettingsManager.shared.$showLyricsTranslation.dropFirst()) { _ in anchor.capture() }
+            .onReceive(SettingsManager.shared.$lyricsAnnotation.dropFirst()) { _ in anchor.capture() }
+            .onReceive(PlayerService.shared.$lyrics.dropFirst()) { next in
+                if next?.hasLocalReadings == true && SettingsManager.shared.lyricsAnnotation != .off { anchor.capture() }
+            }
+    }
+}
+
+struct LyricOriginalMarker: UIViewRepresentable {
+    let anchor: LyricOriginalAnchor
+    let lineID: Int
+    func makeUIView(context: Context) -> UIView {
+        let marker = UIView()
+        marker.isUserInteractionEnabled = false
+        return marker
+    }
+    func updateUIView(_ view: UIView, context: Context) {
+        anchor.marker = view
+        anchor.lineID = lineID
+    }
+}
+
 #endif
 
 struct AppleMusicLyricsInterface {
@@ -265,6 +338,7 @@ struct PlayerLyricsList: View {
                     activeIndex = nil
                     isUserScrolling = false
                 }
+                #if !os(iOS)
                 .onChange(of: settings.showLyricsTranslation) { _ in
                     keepActiveLineAnchored(proxy: proxy)
                 }
@@ -275,6 +349,7 @@ struct PlayerLyricsList: View {
                 .onChange(of: settings.lyricsAnnotation) { _ in
                     keepActiveLineAnchored(proxy: proxy)
                 }
+                #endif
             }
             .environment(\.dynamicTypeSize, .large)
         } else if player.lyrics?.isInstrumental == true {
@@ -383,6 +458,11 @@ struct PlayerLyricsList: View {
                     flow: !whiteInk && settings.lyricsFlowEnabled ? flowSlice(for: line.id) : nil,
                     isPlayerPage: isPlayerPage
                 )
+                #if os(iOS)
+                .background {
+                    if isActive { ActiveLyricPosition(lineID: line.id) }
+                }
+                #endif
                 if settings.showLyricsTranslation, let translation = line.translation {
                     Text(translation)
                         .font(.system(size: annotationSize + 1, weight: .medium))

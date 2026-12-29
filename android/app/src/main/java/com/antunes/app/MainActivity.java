@@ -19,6 +19,8 @@ public class MainActivity extends Activity {
     private final MobileUpdater mobileUpdater = new MobileUpdater(this);
     android.widget.FrameLayout rootContainer;
     WebView web;
+    private int lastOrientation, webBackdrop;
+    private android.widget.ImageView rotationFrame;
     WebView qqEmbeddedWeb;
     MusicApi api;
     PlaybackSources playbackSources;
@@ -86,7 +88,10 @@ public class MainActivity extends Activity {
         getWindow().setStatusBarColor(Color.TRANSPARENT);getWindow().setNavigationBarColor(Color.TRANSPARENT);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.Q){try{getWindow().setNavigationBarContrastEnforced(false);}catch(Throwable ignored){}}
+        lastOrientation = getResources().getConfiguration().orientation;
         rootContainer=new android.widget.FrameLayout(this);
+        setWebBackdrop((getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+            == android.content.res.Configuration.UI_MODE_NIGHT_YES);
         setContentView(rootContainer);
         rootContainer.setOnApplyWindowInsetsListener((v,wi)->{applySafeAreaInsets(wi);return wi;});
         initMainWebView();
@@ -118,7 +123,7 @@ public class MainActivity extends Activity {
             web=null;
         }
         WebView w=new WebView(this);
-        w.setBackgroundColor(Color.WHITE);
+        w.setBackgroundColor(webBackdrop);
         WebSettings settings=w.getSettings();settings.setJavaScriptEnabled(true);settings.setDomStorageEnabled(true);
         settings.setTextZoom(100);
         settings.setAllowFileAccess(false);settings.setAllowContentAccess(false);settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
@@ -171,6 +176,12 @@ public class MainActivity extends Activity {
                     return new WebResourceResponse(mime,"UTF-8",200,"OK",headers,getAssets().open(path.substring(1)));
                 }catch(Exception e){return empty(404);}
             }
+            @Override public void onPageStarted(WebView view,String url,android.graphics.Bitmap icon){
+                if (view == web) {
+                    playerScreenRequested = false;
+                    updatePlayerScreenOn();
+                }
+            }
             @Override public void onPageFinished(WebView view,String url){
                 pageLoaded=true;
                 renderCrashCount=0;
@@ -192,6 +203,8 @@ public class MainActivity extends Activity {
                     getSharedPreferences("ui_guard",MODE_PRIVATE).edit().putBoolean("no_blur",true).apply();
                 }
                 if(web==view){
+                    playerScreenRequested = false;
+                    updatePlayerScreenOn();
                     try{
                         if(rootContainer!=null)rootContainer.removeView(view);
                         view.removeJavascriptInterface("KumoneNative");
@@ -399,7 +412,16 @@ public class MainActivity extends Activity {
     }
 
 
+    private boolean playerScreenRequested;
+    private void updatePlayerScreenOn() {
+        if (rootContainer == null) return;
+        PlaybackService.Engine service = PlaybackService.current;
+        boolean awake = playerScreenRequested && activityForeground && service != null && service.isPlaying();
+        if (rootContainer.getKeepScreenOn() != awake) rootContainer.setKeepScreenOn(awake);
+    }
+
     private void emitState(boolean periodic) {
+        updatePlayerScreenOn();
         PlaybackService.Engine service = PlaybackService.current;
         if (service == null) return;
         JSONObject state = service.phoneState();
@@ -410,6 +432,7 @@ public class MainActivity extends Activity {
             && queue.length() == sentLength && index == sentIndex;
         if (unchanged) {
             state.remove("queue");
+            state.remove("shuffleOrder");
         } else {
             sentQueue = new java.lang.ref.WeakReference<>(reusable ? queue : null);
             sentLength = queue == null ? 0 : queue.length();
@@ -450,6 +473,13 @@ public class MainActivity extends Activity {
         }
         // Eight normalized meter values only; PCM never leaves the audio pipeline.
         @JavascriptInterface public String artworkLevels(){return ArtworkSpectrum.read();}
+        @JavascriptInterface public void setPlayerScreenOn(boolean requested) {
+            ui.post(() -> {
+                if (destroyed) return;
+                playerScreenRequested = requested;
+                updatePlayerScreenOn();
+            });
+        }
         @JavascriptInterface public void call(String id,String operation,String raw){
             if(destroyed||id==null||operation==null||raw==null||id.length()>100||raw.length()>2*1024*1024)return;
             if ("touchFeedback".equals(operation)) {
@@ -486,6 +516,9 @@ public class MainActivity extends Activity {
                         result=CarBrowserService.setEnabled(MainActivity.this,a.getBoolean("enabled"));
                         break;
                     case "carLibraryPart":carLibraryPart(a);break;
+                    case "carLyrics":
+                        CarBrowserService.updateLyrics(a);
+                        break;
                     case "carLibrary":
                         CarBrowserService.updateLibrary(MainActivity.this,a);
                         break;
@@ -1081,7 +1114,7 @@ public class MainActivity extends Activity {
                         }
                         break;
                     }
-                    case "theme":ui.post(()->{if(destroyed||web==null)return;boolean dark=a.optBoolean("dark");getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION|(dark?0:View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR));});break;
+                    case "theme":ui.post(()->{if(destroyed||web==null)return;boolean dark=a.optBoolean("dark");setWebBackdrop(dark);getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION|(dark?0:View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR));});break;
                     case "moveToBack":ui.post(()->moveTaskToBack(true));break;
                     // 关于页的版本号：跟着 build.gradle 的 versionName 走，不再写死在 JS 里。
                     case "appVersion":
@@ -2083,7 +2116,61 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void setWebBackdrop(boolean dark) {
+        webBackdrop = dark ? 0xff121214 : 0xfff2f2f7;
+        getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(webBackdrop));
+        rootContainer.setBackgroundColor(webBackdrop);
+        if (web != null) web.setBackgroundColor(webBackdrop);
+    }
+
+    // 只在内存保留低分辨率上一帧，覆盖 WebView 旋转时重建的空白帧。
+    private void holdRotationFrame() {
+        if (rotationFrame != null) {
+            rotationFrame.animate().cancel();
+            rootContainer.removeView(rotationFrame);
+            rotationFrame = null;
+        }
+        if (web == null || !web.isShown() || web.getWidth() < 2 || web.getHeight() < 2
+                || !android.animation.ValueAnimator.areAnimatorsEnabled()) return;
+        float scale = Math.min(1f, 720f / Math.max(web.getWidth(), web.getHeight()));
+        try {
+            Bitmap bitmap = Bitmap.createBitmap(Math.max(1, Math.round(web.getWidth()*scale)),
+                Math.max(1, Math.round(web.getHeight()*scale)), Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas canvas = new android.graphics.Canvas(bitmap);
+            canvas.scale(scale, scale);
+            web.draw(canvas);
+            android.widget.ImageView frame = new android.widget.ImageView(this);
+            frame.setImageBitmap(bitmap);
+            frame.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+            frame.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            rotationFrame = frame;
+            rootContainer.addView(frame, -1, -1);
+            frame.postOnAnimation(() -> {
+                if (rotationFrame != frame) return;
+                frame.animate().alpha(0f).setStartDelay(65).setDuration(220).withEndAction(() -> {
+                    rootContainer.removeView(frame);
+                    if (rotationFrame == frame) rotationFrame = null;
+                }).start();
+            });
+        } catch (RuntimeException unsupportedSurface) {
+            // 无法在软件画布上绘制的硬件图层沿用主题底色。
+        }
+    }
+
     @Override public void onConfigurationChanged(android.content.res.Configuration newConfig){
+        boolean turning = newConfig.orientation != lastOrientation;
+        lastOrientation = newConfig.orientation;
+        if (turning && web != null) {
+            holdRotationFrame();
+            // 用户已手动收起输入法时，WebView 内的输入框可能仍有焦点。
+            // 旋转时仅释放这种残留焦点，不打断正在输入的用户。
+            WindowInsets before = web.getRootWindowInsets();
+            boolean keyboardHidden = before != null && (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                ? !before.isVisible(WindowInsets.Type.ime())
+                : before.getSystemWindowInsetBottom() <= before.getStableInsetBottom());
+            web.evaluateJavascript("window.dispatchEvent(new Event('antunes-rotate'));" +
+                (keyboardHidden ? "if(document.activeElement?.matches('input,textarea,[contenteditable=true]'))document.activeElement.blur();" : ""), null);
+        }
         super.onConfigurationChanged(newConfig);
         if(web!=null){
             try{web.getSettings().setTextZoom(100);}catch(Exception ignored){}
@@ -2092,6 +2179,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onPause(){
         activityForeground=false;
+        updatePlayerScreenOn();
         cancelResumeHealthWatchdog();
         if(web!=null){
             try{web.onPause();}catch(Exception ignored){}
@@ -2102,6 +2190,7 @@ public class MainActivity extends Activity {
     @Override protected void onResume(){
         super.onResume();
         activityForeground=true;
+        updatePlayerScreenOn();
         mobileUpdater.resume();
         if(qishuiPassport!=null)qishuiPassport.onHostResume();
         if(pendingWebRecreate||web==null){

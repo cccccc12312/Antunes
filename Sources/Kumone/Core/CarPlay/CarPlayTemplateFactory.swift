@@ -179,7 +179,7 @@ enum CarPlayTemplateFactory {
             )
         }
 
-        let template = CPListTemplate(title: String(localized: "播放队列"), sections: sections)
+        let template = CPListTemplate(title: String(localized: "播放列表"), sections: sections)
         template.emptyViewTitleVariants = [String(localized: "当前没有播放队列")]
         return template
     }
