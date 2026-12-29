@@ -70,8 +70,8 @@ private struct IOSPlaybackWindow: View {
     @State private var safariInline: Bool?
     @AppStorage("customGlass") private var customGlass = false
     @State private var customSafariCollapsed = false
-    /// 上滑隐藏顶部导航栏（根页面），下滑恢复。
-    @State private var navBarHidden = false
+    /// 上滑隐藏底部导航栏（底栏整体：播放条+歌词胶囊+tab），下滑恢复。
+    @State private var bottomBarHidden = false
     @Namespace private var nowPlayingTransition
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.scenePhase) private var scenePhase
@@ -524,11 +524,11 @@ private struct IOSPlaybackWindow: View {
                     let dy = value.translation.height
                     guard abs(dy) > 60, abs(dy) > abs(value.translation.width) * 1.5 else { return }
                     withAnimation(.easeInOut(duration: 0.25)) {
-                        navBarHidden = dy < 0
+                        bottomBarHidden = dy < 0
                     }
                 }
         )
-        .onChange(of: selectedTab) { _ in navBarHidden = false }
+        .onChange(of: selectedTab) { _ in bottomBarHidden = false }
         .onPreferenceChange(MiniPlayerFramePreference.self) { value in
             miniPlayerFrame = value
         }
@@ -577,7 +577,7 @@ private struct IOSPlaybackWindow: View {
                         }
                     }
                     .tint(Theme.accent)
-                    .toolbarVisibility(customGlass ? .hidden : .automatic, for: .tabBar)
+                    .toolbarVisibility(customGlass || bottomBarHidden ? .hidden : .automatic, for: .tabBar)
                 } label: {
                     Label {
                         Text(item.title)
@@ -611,6 +611,10 @@ private struct IOSPlaybackWindow: View {
                         .frame(maxWidth: 640)
                         .padding(.horizontal, 18)
                         .padding(.bottom, 6)
+                        .offset(y: bottomBarHidden ? 240 : 0)
+                        .opacity(bottomBarHidden ? 0 : 1)
+                        .allowsHitTesting(!bottomBarHidden)
+                        .animation(.easeInOut(duration: 0.25), value: bottomBarHidden)
                         .frame(maxWidth: .infinity)
                         .modifier(IOS26DockColorSync(colorScheme: resolvedColorScheme))
                 }
@@ -731,6 +735,8 @@ private struct IOSPlaybackWindow: View {
             let landscapeBreathing: CGFloat = 8
             let clearance: CGFloat = {
                 if isReadingConversation { return 0 }
+                // 底栏上滑隐藏时 clearance 同步收缩，内容补位到底部。
+                if bottomBarHidden { return Theme.Layout.scrollBreathingMargin }
                 if dualBar { return isLandscape && size.width >= 600 ? 84 : 147 } // 横屏单排56+底距20+呼吸8；竖屏双排119+20+8
                 if solidTabBar {
                     guard hasTrack || showsBottomNavigation else {
@@ -842,6 +848,11 @@ private struct IOSPlaybackWindow: View {
                 }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                // 上滑隐藏：底栏整体滑出屏幕底部，下滑滑回。
+                .offset(y: bottomBarHidden ? 240 : 0)
+                .opacity(bottomBarHidden ? 0 : 1)
+                .allowsHitTesting(!bottomBarHidden)
+                .animation(.easeInOut(duration: 0.25), value: bottomBarHidden)
                 .modifier(IOS26DockColorSync(colorScheme: resolvedColorScheme))
                 .animation(
                     isIOS16System
@@ -1413,8 +1424,6 @@ private struct IOSPlaybackWindow: View {
                     .ignoresSafeArea()
                 }
                 .progressiveTopBarInLandscape()
-                // 上滑隐藏导航栏只作用于根页面，子页面保留返回栏。
-                .navBarVisibilityCompat(hidden: navBarHidden && path.wrappedValue.isEmpty)
         }
         .publishesWindowHorizontalInsets()
     }
@@ -2709,17 +2718,6 @@ private struct KumoneSafariMiniPlayer: View {
 }
 
 private extension View {
-    /// `toolbarVisibility(_:for:)` 是 iOS 18+，部署目标 16.0；
-    /// 低版本用 iOS 16 的 `toolbar(_:for:)` 等效。
-    @ViewBuilder
-    func navBarVisibilityCompat(hidden: Bool) -> some View {
-        if #available(iOS 18.0, *) {
-            toolbarVisibility(hidden ? .hidden : .automatic, for: .navigationBar)
-        } else {
-            toolbar(hidden ? .hidden : .automatic, for: .navigationBar)
-        }
-    }
-
     @ViewBuilder
     func nowPlayingTransitionSource(in namespace: Namespace.ID) -> some View {
         if #available(iOS 18.0, *) {
