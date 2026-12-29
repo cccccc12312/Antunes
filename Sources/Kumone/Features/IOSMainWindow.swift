@@ -1390,7 +1390,7 @@ private struct IOSPlaybackWindow: View {
                 }
                 .progressiveTopBarInLandscape()
                 // 上滑隐藏导航栏只作用于根页面，子页面保留返回栏。
-                .toolbarVisibility(navBarHidden && path.wrappedValue.isEmpty ? .hidden : .automatic, for: .navigationBar)
+                .navBarVisibilityCompat(hidden: navBarHidden && path.wrappedValue.isEmpty)
         }
         .publishesWindowHorizontalInsets()
     }
@@ -2685,6 +2685,17 @@ private struct KumoneSafariMiniPlayer: View {
 }
 
 private extension View {
+    /// `toolbarVisibility(_:for:)` 是 iOS 18+，部署目标 16.0；
+    /// 低版本用 iOS 16 的 `toolbar(_:for:)` 等效。
+    @ViewBuilder
+    func navBarVisibilityCompat(hidden: Bool) -> some View {
+        if #available(iOS 18.0, *) {
+            toolbarVisibility(hidden ? .hidden : .automatic, for: .navigationBar)
+        } else {
+            toolbar(hidden ? .hidden : .automatic, for: .navigationBar)
+        }
+    }
+
     @ViewBuilder
     func nowPlayingTransitionSource(in namespace: Namespace.ID) -> some View {
         if #available(iOS 18.0, *) {
