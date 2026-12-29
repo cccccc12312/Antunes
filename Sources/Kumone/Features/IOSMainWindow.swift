@@ -3960,7 +3960,17 @@ struct IOSLibraryView: View {
 
     /// 左栏宽度 = 底栏播放器胶囊的右边缘，和安卓端 `--player-edge` 同一条公式。
     static func libraryColumnWidth(in size: CGSize) -> CGFloat {
-        12 + min(336, max(218, (size.width - 24) * 0.38))
+        12 + min(300, max(218, (size.width - 24) * 0.34))
+    }
+
+    /// 横屏分栏时安全区已让出灵动岛一侧，两栏再各留 20pt 会中间缝过宽、
+    /// 内容被挤。分栏改外侧 12 / 内侧 8，单栏保持 20。
+    private func libraryColumnInsets(_ columns: HomeColumn) -> EdgeInsets {
+        switch columns {
+        case .all: return EdgeInsets(top: 8, leading: 20, bottom: 0, trailing: 20)
+        case .left: return EdgeInsets(top: 4, leading: 12, bottom: 0, trailing: 8)
+        case .right: return EdgeInsets(top: 4, leading: 8, bottom: 0, trailing: 12)
+        }
     }
 
     @ViewBuilder
@@ -4006,7 +4016,7 @@ struct IOSLibraryView: View {
     @available(iOS 18.0, *)
     private func glassLibraryPre26(columns: HomeColumn) -> some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 22) {
+            LazyVStack(alignment: .leading, spacing: columns == .all ? 22 : 14) {
                 ForEach(sections: librarySections(columns: columns)) { section in
                     if !section.content.isEmpty {
                         let rowMinHeight = section.containerValues.libraryRowMinHeight ?? (section.header.isEmpty ? 44 : 54)
@@ -4038,8 +4048,7 @@ struct IOSLibraryView: View {
                     PlayerClearanceSpacer()
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 8)
+            .padding(libraryColumnInsets(columns))
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if columns != .all {
@@ -4079,7 +4088,7 @@ struct IOSLibraryView: View {
 
     private func legacyGlassLibrary(columns: HomeColumn) -> some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 22) {
+            LazyVStack(alignment: .leading, spacing: columns == .all ? 22 : 14) {
                 if columns != .right {
                     legacyGlassSection(showsChevron: false, rowMinHeight: 44, hasHeader: false) {
                         EmptyView()
@@ -4238,8 +4247,7 @@ struct IOSLibraryView: View {
                     PlayerClearanceSpacer()
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 8)
+            .padding(libraryColumnInsets(columns))
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if columns != .all {
@@ -4456,7 +4464,7 @@ struct IOSLibraryView: View {
     private func glassLibrary(columns: HomeColumn) -> some View {
         // One glass surface per section, but no shared List row that can activate multiple links.
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 22) {
+            LazyVStack(alignment: .leading, spacing: columns == .all ? 22 : 14) {
                 ForEach(sections: librarySections(columns: columns)) { section in
                     if !section.content.isEmpty {
                         let rowMinHeight = section.containerValues.libraryRowMinHeight ?? (section.header.isEmpty ? 44 : 54)
@@ -4488,8 +4496,7 @@ struct IOSLibraryView: View {
                     PlayerClearanceSpacer()
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 8)
+            .padding(libraryColumnInsets(columns))
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if columns != .all {
@@ -5085,7 +5092,7 @@ struct IOSLibraryView: View {
             : max(104, floor((effectiveWidth - 32 - 24) / 2.5))
 
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 22) {
+            LazyVStack(alignment: .leading, spacing: isLandscape ? 14 : 22) {
                 // 顶部一体卡片：用户信息 + 圆形快捷入口共用一整块材质/大玻璃
                 bigCoverHeaderCard(quickEntries: quickEntries, isLandscape: isLandscape, cardWidth: max(280, effectiveWidth - 32))
                     .padding(.horizontal, 16)
