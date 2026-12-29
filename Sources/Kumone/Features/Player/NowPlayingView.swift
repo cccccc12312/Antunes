@@ -2449,6 +2449,7 @@ struct LandscapePlayerColumns<Metadata: View, Actions: View, Lyrics: View>: View
     @EnvironmentObject private var player: PlayerService
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dismissNowPlayingDragAction) private var dismissDrag
+    @Environment(\.nowPlayingUsesCustomDismissDrag) private var usesCustomDismissDrag
     @State private var panel = LandscapePanel.lyrics
     @EnvironmentObject private var settings: SettingsManager
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
@@ -2529,7 +2530,7 @@ struct LandscapePlayerColumns<Metadata: View, Actions: View, Lyrics: View>: View
             .frame(width: right, height: size.height)
             // 位于歌词和按钮之间。全局坐标不会随播放器偏移，左栏进度环不参与。
             .overlay(alignment: .topTrailing) {
-                if let dismissDrag {
+                if usesCustomDismissDrag, let dismissDrag {
                     Color.clear
                         .frame(width: min(right, max(0, size.width / 2 - margin)),
                                height: NowPlayingPresentationMetrics.landscapeIndicatorHitHeight)

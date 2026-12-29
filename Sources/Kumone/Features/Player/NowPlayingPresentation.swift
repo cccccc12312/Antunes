@@ -120,6 +120,10 @@ private struct DismissNowPlayingDragActionKey: EnvironmentKey {
     static let defaultValue: NowPlayingDismissDragAction? = nil
 }
 
+private struct NowPlayingCustomDismissDragKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 private struct PlayerMotionDegradedKey: EnvironmentKey {
     static let defaultValue = false
 }
@@ -130,6 +134,12 @@ extension EnvironmentValues {
     var playerMotionDegraded: Bool {
         get { self[PlayerMotionDegradedKey.self] }
         set { self[PlayerMotionDegradedKey.self] = newValue }
+    }
+    /// 横竖屏统一：系统 interactive dismissal 可用时不走自绘拖动，
+    /// 避免横屏顶栏手势与竖屏系统转场手感不一致。
+    var nowPlayingUsesCustomDismissDrag: Bool {
+        get { self[NowPlayingCustomDismissDragKey.self] }
+        set { self[NowPlayingCustomDismissDragKey.self] = newValue }
     }
     var dismissNowPlayingAction: (() -> Void)? {
         get { self[DismissNowPlayingActionKey.self] }
@@ -176,7 +186,7 @@ struct IOSNowPlayingPresentation<Content: View>: View {
         GeometryReader { proxy in
             let landscape = proxy.size.width > proxy.size.height
             let isInteractive = landscape || (proxy.size.width < 720 && mode != .classic)
-            let usesCustomDrag = isInteractive && (landscape || !usesSystemInteractiveDismissal)
+            let usesCustomDrag = isInteractive && !usesSystemInteractiveDismissal
             let insets = proxy.safeAreaInsets
             let fullHeight = proxy.size.height + insets.top + insets.bottom
             let phone = UIDevice.current.userInterfaceIdiom == .phone
@@ -194,6 +204,7 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                     .environment(\.playerMotionDegraded, motionDegraded)
                     .environment(\.dismissNowPlayingAction, dragState.dismissAction)
                     .environment(\.dismissNowPlayingDragAction, dragState.dragAction)
+                    .environment(\.nowPlayingUsesCustomDismissDrag, usesCustomDrag)
 
                 if isInteractive {
                     // 压在内容之上：歌词页的横向分页手势在下面，右滑才能稳定退出。
@@ -213,7 +224,6 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                     if !Task.isCancelled { motionDegraded = false }
                 }
             }
-            .interactiveDismissDisabled(landscape && usesSystemInteractiveDismissal)
             .onChange(of: landscape) { _ in dragState.offset = 0 }
             .onAppear {
                 if #unavailable(iOS 17.0), isPresented, dragState.offset != 0 {
@@ -231,16 +241,25 @@ struct IOSNowPlayingPresentation<Content: View>: View {
             // 把手区域接横屏顶部下滑手势（仅横屏挂载，竖屏走 dragIndicator）。
             .overlay(alignment: .top) {
                 if landscape {
-                    dragIndicatorSurface(landscape: true)
-                        .contentShape(Rectangle())
-                        .gesture(
-                            landscapeTopDismissGesture(
-                                enabled: isInteractive,
-                                usesCustomDrag: usesCustomDrag
+                    if usesCustomDrag {
+                        dragIndicatorSurface(landscape: true)
+                            .contentShape(Rectangle())
+                            .gesture(
+                                landscapeTopDismissGesture(
+                                    enabled: isInteractive,
+                                    usesCustomDrag: usesCustomDrag
+                                )
                             )
-                        )
-                        .accessibilityLabel("下拉关闭播放页")
-                        .accessibilityAction(named: Text("关闭播放页"), dismiss)
+                            .accessibilityLabel("下拉关闭播放页")
+                            .accessibilityAction(named: Text("关闭播放页"), dismiss)
+                    } else {
+                        // 系统转场模式与竖屏一致：把手只做视觉提示，
+                        // 不拦截触摸，下滑由系统 interactive dismissal 接管。
+                        dragIndicatorSurface(landscape: true)
+                            .allowsHitTesting(false)
+                            .accessibilityLabel("下拉关闭播放页")
+                            .accessibilityAction(named: Text("关闭播放页"), dismiss)
+                    }
                 }
             }
             // 外扩至完整屏幕尺寸（保留内部 content 安全区不变），让硬件加速的 .clipShape
@@ -415,6 +434,9 @@ private final class NowPlayingDragState: ObservableObject {
     }
 
     func finish(_ translation: CGFloat, _ predictedTranslation: CGFloat) {
+        // 系统转场模式下不抢 dismiss，避免与系统 interactive
+        // dismissal 双轨导致横屏退出突兀（竖屏一直走系统路径）。
+        guard usesCustomDrag else { return }
         if NowPlayingPresentationMetrics.shouldDismiss(
             translation: translation,
             predictedTranslation: predictedTranslation
