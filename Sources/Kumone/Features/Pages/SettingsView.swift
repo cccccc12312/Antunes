@@ -166,6 +166,7 @@ fileprivate enum SettingsCategory: String, CaseIterable, Codable {
         case .player: return [
             ("动态封面", "播放器页面"),
             ("Apple Music播放器", "AppleMusic 播放器风格 播放器页面"),
+            ("横屏自动全屏播放", "横屏 全屏 播放器页面 自动"),
             ("副歌定位", "副歌 高潮 定位点 区域 进度条 播放器页面"),
             ("底部常用功能管理", "底部按钮 液态按钮 扁平化 播放器页面"),
             ("播放控制条进度条美化", "播放控制器进度条美化 播放控制器进度 迷你播放器进度 进度填充 填充强度 播放控制条"),
@@ -679,6 +680,7 @@ struct SettingsView: View {
         #endif
     }
     private var matchesAppleMusicPlayerRow: Bool { matchesSearch("Apple Music播放器", "AppleMusic", "Apple Music") }
+    private var matchesLandscapeAutoRow: Bool { matchesSearch("横屏自动全屏播放", "横屏", "全屏播放") }
     private var matchesChorusPositioningRow: Bool { matchesSearch("副歌定位", "副歌", "高潮", "定位点", "区域", "进度条") }
     private var matchesBottomActionsRow: Bool { matchesSearch("底部常用功能管理", "底部常用功能", "底部按钮", "底部", "默认播放器", "原生布局", "液态按钮", "扁平化") }
     #if os(iOS)
@@ -716,7 +718,7 @@ struct SettingsView: View {
     #endif
 
     private var matchesPlayerSection: Bool {
-        matchesSearch("播放器") || matchesMotionCoverRow || matchesLyricProgressFillRow || matchesMiniPlayerProgressRow || matchesMiniPlayerTrackButtonsRow || matchesMiniPlayerLyricsRow || matchesLockScreenArtworkRow || matchesSystemPlayerLyricsRow || matchesAppleMusicPlayerRow || matchesChorusPositioningRow || matchesBottomActionsRow
+        matchesSearch("播放器") || matchesMotionCoverRow || matchesLyricProgressFillRow || matchesMiniPlayerProgressRow || matchesMiniPlayerTrackButtonsRow || matchesMiniPlayerLyricsRow || matchesLockScreenArtworkRow || matchesSystemPlayerLyricsRow || matchesAppleMusicPlayerRow || matchesLandscapeAutoRow || matchesChorusPositioningRow || matchesBottomActionsRow
     }
     private var matchesCustomGlassRow: Bool {
         #if os(iOS)
@@ -1600,15 +1602,6 @@ struct SettingsView: View {
                 .id("点击搜索自动弹出键盘")
             Toggle("播放时播放器页面屏幕常亮", isOn: $settings.keepPlayerScreenOn)
                 .id("播放时播放器页面屏幕常亮")
-            Toggle(isOn: $settings.landscapeAutoNowPlaying) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("横屏自动全屏播放")
-                    Text("转横屏时自动打开全屏播放页，转回竖屏自动关闭")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .id("横屏自动全屏播放")
             Toggle(isOn: $settings.preferLocal) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("本地优先")
@@ -1682,7 +1675,7 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var playerSection: some View {
-        let showPlayerPage = matchesSearch("播放器", "播放器页面") || matchesMotionCoverRow || matchesAppleMusicPlayerRow || matchesChorusPositioningRow || matchesBottomActionsRow
+        let showPlayerPage = matchesSearch("播放器", "播放器页面") || matchesMotionCoverRow || matchesAppleMusicPlayerRow || matchesLandscapeAutoRow || matchesChorusPositioningRow || matchesBottomActionsRow
         if showPlayerPage {
             Section("播放器页面") {
                 if matchesSearch("播放器", "播放器页面") || matchesMotionCoverRow {
@@ -1706,6 +1699,17 @@ struct SettingsView: View {
                         }
                     }
                     .id("Apple Music播放器")
+                }
+                if matchesSearch("播放器", "播放器页面") || matchesLandscapeAutoRow {
+                    Toggle(isOn: $settings.landscapeAutoNowPlaying) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("横屏自动全屏播放")
+                            Text("转横屏时自动打开全屏播放页，转回竖屏自动关闭")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .id("横屏自动全屏播放")
                 }
                 if matchesSearch("播放器", "播放器页面") || matchesChorusPositioningRow {
                     Picker("副歌定位", selection: $settings.chorusDisplayMode) {
