@@ -17,8 +17,6 @@ extension EnvironmentValues {
 struct SwipeHideBottomBar: ViewModifier {
     @Binding var hidden: Bool
     @State private var progress: CGFloat = 0
-    /// frame 高度只跟吸附终态走：拖动中改 frame 每帧触发布局，掉帧。
-    @State private var snapProgress: CGFloat = 0
     @State private var dragStartProgress: CGFloat?
     @State private var dragStartTranslation: CGFloat = 0
     @GestureState private var isDragging = false
@@ -51,11 +49,9 @@ struct SwipeHideBottomBar: ViewModifier {
                         }
                 }
             }
-            // 收缩成小胶囊保留（高度留 30%），不完全隐藏。
-            .frame(height: measuredHeight > 0 ? measuredHeight * (1 - 0.7 * snapProgress) : nil)
-            .scaleEffect(1 - 0.18 * progress, anchor: .bottom)
-            .opacity(1 - 0.08 * progress)
-            .animation(nil, value: progress)
+            .frame(height: measuredHeight > 0 ? measuredHeight * (1 - progress) : nil)
+            .opacity(1 - progress)
+            .animation(isDragging ? nil : .easeInOut(duration: 0.25), value: progress)
             .clipped()
             .allowsHitTesting(progress < 0.5)
             .accessibilityHidden(progress > 0.5)
@@ -73,7 +69,7 @@ struct SwipeHideBottomBar: ViewModifier {
                         .accessibilityAction { snap(hidden: false) }
                 }
             }
-            .onAppear { progress = hidden ? 1 : 0; snapProgress = progress }
+            .onAppear { progress = hidden ? 1 : 0 }
             .onChange(of: dynamicTypeSize) { _ in
                 if progress > 0 { measuredHeight = 0 }
             }
@@ -91,14 +87,13 @@ struct SwipeHideBottomBar: ViewModifier {
                 // 外部重置（关全屏页）时同步进度。
                 if dragStartProgress == nil {
                     progress = newValue ? 1 : 0
-                    snapProgress = progress
                 }
             }
     }
 
     private var dragGesture: some Gesture {
         DragGesture(minimumDistance: 8)
-            .updating($isDragging) { _, state, _ in if !state { state = true } }
+            .updating($isDragging) { _, state, _ in state = true }
             .onChanged { value in
                 // 起点在首次 onChanged 就记（含横向阶段），方向守卫迟到
                 // 通过时用相对位移，避免先横后纵时进度跳变。
@@ -109,12 +104,8 @@ struct SwipeHideBottomBar: ViewModifier {
                 let dy = value.translation.height - dragStartTranslation
                 guard abs(value.translation.height) > abs(value.translation.width) * 1.5 else { return }
                 let start = dragStartProgress ?? progress
-                // 110pt 位移走满程：上拖收缩，下拖展开，实时跟随。
-                let raw = min(1, max(0, start - dy / 110))
-                let next = (raw * 220).rounded() / 220
-                guard next != progress else { return }
-                var t = Transaction(); t.disablesAnimations = true
-                withTransaction(t) { progress = next }
+                // 80pt 位移走满程：上拖收缩，下拖展开，实时跟随。
+                progress = min(1, max(0, start - dy / 80))
             }
             .onEnded { value in
                 dragStartProgress = nil
@@ -125,12 +116,13 @@ struct SwipeHideBottomBar: ViewModifier {
     }
 
     private func snap(hidden newValue: Bool) {
-        // 松手同步 spring 吸附（拖动段无隐式动画，不再双轨冲突）。
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
-            progress = newValue ? 1 : 0
-            snapProgress = progress
+        // 延后一帧避开 @GestureState 复位事务打断吸附动画（同主底栏）。
+        DispatchQueue.main.async {
+            withAnimation(.easeInOut(duration: 0.25)) {
+                progress = newValue ? 1 : 0
+            }
+            hidden = newValue
         }
-        hidden = newValue
     }
 }
 
@@ -156,7 +148,6 @@ struct NowPlayingView: View {
     @Environment(\.dismissNowPlayingAction) private var dismissNowPlayingAction
     @Environment(\.dismissNowPlayingDragAction) private var dismissNowPlayingDragAction
     @Environment(\.accessibilityReduceMotion) private var reducePlayerMotion
-    @Environment(\.playerMotionDegraded) private var motionDegraded
     #endif
 
     #if os(iOS)
@@ -421,7 +412,7 @@ struct NowPlayingView: View {
         let immersive = showsMotionCover(isCompact: isCompact)
         if artworkFlow {
             PlayerFlowArtwork(key: player.currentTrack?.album.picUrl, preview: artworkImage,
-                              colors: colors, playing: player.isPlaying && !immersive && !motionDegraded)
+                              colors: colors, playing: player.isPlaying && !immersive)
                 .environment(\.colorScheme, backgroundColorScheme)
                 .background(ArtworkRotationObserver().allowsHitTesting(false))
                 .overlay { motionCoverLayer(isCompact: isCompact, immersive: immersive) }
@@ -454,7 +445,7 @@ struct NowPlayingView: View {
     @ViewBuilder
     private func motionCoverLayer(isCompact: Bool, immersive: Bool) -> some View {
         if let cover = motionCover.cover, isCompact && settings.nowPlayingMode != .vinyl {
-            NowPlayingMotionCover(cover: cover, playing: immersive && player.isPlaying && player.showNowPlaying && !motionDegraded,
+            NowPlayingMotionCover(cover: cover, playing: immersive && player.isPlaying && player.showNowPlaying,
                                   onReady: { motionCover.markReady(cover) })
                 .opacity(immersive ? 1 : 0)
                 .animation(.easeInOut(duration: 0.45), value: immersive)
@@ -2449,7 +2440,6 @@ struct LandscapePlayerColumns<Metadata: View, Actions: View, Lyrics: View>: View
     @EnvironmentObject private var player: PlayerService
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dismissNowPlayingDragAction) private var dismissDrag
-    @Environment(\.nowPlayingUsesCustomDismissDrag) private var usesCustomDismissDrag
     @State private var panel = LandscapePanel.lyrics
     @EnvironmentObject private var settings: SettingsManager
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
@@ -2530,7 +2520,7 @@ struct LandscapePlayerColumns<Metadata: View, Actions: View, Lyrics: View>: View
             .frame(width: right, height: size.height)
             // 位于歌词和按钮之间。全局坐标不会随播放器偏移，左栏进度环不参与。
             .overlay(alignment: .topTrailing) {
-                if usesCustomDismissDrag, let dismissDrag {
+                if let dismissDrag {
                     Color.clear
                         .frame(width: min(right, max(0, size.width / 2 - margin)),
                                height: NowPlayingPresentationMetrics.landscapeIndicatorHitHeight)

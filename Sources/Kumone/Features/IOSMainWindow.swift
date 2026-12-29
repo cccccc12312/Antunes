@@ -50,88 +50,6 @@ private var isIOS16System: Bool {
     return true
 }
 
-/// 底栏最小化进度单独成模型：滚动拖动每帧变化，只让底栏变换
-/// modifier 订阅它。根视图用 @State 持引用（不订阅），避免每帧
-/// 整窗（5 个 tab 页面 + 玻璃底栏）重算导致滑动掉帧。
-private final class BottomBarMinimizeModel: ObservableObject {
-    @Published var progress: CGFloat = 0
-    /// smoothstep 缓动后的进度：起步/收尾慢、中段快，
-    /// 避免线性映射下底栏收缩生硬、松手吸附跳变。
-    var easedProgress: CGFloat {
-        let p = min(1, max(0, progress))
-        return p * p * (3 - 2 * p)
-    }
-    // 拖动起点不发布：放根 @State 会在每次拖动开始时整窗更新一次。
-    var dragStartProgress: CGFloat?
-    var dragStartTranslation: CGFloat = 0
-}
-
-/// 整排轻缩（双栏/竖排/实体/Safari dock）。
-private struct BottomBarWholeMinimize: ViewModifier {
-    @ObservedObject var model: BottomBarMinimizeModel
-    let enabled: Bool
-    func body(content: Content) -> some View {
-        content
-            .scaleEffect(enabled ? 1 - 0.18 * model.easedProgress : 1, anchor: .bottom)
-            .opacity(enabled ? 1 - 0.08 * model.easedProgress : 1)
-    }
-}
-
-/// 控制条：缩小保留，横屏平移到屏幕中心，竖屏下移到底栏行。
-/// 宽度随进度收缩到内容宽（封面+歌名+四按钮），最小化形态是
-/// 居中小胶囊，不再保留展开态的整段宽度。
-private struct BottomBarPlayerMinimize: ViewModifier {
-    @ObservedObject var model: BottomBarMinimizeModel
-    let horizontal: Bool
-    let centerShift: CGFloat
-    let dropShift: CGFloat
-    let expandedWidth: CGFloat
-    let minimizedWidth: CGFloat
-    func body(content: Content) -> some View {
-        // DeepSeek: 始终按 expandedWidth 布局，视觉收缩全走 scaleEffect，
-        // 不再每帧改 frame 触发整链 layout 递归（掉帧/没动画主因）。
-        let p = model.easedProgress
-        let widthRatio: CGFloat = expandedWidth > 0
-            ? (expandedWidth + (minimizedWidth - expandedWidth) * p) / expandedWidth
-            : 1
-        let extra = 1 - 0.12 * p
-        return content
-            .frame(width: expandedWidth, alignment: .center)
-            .scaleEffect(x: widthRatio * extra, y: extra, anchor: .center)
-            .offset(x: horizontal ? centerShift * p : 0,
-                    y: horizontal ? 0 : dropShift * p)
-    }
-}
-
-/// 两翼（歌词胶囊/tab）：向中间收缩并完全淡出。玻璃材质在
-/// GlassEffectContainer 里不完全跟随 opacity，进度过半后直接
-/// hidden 摘掉渲染，避免「词」圆钮残影叠到控制条按钮上。
-private struct BottomBarWingsMinimize: ViewModifier {
-    @ObservedObject var model: BottomBarMinimizeModel
-    let horizontal: Bool
-    func body(content: Content) -> some View {
-        // DeepSeek: 去掉 minimizeHidden 身份切换（跨阈值销毁重建玻璃），
-        // compositingGroup 让玻璃跟随 opacity，提前收零无残影。
-        let p = model.easedProgress
-        let fade = max(0, 1 - 2.0 * p)
-        return content
-            .compositingGroup()
-            .scaleEffect(x: 1 - 0.7 * p,
-                         y: 1 - 0.25 * p, anchor: .center)
-            .offset(y: horizontal ? 0 : -24 * p)
-            .opacity(fade)
-            .allowsHitTesting(p < 0.3)
-            .accessibilityHidden(p > 0.3)
-    }
-}
-
-private extension View {
-    @ViewBuilder
-    func minimizeHidden(_ isHidden: Bool) -> some View {
-        if isHidden { hidden() } else { self }
-    }
-}
-
 private struct IOSPlaybackWindow: View {
     @ObservedObject var player: PlayerService
     init(player: PlayerService) {
@@ -155,7 +73,9 @@ private struct IOSPlaybackWindow: View {
     /// 滚动时最小化工具栏：0 展开、1 隐藏，拖动中实时跟随手指位移，
     /// 松手按阈值吸附。bottomBarHidden 为吸附后的终态。
     @State private var bottomBarHidden = false
-    @State private var bottomBarModel = BottomBarMinimizeModel()
+    @State private var bottomBarHideProgress: CGFloat = 0
+    @State private var bottomBarDragStartProgress: CGFloat?
+    @State private var bottomBarDragStartTranslation: CGFloat = 0
     @GestureState private var bottomBarDragging = false
     /// Safari 底栏模式已有自己的折叠/原生最小化，新拖动在该模式禁用，
     /// 避免双手势叠加与原生 tabBarMinimizeBehavior 冲突。
@@ -172,27 +92,21 @@ private struct IOSPlaybackWindow: View {
         settings.appearance.colorScheme ?? systemColorScheme
     }
 
-    /// Safari 式最小化吸附：拖动中 progress 直接赋值实时跟手（无隐式动画），
-    /// 松手同步 spring 吸附到展开/最小化；clearance 终态延后到视觉动画后
-    /// 再更新，避免同事务改 ScrollView inset 吞掉底栏动画。
     private func applyBottomBarSnap(hidden: Bool) {
-        let target: CGFloat = hidden ? 1 : 0
-        // 已在终态不重复发布，避免切 tab 等场景无谓整树更新。
-        guard bottomBarModel.progress != target || bottomBarHidden != hidden else { return }
-        if bottomBarModel.progress != target {
-            withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
-                bottomBarModel.progress = target
-            }
+        withAnimation(.easeInOut(duration: 0.25)) {
+            bottomBarHideProgress = hidden ? 1 : 0
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-            if (bottomBarModel.progress > 0.5) == hidden, bottomBarHidden != hidden {
-                bottomBarHidden = hidden
-            }
-        }
+        bottomBarHidden = hidden
     }
 
+    /// 手势结束后的吸附延后到下一 runloop：@GestureState 同一帧复位
+    /// 产生的无动画 transaction 会打断 withAnimation，真机表现为突变。
     private func snapBottomBar(hidden: Bool, afterGesture: Bool = false) {
-        applyBottomBarSnap(hidden: hidden)
+        if afterGesture {
+            DispatchQueue.main.async { applyBottomBarSnap(hidden: hidden) }
+        } else {
+            applyBottomBarSnap(hidden: hidden)
+        }
     }
 
     @Environment(\.accessibilityReduceMotion) private var reduceTabMotion
@@ -514,12 +428,14 @@ private struct IOSPlaybackWindow: View {
 
     @ViewBuilder
     private func systemNowPlayingPresentation(usesSystemInteractiveDismissal: Bool) -> some View {
-        // 全版本不透明兜底：18–25 透明会露窗口黑、iOS 17 会卡布局循环
-        // （#213）；iOS 26 透明则 zoom 转场露下层页重影、下滑退出卡顿。
-        if #available(iOS 16.4, *) {
-            // iOS 26 原用 .clear：zoom 转场中透明盖层露出下层主页与歌词
-            // 叠成重影，下滑退出时系统还要实时渲染下层整页导致卡顿。
-            // 改与 18–25 一致的不透明兜底底色，下层页不参与转场渲染。
+        // 透明盖层只在 iOS 26 上成立。18–25 走的是 zoom 过渡，交互下滑退出时
+        // 盖层容器里没有可画的底色，露出来的是窗口黑——就是「从播放器下滑回
+        // 主界面，顶部一大片黑」。iOS 17 更不能透明：透明会把它卡进无尽的布局
+        // 循环（#213，iOS 17.5 模拟器可复现）。
+        if #available(iOS 26.0, *) {
+            nowPlayingPresentation(usesSystemInteractiveDismissal: usesSystemInteractiveDismissal)
+                .presentationBackground(.clear)
+        } else if #available(iOS 16.4, *) {
             nowPlayingPresentation(usesSystemInteractiveDismissal: usesSystemInteractiveDismissal)
                 .presentationBackground(nowPlayingCoverBackdrop)
         } else {
@@ -637,28 +553,23 @@ private struct IOSPlaybackWindow: View {
         }
         .coordinateSpace(name: "tabViewport")
         .simultaneousGesture(
-            DragGesture(minimumDistance: 8)
-                .updating($bottomBarDragging) { _, state, _ in if !state { state = true } }
+            DragGesture(minimumDistance: 12)
+                .updating($bottomBarDragging) { _, state, _ in state = true }
                 .onChanged { value in
-                    guard !usesSafariBottomBarMode, player.miniPlayerTrack != nil else { return }
-                    if bottomBarModel.dragStartProgress == nil {
-                        bottomBarModel.dragStartProgress = bottomBarModel.progress
-                        bottomBarModel.dragStartTranslation = value.translation.height
+                    guard !usesSafariBottomBarMode else { return }
+                    if bottomBarDragStartProgress == nil {
+                        bottomBarDragStartProgress = bottomBarHideProgress
+                        bottomBarDragStartTranslation = value.translation.height
                     }
-                    guard abs(value.translation.height) > abs(value.translation.width) * 1.2 else { return }
-                    // 上滑实时收缩，下滑实时展开，100pt 位移走满程；
+                    guard abs(value.translation.height) > abs(value.translation.width) * 1.5 else { return }
+                    // 上滑实时收缩，下滑实时展开，120pt 位移走满程；
                     // 用相对起点位移，先横后纵不跳变。
-                    let dy = value.translation.height - bottomBarModel.dragStartTranslation
-                    let start = bottomBarModel.dragStartProgress ?? bottomBarModel.progress
-                    // 量化到约 0.5pt 步进并跳过相同值，减少发布次数。
-                    let raw = min(1, max(0, start - dy / 100))
-                    let next = (raw * 240).rounded() / 240
-                    guard next != bottomBarModel.progress else { return }
-                    var t = Transaction(); t.disablesAnimations = true
-                    withTransaction(t) { bottomBarModel.progress = next }
+                    let dy = value.translation.height - bottomBarDragStartTranslation
+                    let start = bottomBarDragStartProgress ?? bottomBarHideProgress
+                    bottomBarHideProgress = min(1, max(0, start - dy / 120))
                 }
                 .onEnded { value in
-                    bottomBarModel.dragStartProgress = nil
+                    bottomBarDragStartProgress = nil
                     guard !usesSafariBottomBarMode else { return }
                     let dy = value.translation.height
                     guard abs(dy) > abs(value.translation.width) * 1.5 else {
@@ -667,7 +578,7 @@ private struct IOSPlaybackWindow: View {
                     }
                     // 松手吸附：过半或甩动方向决定终态。
                     let predicted = value.predictedEndTranslation.height
-                    let hide = bottomBarModel.progress > 0.5 || predicted < -160
+                    let hide = bottomBarHideProgress > 0.5 || predicted < -160
                     snapBottomBar(hidden: hide && predicted < 160, afterGesture: true)
                 }
         )
@@ -677,9 +588,9 @@ private struct IOSPlaybackWindow: View {
             // onEnded 已执行则起点已清不重复 snap；手势被取消才兜底。
             guard !dragging else { return }
             DispatchQueue.main.async {
-                guard bottomBarModel.dragStartProgress != nil else { return }
-                bottomBarModel.dragStartProgress = nil
-                applyBottomBarSnap(hidden: bottomBarModel.progress > 0.5)
+                guard bottomBarDragStartProgress != nil else { return }
+                bottomBarDragStartProgress = nil
+                applyBottomBarSnap(hidden: bottomBarHideProgress > 0.5)
             }
         }
         // 曲目结束/底栏组成变化时重置隐藏，避免无底栏可恢复的残留状态。
@@ -774,7 +685,11 @@ private struct IOSPlaybackWindow: View {
                         .frame(maxWidth: 640)
                         .padding(.horizontal, 18)
                         .padding(.bottom, 6)
-                        .modifier(BottomBarWholeMinimize(model: bottomBarModel, enabled: true))
+                        .offset(y: bottomBarHideProgress * 240)
+                        .opacity(1 - bottomBarHideProgress)
+                        .allowsHitTesting(bottomBarHideProgress < 0.5)
+                        .accessibilityHidden(bottomBarHideProgress > 0.5)
+                        .animation(bottomBarDragging ? nil : .easeInOut(duration: 0.25), value: bottomBarHideProgress)
                         .frame(maxWidth: .infinity)
                         .modifier(IOS26DockColorSync(colorScheme: resolvedColorScheme))
                 }
@@ -917,13 +832,14 @@ private struct IOSPlaybackWindow: View {
                 }
                 return chromeHeight + (verticalTabBar ? 0 : bottomOffset) + Theme.Layout.FloatingChrome.extraPadding
             }()
-            // clearance 只跟吸附终态走，不随拖动每帧插值：环境值每帧变化
-            // 会让所有页面整树重布局，滚动中表现为内容跳/卡。吸附时与
-            // 底栏同一动画补位一次即可。私聊页 fullClearance=0 不反向生长。
-            // clearance 恒定不随最小化变化：环境值变化会让所有页面
-            // 重布局并修正滚动偏移，滚动中表现为跳/卡。最小化后底部
-            // 多留一点呼吸空间无妨。
-            let clearance = fullClearance
+            // 底栏实时收缩时 clearance 同步插值，内容跟随补位。
+            // 私聊页 fullClearance=0 时不反向长出呼吸边距；进度量化到
+            // 1/60 步进，减少 clearance 每帧插值带来的滚动抖动与重算。
+            let quantizedProgress = (bottomBarHideProgress * 60).rounded() / 60
+            let clearance = fullClearance <= Theme.Layout.scrollBreathingMargin
+                ? fullClearance
+                : fullClearance
+                    + (Theme.Layout.scrollBreathingMargin - fullClearance) * quantizedProgress
 
             ZStack {
                 // 最底层永远是当前板块的底色：即使某一帧所有页面都被 opacity 置 0
@@ -975,6 +891,7 @@ private struct IOSPlaybackWindow: View {
                                          overlayHeight: horizontal || playerOnly ? barHeight : nil,
                                          morphNamespace: horizontal ? barGlass : nil)
                             .nowPlayingTransitionSource(in: nowPlayingTransition)
+                            .frame(width: horizontal ? playerWidth : nil)
                             // 把播放条中线报给详情页，横屏封面据此决定高度。
                             .background {
                                 GeometryReader { proxy in
@@ -985,20 +902,6 @@ private struct IOSPlaybackWindow: View {
                                 }
                             }
                             .transition(.move(edge: .bottom).combined(with: .opacity))
-                            // 控制条居中保留：最小化时缩小成居中小胶囊不消失。
-                            // 横屏从左侧平移到屏幕中心；竖屏下移到原底栏行位置。
-                            .modifier(BottomBarPlayerMinimize(
-                                model: bottomBarModel,
-                                horizontal: horizontal,
-                                centerShift: max(0, size.width / 2
-                                    - min(horizontal ? playerWidth : size.width - sideInset * 2,
-                                          settings.miniPlayerTrackButtonsEnabled ? 348 : 264) / 2
-                                    - sideInset),
-                                dropShift: barHeight + Theme.Layout.FloatingChrome.barSpacing,
-                                expandedWidth: horizontal ? playerWidth : size.width - sideInset * 2,
-                                minimizedWidth: min(horizontal ? playerWidth : size.width - sideInset * 2,
-                                                    settings.miniPlayerTrackButtonsEnabled ? 348 : 264)))
-                            .zIndex(1)
                     }
 
                     if showsBottomBar {
@@ -1015,8 +918,6 @@ private struct IOSPlaybackWindow: View {
                             }
                         }
                         .frame(width: equalWidth ? playerWidth : nil, height: barHeight)
-                        // 两翼（歌词胶囊左/tab右）向中间控制条收缩淡出。
-                        .modifier(BottomBarWingsMinimize(model: bottomBarModel, horizontal: horizontal))
                     }
                 }
                 // 横屏时播放控制器就在底栏左边一格，让它和歌词/板块胶囊进同一个
@@ -1028,11 +929,12 @@ private struct IOSPlaybackWindow: View {
                 }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                // 滚动时最小化：收缩成居中小胶囊保留，不完全隐藏。
-                // 常规底栏的部件级变换在上面；双栏/竖排/实体底栏整排轻缩。
-                .modifier(BottomBarWholeMinimize(
-                    model: bottomBarModel,
-                    enabled: dualBar || verticalTabBar || solidTabBar))
+                // 滚动时最小化：底栏实时跟随手指滑出/滑回。
+                .offset(y: bottomBarHideProgress * 240)
+                .opacity(1 - bottomBarHideProgress)
+                .allowsHitTesting(bottomBarHideProgress < 0.5)
+                .accessibilityHidden(bottomBarHideProgress > 0.5)
+                .animation(bottomBarDragging ? nil : .easeInOut(duration: 0.25), value: bottomBarHideProgress)
                 .modifier(IOS26DockColorSync(colorScheme: resolvedColorScheme))
                 .animation(
                     isIOS16System

@@ -120,27 +120,7 @@ private struct DismissNowPlayingDragActionKey: EnvironmentKey {
     static let defaultValue: NowPlayingDismissDragAction? = nil
 }
 
-private struct NowPlayingCustomDismissDragKey: EnvironmentKey {
-    static let defaultValue = false
-}
-
-private struct PlayerMotionDegradedKey: EnvironmentKey {
-    static let defaultValue = false
-}
-
 extension EnvironmentValues {
-    /// 转场/下滑退出期间降级渲染：暂停流光与动态封面，避免每帧
-    /// 高成本动态渲染与系统转场抢 GPU 导致重影/卡顿。
-    var playerMotionDegraded: Bool {
-        get { self[PlayerMotionDegradedKey.self] }
-        set { self[PlayerMotionDegradedKey.self] = newValue }
-    }
-    /// 横竖屏统一：系统 interactive dismissal 可用时不走自绘拖动，
-    /// 避免横屏顶栏手势与竖屏系统转场手感不一致。
-    var nowPlayingUsesCustomDismissDrag: Bool {
-        get { self[NowPlayingCustomDismissDragKey.self] }
-        set { self[NowPlayingCustomDismissDragKey.self] = newValue }
-    }
     var dismissNowPlayingAction: (() -> Void)? {
         get { self[DismissNowPlayingActionKey.self] }
         set { self[DismissNowPlayingActionKey.self] = newValue }
@@ -165,8 +145,6 @@ struct IOSNowPlayingPresentation<Content: View>: View {
     /// 用 `@State` 持有引用对象而非 `@StateObject`，避免 `offset` 高频变化时
     /// 触发整个 `IOSNowPlayingPresentation` 及播放器 `content` 视图树重建。
     @State private var dragState = NowPlayingDragState()
-    @State private var motionDegraded = true
-    @State private var degradeResetTask: Task<Void, Never>?
 
     init(
         isPresented: Binding<Bool>,
@@ -186,7 +164,7 @@ struct IOSNowPlayingPresentation<Content: View>: View {
         GeometryReader { proxy in
             let landscape = proxy.size.width > proxy.size.height
             let isInteractive = landscape || (proxy.size.width < 720 && mode != .classic)
-            let usesCustomDrag = isInteractive && !usesSystemInteractiveDismissal
+            let usesCustomDrag = isInteractive && (landscape || !usesSystemInteractiveDismissal)
             let insets = proxy.safeAreaInsets
             let fullHeight = proxy.size.height + insets.top + insets.bottom
             let phone = UIDevice.current.userInterfaceIdiom == .phone
@@ -201,10 +179,8 @@ struct IOSNowPlayingPresentation<Content: View>: View {
 
             ZStack(alignment: .top) {
                 content
-                    .environment(\.playerMotionDegraded, motionDegraded)
                     .environment(\.dismissNowPlayingAction, dragState.dismissAction)
                     .environment(\.dismissNowPlayingDragAction, dragState.dragAction)
-                    .environment(\.nowPlayingUsesCustomDismissDrag, usesCustomDrag)
 
                 if isInteractive {
                     // 压在内容之上：歌词页的横向分页手势在下面，右滑才能稳定退出。
@@ -213,17 +189,7 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                 }
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
-            .background(Color.black.ignoresSafeArea())
-            .simultaneousGesture(dismissDegradeProbe)
-            .onAppear {
-                // 入场 zoom 转场期间先静态渲染，转场完成再启动动态背景。
-                motionDegraded = true
-                degradeResetTask?.cancel()
-                degradeResetTask = Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: 380_000_000)
-                    if !Task.isCancelled { motionDegraded = false }
-                }
-            }
+            .interactiveDismissDisabled(landscape && usesSystemInteractiveDismissal)
             .onChange(of: landscape) { _ in dragState.offset = 0 }
             .onAppear {
                 if #unavailable(iOS 17.0), isPresented, dragState.offset != 0 {
@@ -241,39 +207,16 @@ struct IOSNowPlayingPresentation<Content: View>: View {
             // 把手区域接横屏顶部下滑手势（仅横屏挂载，竖屏走 dragIndicator）。
             .overlay(alignment: .top) {
                 if landscape {
-                    if usesSystemInteractiveDismissal {
-                        // DeepSeek: 横屏 fullScreenCover+zoom 系统 interactive
-                        // dismissal 不触发，补自绘顶部下滑：跟手 offset，
-                        // 松手直接 dismiss() 让 zoom 接管，不双轨。
-                        ZStack(alignment: .top) {
-                            Color.clear
-                                .frame(maxWidth: .infinity)
-                                .frame(height: max(120, NowPlayingPresentationMetrics.landscapeIndicatorHitHeight * 1.5))
-                                .contentShape(Rectangle())
-                                .gesture(landscapeSystemDismissGesture)
-                            dragIndicatorSurface(landscape: true)
-                                .allowsHitTesting(false)
-                        }
-                        .accessibilityElement(children: .ignore)
+                    dragIndicatorSurface(landscape: true)
+                        .contentShape(Rectangle())
+                        .gesture(
+                            landscapeTopDismissGesture(
+                                enabled: isInteractive,
+                                usesCustomDrag: usesCustomDrag
+                            )
+                        )
                         .accessibilityLabel("下拉关闭播放页")
                         .accessibilityAction(named: Text("关闭播放页"), dismiss)
-                    } else if usesCustomDrag {
-                        dragIndicatorSurface(landscape: true)
-                            .contentShape(Rectangle())
-                            .gesture(
-                                landscapeTopDismissGesture(
-                                    enabled: isInteractive,
-                                    usesCustomDrag: usesCustomDrag
-                                )
-                            )
-                            .accessibilityLabel("下拉关闭播放页")
-                            .accessibilityAction(named: Text("关闭播放页"), dismiss)
-                    } else {
-                        dragIndicatorSurface(landscape: true)
-                            .allowsHitTesting(false)
-                            .accessibilityLabel("下拉关闭播放页")
-                            .accessibilityAction(named: Text("关闭播放页"), dismiss)
-                    }
                 }
             }
             // 外扩至完整屏幕尺寸（保留内部 content 安全区不变），让硬件加速的 .clipShape
@@ -290,55 +233,6 @@ struct IOSNowPlayingPresentation<Content: View>: View {
             )
             .position(x: centerX, y: centerY)
         }
-    }
-
-    /// 只观察不消费的下滑探针：检测到下滑退出意图立即降级渲染，
-    /// 松手后延时恢复。不拦截系统 interactive dismissal 与歌词滚动。
-    private var dismissDegradeProbe: some Gesture {
-        DragGesture(minimumDistance: 4)
-            .onChanged { value in
-                let dy = value.translation.height
-                guard dy > 6, abs(dy) > abs(value.translation.width) * 1.2 else { return }
-                degradeResetTask?.cancel()
-                if !motionDegraded { motionDegraded = true }
-            }
-            .onEnded { _ in
-                degradeResetTask?.cancel()
-                degradeResetTask = Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: 300_000_000)
-                    if !Task.isCancelled { motionDegraded = false }
-                }
-            }
-    }
-
-    /// DeepSeek 横屏系统模式自绘下滑：跟手 offset，松手退出直接
-    /// dismiss() 由 zoom 接管；不够则 spring 回弹不瞬跳。
-    private var landscapeSystemDismissGesture: some Gesture {
-        DragGesture(minimumDistance: 4, coordinateSpace: .local)
-            .onChanged { value in
-                guard isPresented else { return }
-                let dy = value.translation.height
-                let dx = value.translation.width
-                guard dy > 0, dy > abs(dx) * 1.15 else { return }
-                dragState.update(dy)
-            }
-            .onEnded { value in
-                guard isPresented else { return }
-                let dy = value.translation.height
-                let dx = value.translation.width
-                let predictedY = value.predictedEndTranslation.height
-                let velocity = predictedY - dy
-                let verticalIntent = dy > max(10, abs(dx) * 1.2)
-                let shouldDismiss = verticalIntent &&
-                    (dy > 120 || velocity > 600 || predictedY > 260)
-                if shouldDismiss {
-                    dismiss()
-                } else {
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-                        dragState.offset = 0
-                    }
-                }
-            }
     }
 
     private func landscapeTopDismissGesture(enabled: Bool, usesCustomDrag: Bool) -> some Gesture {
@@ -478,9 +372,6 @@ private final class NowPlayingDragState: ObservableObject {
     }
 
     func finish(_ translation: CGFloat, _ predictedTranslation: CGFloat) {
-        // 系统转场模式下不抢 dismiss，避免与系统 interactive
-        // dismissal 双轨导致横屏退出突兀（竖屏一直走系统路径）。
-        guard usesCustomDrag else { return }
         if NowPlayingPresentationMetrics.shouldDismiss(
             translation: translation,
             predictedTranslation: predictedTranslation
@@ -501,7 +392,7 @@ private struct NowPlayingDragEffect: ViewModifier {
     let maxCornerRadius: CGFloat
 
     func body(content: Content) -> some View {
-        let offset = (usesCustomDrag || landscape) ? dragState.offset : 0
+        let offset = usesCustomDrag ? dragState.offset : 0
         if landscape {
             // radius = min(maxCornerRadius, offset) <= offset，底边已下移出屏幕至少 offset，
             // 故仅顶部两角在屏内平滑变圆；静止态 radius == 0 保持完整直角。
