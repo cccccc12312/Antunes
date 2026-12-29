@@ -311,6 +311,7 @@ struct AllPlatformLikedView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showAccountPicker = false
     @State private var showSearch = false
+    @State private var resultsFocused = false
     @State private var searchText = ""
     @AppStorage("allLikedInCreated") private var allLikedInCreated = false
     @AppStorage("libraryShowsCreatedPlaylists") private var libraryShowsCreatedPlaylists = true
@@ -409,13 +410,17 @@ struct AllPlatformLikedView: View {
                             rowsContent
                         }
                     } else if showSearch {
-                        LocalPlaylistSearchResults(text: $searchText, presented: $showSearch, hint: "搜索歌曲 / 歌手 / 专辑") {
+                        LocalPlaylistSearchResults(text: $searchText, presented: $showSearch, focused: $resultsFocused, hint: "搜索歌曲 / 歌手 / 专辑") {
                             rowsContent
                         }
                     } else {
                         classicContent
                     }
                 }
+                .onChange(of: showSearch) { visible in
+                    resultsFocused = visible && gradientStyle == nil
+                }
+                .onChange(of: gradientStyle) { _ in resultsFocused = false }
                 .navigationTitle(gradientStyle == nil && !showSearch ? String(localized: "全平台收藏") : "")
                 .toolbar {
                     if gradientStyle != nil && leftWidth == nil {

@@ -40,6 +40,10 @@ import java.util.TimeZone;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.CRC32;
 import java.util.zip.Inflater;
 import javax.crypto.Cipher;
@@ -88,7 +92,14 @@ final class DurationReporter {
     private boolean startReported;
     private boolean qqReportedAny;
     private boolean qishuiProgressReported;
+    private boolean qishuiFinishReported;
     private boolean sessionClosed;
+
+    private final String qishuiSessionId = UUID.randomUUID().toString();
+    private final long qishuiLaunchElapsedMs = SystemClock.elapsedRealtime();
+    private final AtomicInteger qishuiReportCount = new AtomicInteger(0);
+    private final ScheduledExecutorService retryScheduler = Executors.newSingleThreadScheduledExecutor();
+    private ScheduledFuture<?> qishuiRetryFuture;
 
     private record VkeyEntry(String vkey, long atSec) {}
 
@@ -328,6 +339,7 @@ final class DurationReporter {
         startReported = false;
         qqReportedAny = false;
         qishuiProgressReported = false;
+        qishuiFinishReported = false;
         sessionClosed = false;
     }
 
@@ -372,23 +384,25 @@ final class DurationReporter {
         int cappedPlayed = Math.min((int) accumulatedSeconds, cap);
         int segment = cappedPlayed - reportedSeconds;
         int minimum = completed ? 1 : 5;
-        if (segment < minimum || cappedPlayed >= 3 * 3600) {
+        boolean finishCatchUp = "qishui".equals(current.platform) && isFinal && !qishuiFinishReported && cappedPlayed >= minimum;
+        if ((segment < minimum && !finishCatchUp) || cappedPlayed >= 3 * 3600) {
             if (isFinal) sessionClosed = true;
             return;
         }
         int allowance = 24 * 3600 - dailyReportedSeconds(current.platform);
-        if (allowance <= 0) {
+        if (allowance <= 0 && !finishCatchUp) {
             reportedSeconds += segment;
             if (isFinal) sessionClosed = true;
             return;
         }
-        int reportSeconds = Math.min(segment, allowance);
+        int reportSeconds = Math.max(0, Math.min(segment, allowance));
+        int cumulative = Math.max(cappedPlayed, reportedSeconds + reportSeconds);
         boolean isFirstQQ = "qq".equals(current.platform) && !qqReportedAny;
         if ("qq".equals(current.platform)) qqReportedAny = true;
         try {
             JSONObject pending = baseSegment(current, "duration");
             pending.put("seconds", reportSeconds);
-            pending.put("cumulativeSeconds", reportedSeconds + reportSeconds);
+            pending.put("cumulativeSeconds", cumulative);
             pending.put("interrupted", !completed);
             pending.put("final", isFinal);
             pending.put("completed", completed);
@@ -396,7 +410,10 @@ final class DurationReporter {
             enqueueAndFlush(current.platform, pending);
         } catch (Exception ignored) {}
         reportedSeconds += segment;
-        if (isFinal) sessionClosed = true;
+        if (isFinal) {
+            if ("qishui".equals(current.platform)) qishuiFinishReported = true;
+            sessionClosed = true;
+        }
     }
 
     private JSONObject baseSegment(TrackInfo t, String kind) throws Exception {
@@ -546,18 +563,25 @@ final class DurationReporter {
                         }
                         if (outcome == OUTCOME_PRE_SEND_FAILED) {
                             int attempts = picked.optInt("attemptCount", 0) + 1;
-                            long delay = Math.min(60L * (1L << Math.min(attempts - 1, 5)), 1800L);
+                            long delay;
+                            if ("qishui".equals(platform)) {
+                                delay = attempts <= 1 ? 10L
+                                        : (attempts == 2 ? 30L : Math.min(60L * (1L << Math.min(attempts - 3, 5)), 1800L));
+                            } else {
+                                delay = Math.min(60L * (1L << Math.min(attempts - 1, 5)), 1800L);
+                            }
                             picked.put("attempted", false);
                             picked.put("attemptCount", attempts);
                             picked.put("nextAttemptAt", now + delay);
                             picked.put("queuedAt", now);
                             if (found >= 0) list.put(found, picked);
                             saveQueue(platform, list);
+                            if ("qishui".equals(platform)) scheduleQishuiRetry(delay);
                             break;
                         }
                         if (found >= 0) list.remove(found);
                         saveQueue(platform, list);
-                        if (outcome == OUTCOME_ACCEPTED && "duration".equals(picked.optString("kind"))) {
+                        if (outcome == OUTCOME_ACCEPTED && "duration".equals(picked.optString("kind")) && picked.optInt("seconds") > 0) {
                             addDailyReportedSeconds(platform, picked.optInt("seconds"));
                         }
                     }
@@ -1169,24 +1193,53 @@ final class DurationReporter {
         }
     }
 
-    // MARK: - 3. Qishui (Slardar applog + played_media + recent/action)
+    // MARK: - 3. Qishui (PC 4.0.0 MCS applog + signed mcheck/action/played_media)
+
+    private static final String QISHUI_FIXED_DEVICE_ID = "3515564171222387";
+    private static final String QISHUI_FIXED_INSTALL_ID = "3515564171226483";
+    private static final String QISHUI_PC_UA = "LunaPC/4.0.0(604844871)";
+    private static final String QISHUI_CRONET_UA = "Cronet/TTNetVersion:992a646e 2026-06-12 QuicVersion:40cc763c 2025-07-01";
+    private static final String KEY_QISHUI_SIGNER_URL = "qishuiSignerURL";
+    private static final String KEY_QISHUI_SIGNER_TOKEN = "qishuiSignerToken";
+    private static final String KEY_QISHUI_SIGNER_FETCHED_AT = "qishuiSignerURLFetchedAt";
+
+    private static String qishuiBuiltInSignerToken() {
+        return "12a43d3b4a940156" + "2721cf3070447090" + "2954805fdf0cda29";
+    }
+
+    private synchronized void scheduleQishuiRetry(long delaySec) {
+        if (qishuiRetryFuture != null) qishuiRetryFuture.cancel(false);
+        qishuiRetryFuture = retryScheduler.schedule(() -> flushPlatform("qishui"), Math.max(1L, delaySec), TimeUnit.SECONDS);
+    }
 
     private String qishuiDeviceID() {
-        return persisted("qishuiDeviceID", () -> {
-            long val = Math.abs(RNG.nextLong()) % 10_000_000_000_000L;
-            return String.format(Locale.US, "100000%013d", val);
-        });
+        if (!QISHUI_FIXED_DEVICE_ID.equals(statePrefs.getString("qishuiDeviceID", null))) {
+            statePrefs.edit().putString("qishuiDeviceID", QISHUI_FIXED_DEVICE_ID).apply();
+        }
+        return QISHUI_FIXED_DEVICE_ID;
+    }
+
+    private String qishuiInstallID() {
+        if (!QISHUI_FIXED_INSTALL_ID.equals(statePrefs.getString("qishuiInstallID", null))) {
+            statePrefs.edit().putString("qishuiInstallID", QISHUI_FIXED_INSTALL_ID).apply();
+        }
+        return QISHUI_FIXED_INSTALL_ID;
+    }
+
+    private double qishuiLaunchDurationMs() {
+        long elapsed = Math.max(0L, SystemClock.elapsedRealtime() - qishuiLaunchElapsedMs);
+        return elapsed + 1000.0;
     }
 
     private String qishuiCommonQuery(String deviceId) {
-        String installId = persisted("qishuiInstallID", () -> String.valueOf(1_000_000_000_000_000L + (Math.abs(RNG.nextLong()) % 9_000_000_000_000_000L)));
+        String installId = qishuiInstallID();
         String[][] common = {
             {"aid","386088"},{"app_name","luna_pc"},{"region","cn"},{"geo_region","cn"},
             {"os_region","cn"},{"sim_region",""},{"device_id",deviceId},{"cdid",""},{"iid",installId},
-            {"version_name","3.7.0"},{"version_code","3.7.0"},{"channel","official"},{"build_mode","master"},
+            {"version_name","4.0.0"},{"version_code","40000000"},{"channel","official"},{"build_mode","master"},
             {"network_carrier",""},{"ac","wifi"},{"tz_name",TimeZone.getDefault().getID()},
             {"resolution",""},{"device_platform","windows"},{"device_type","Windows"},
-            {"os_version","Windows 10 Pro"},{"fp",deviceId}
+            {"os_version","Windows 11 Home China"},{"fp",deviceId}
         };
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < common.length; i++) {
@@ -1209,6 +1262,187 @@ final class DurationReporter {
         return cookie;
     }
 
+    private static boolean qishuiResponseBodyOK(byte[] data) {
+        if (data == null || data.length == 0) return true;
+        try {
+            JSONObject dict = new JSONObject(new String(data, StandardCharsets.UTF_8));
+            for (String key : new String[]{"status_code", "code", "err_code"}) {
+                if (dict.has(key) && !dict.isNull(key)) {
+                    Object val = dict.opt(key);
+                    if (val instanceof Number) {
+                        if (((Number) val).intValue() != 0) return false;
+                    } else if (val instanceof String) {
+                        try {
+                            if (Integer.parseInt(((String) val).trim()) != 0) return false;
+                        } catch (NumberFormatException ignored) {}
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return true;
+    }
+
+    private boolean qishuiFillBuiltInTokenIfNeeded() {
+        String existing = statePrefs.getString(KEY_QISHUI_SIGNER_TOKEN, "");
+        if (existing != null && !existing.isEmpty()) return false;
+        statePrefs.edit().putString(KEY_QISHUI_SIGNER_TOKEN, qishuiBuiltInSignerToken()).apply();
+        return true;
+    }
+
+    private static boolean isHex40(String s) {
+        if (s == null || s.length() != 40) return false;
+        for (int i = 0; i < 40; i++) {
+            char c = s.charAt(i);
+            boolean ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    private static boolean isValidSignerToken(String s) {
+        if (s == null || s.length() < 16 || s.length() > 128) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9') || c == '_' || c == '-';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    private boolean qishuiRefreshSignerConfig(boolean force, boolean overwriteToken) {
+        long nowSec = System.currentTimeMillis() / 1000L;
+        long lastFetched = statePrefs.getLong(KEY_QISHUI_SIGNER_FETCHED_AT, 0L);
+        if (!force && nowSec - lastFetched < 600L) {
+            return qishuiFillBuiltInTokenIfNeeded();
+        }
+        statePrefs.edit().putLong(KEY_QISHUI_SIGNER_FETCHED_AT, nowSec).apply();
+
+        // 先取 main 最新 commit SHA，把不可变 SHA 路径的 raw / ghfast 源排最前绕开 CDN 缓存。
+        String commitSha = "";
+        Map<String, String> shaHeaders = new HashMap<>();
+        shaHeaders.put("Accept", "application/vnd.github.sha");
+        shaHeaders.put("Cache-Control", "no-cache");
+        shaHeaders.put("User-Agent", "CodaDurationTweak");
+        HttpResult shaRes = httpGet("qishui",
+                "https://api.github.com/repos/AuqarX/coda-duration-tweak/commits/main?t=" + nowSec,
+                shaHeaders, 12000);
+        if (shaRes.error == null && shaRes.status == 200 && shaRes.data != null
+                && shaRes.data.length > 0 && shaRes.data.length <= 128) {
+            String shaText = new String(shaRes.data, StandardCharsets.UTF_8).trim();
+            if (isHex40(shaText)) commitSha = shaText.toLowerCase(Locale.US);
+        }
+
+        List<String> sources = new ArrayList<>();
+        if (!commitSha.isEmpty()) {
+            sources.add("https://raw.githubusercontent.com/AuqarX/coda-duration-tweak/" + commitSha + "/signer-url.txt");
+            sources.add("https://ghfast.top/https://raw.githubusercontent.com/AuqarX/coda-duration-tweak/" + commitSha + "/signer-url.txt");
+        }
+        sources.add("https://api.github.com/repos/AuqarX/coda-duration-tweak/contents/signer-url.txt?ref=main&t=" + nowSec);
+        sources.add("https://raw.githubusercontent.com/AuqarX/coda-duration-tweak/main/signer-url.txt?t=" + nowSec);
+        sources.add("https://ghfast.top/https://raw.githubusercontent.com/AuqarX/coda-duration-tweak/main/signer-url.txt?t=" + nowSec);
+
+        String matchedHost = "";
+        List<String> matchedFields = null;
+        for (String src : sources) {
+            Map<String, String> reqHeaders = new HashMap<>();
+            reqHeaders.put("Cache-Control", "no-cache");
+            reqHeaders.put("User-Agent", "CodaDurationTweak");
+            if (src.startsWith("https://api.github.com/")) {
+                reqHeaders.put("Accept", "application/vnd.github.raw+json");
+            }
+            HttpResult res = httpGet("qishui", src, reqHeaders, 20000);
+            if (res.error != null || res.status != 200 || res.data == null
+                    || res.data.length == 0 || res.data.length > 512) continue;
+            String text = new String(res.data, StandardCharsets.UTF_8);
+            String[] parts = text.split("\\s+");
+            List<String> fields = new ArrayList<>();
+            for (String p : parts) if (!p.isEmpty()) fields.add(p);
+            if (fields.isEmpty()) continue;
+            try {
+                URL u = new URL(fields.get(0));
+                String scheme = u.getProtocol() != null ? u.getProtocol().toLowerCase(Locale.US) : "";
+                String host = u.getHost() != null ? u.getHost().toLowerCase(Locale.US) : "";
+                boolean hostOk = host.endsWith(".run.pinggy-free.link") || host.endsWith(".pinggy.link");
+                String path = u.getPath() != null ? u.getPath() : "";
+                if (!"https".equals(scheme) || !hostOk || u.getUserInfo() != null
+                        || u.getPort() != -1 || (!path.isEmpty() && !"/".equals(path))) {
+                    continue;
+                }
+                matchedHost = host;
+                matchedFields = fields;
+                break;
+            } catch (Exception ignored) {}
+        }
+
+        if (matchedFields == null) return qishuiFillBuiltInTokenIfNeeded();
+        boolean changed = false;
+        String clean = "https://" + matchedHost;
+        if (!clean.equals(statePrefs.getString(KEY_QISHUI_SIGNER_URL, ""))) {
+            statePrefs.edit().putString(KEY_QISHUI_SIGNER_URL, clean).apply();
+            changed = true;
+        }
+        if (matchedFields.size() > 1) {
+            String remoteToken = matchedFields.get(1);
+            if (isValidSignerToken(remoteToken)) {
+                String oldToken = statePrefs.getString(KEY_QISHUI_SIGNER_TOKEN, "");
+                if (!remoteToken.equals(oldToken) && (overwriteToken || oldToken.isEmpty())) {
+                    statePrefs.edit().putString(KEY_QISHUI_SIGNER_TOKEN, remoteToken).apply();
+                    changed = true;
+                }
+            }
+        }
+        if (qishuiFillBuiltInTokenIfNeeded()) changed = true;
+        return changed;
+    }
+
+    private boolean qishuiApplySignature(String requestUrl, Map<String, String> headers, byte[] bodyBytes,
+                                         boolean allowRefresh, boolean retried) {
+        String base = statePrefs.getString(KEY_QISHUI_SIGNER_URL, "");
+        base = base != null ? base.trim() : "";
+        String token = statePrefs.getString(KEY_QISHUI_SIGNER_TOKEN, "");
+        token = token != null ? token : "";
+        if ((base.isEmpty() || token.isEmpty()) && !retried && allowRefresh) {
+            qishuiRefreshSignerConfig(true, false);
+            return qishuiApplySignature(requestUrl, headers, bodyBytes, allowRefresh, true);
+        }
+        if (base.isEmpty() || token.isEmpty()) return false;
+        while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+        try {
+            JSONObject payload = new JSONObject()
+                    .put("url", requestUrl)
+                    .put("ua", headers.get("User-Agent") != null ? headers.get("User-Agent") : "")
+                    .put("body", new String(bodyBytes, StandardCharsets.UTF_8))
+                    .put("deviceId", qishuiDeviceID());
+            byte[] payloadBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
+            Map<String, String> signHeaders = new HashMap<>();
+            signHeaders.put("Content-Type", "application/json");
+            signHeaders.put("x-signer-token", token);
+            HttpResult res = httpPost("qishui", base + "/sign", signHeaders, payloadBytes, allowRefresh ? 20000 : 8000);
+            JSONObject signedHeaders = null;
+            if (res.error == null && res.status == 200 && res.data != null && res.data.length > 0) {
+                JSONObject parsed = new JSONObject(new String(res.data, StandardCharsets.UTF_8));
+                signedHeaders = parsed.optJSONObject("headers");
+            }
+            if (signedHeaders == null || signedHeaders.optString("X-Helios").isEmpty()
+                    || signedHeaders.optString("X-Medusa").isEmpty()) {
+                if (allowRefresh && !retried && qishuiRefreshSignerConfig(true, true)) {
+                    return qishuiApplySignature(requestUrl, headers, bodyBytes, allowRefresh, true);
+                }
+                return false;
+            }
+            Iterator<String> it = signedHeaders.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                String v = signedHeaders.optString(k, "");
+                if (!v.isEmpty()) headers.put(k, v);
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private int sendQishuiSegment(JSONObject segment) {
         JSONObject creds = credentialsFor("qishui");
         String cookieHeader = qishuiCookieHeader(creds);
@@ -1216,46 +1450,99 @@ final class DurationReporter {
         if (cookieHeader.isEmpty() && userId.isEmpty()) return OUTCOME_PRE_SEND_FAILED;
         try {
             String deviceId = qishuiDeviceID();
-            JSONObject body = new JSONObject().put("ev_type", "batch").put("list", qishuiEvents(segment));
+            String kind = segment.optString("kind");
+            boolean isPlaying = !"duration".equals(kind) || !segment.optBoolean("final");
+            JSONObject custom = new JSONObject()
+                    .put("pc_channel", "official").put("scale_factor", 1.5)
+                    .put("readable_os_version", "10")
+                    .put("is_playing", isPlaying).put("is_background", 0)
+                    .put("background_type", "foreground")
+                    .put("user_login_status", 1).put("user_vip_status", 1)
+                    .put("network_type", "").put("os_arch", "x64")
+                    .put("pc_channel_vip_buy_qualification", 1)
+                    .put("auto_startup", 0)
+                    .put("running_duration", (long) (qishuiLaunchDurationMs() / 1000.0));
+            JSONObject body = new JSONObject()
+                    .put("caller", "luna.desktop.client")
+                    .put("user", new JSONObject()
+                            .put("user_unique_id", deviceId).put("user_type", 12)
+                            .put("user_id", userId)
+                            .put("user_is_auth", true).put("user_is_login", true)
+                            .put("device_id", deviceId))
+                    .put("header", new JSONObject()
+                            .put("app_id", 386088).put("app_channel", "master")
+                            .put("channel", "master").put("pc_channel", "official")
+                            .put("app_version", "4.0.0").put("os_name", "windows")
+                            .put("os_version", "10.0.22631")
+                            .put("resolution", "1707x1067")
+                            .put("custom", custom.toString()))
+                    .put("events", qishuiEvents(segment));
             byte[] bodyBytes = body.toString().getBytes(StandardCharsets.UTF_8);
-            String url = "https://mcs.zijieapi.com/v1/json?aid=386088&device_id=" + URLEncoder.encode(deviceId, "UTF-8");
-            if (!userId.isEmpty()) url += "&user_id=" + URLEncoder.encode(userId, "UTF-8");
             Map<String, String> headers = new HashMap<>();
             headers.put("Content-Type", "application/json");
+            headers.put("User-Agent", QISHUI_CRONET_UA);
             headers.put("X-SS-STUB", md5Hex(bodyBytes, true));
-            if (!cookieHeader.isEmpty()) headers.put("Cookie", cookieHeader);
-            HttpResult res = httpPost("qishui", url, headers, bodyBytes, 20000);
+            HttpResult res = httpPost("qishui", "https://mcs.zijieapi.com/v1/json", headers, bodyBytes, 20000);
             if (res.error != null) return isConnectFailure(res.error) ? OUTCOME_PRE_SEND_FAILED : OUTCOME_DROP;
             if (res.status < 200 || res.status >= 300) return OUTCOME_DROP;
 
-            String kind = segment.optString("kind");
             String trackId = segment.optString("qishuiTrackID");
             String query = qishuiCommonQuery(deviceId);
-            if ("start".equals(kind) && !cookieHeader.isEmpty()) {
-                byte[] rBytes = new JSONObject().put("track_ids", new JSONArray().put(trackId))
-                        .toString().getBytes(StandardCharsets.UTF_8);
-                Map<String, String> rh = new HashMap<>();
-                rh.put("Content-Type", "application/json");
-                rh.put("User-Agent", "LunaPC/3.7.0(official)");
-                rh.put("Referer", "https://www.qishui.com/");
-                rh.put("X-SS-STUB", md5Hex(rBytes, true));
-                rh.put("Cookie", cookieHeader);
-                httpPost("qishui", "https://api.qishui.com/luna/me/recently-played?" + query, rh, rBytes, 20000);
+            if ("start".equals(kind)) {
+                if (!cookieHeader.isEmpty()) {
+                    byte[] rBytes = new JSONObject().put("track_ids", new JSONArray().put(trackId))
+                            .toString().getBytes(StandardCharsets.UTF_8);
+                    Map<String, String> rh = new HashMap<>();
+                    rh.put("Content-Type", "application/json");
+                    rh.put("User-Agent", QISHUI_PC_UA);
+                    rh.put("Referer", "https://www.qishui.com/");
+                    rh.put("X-SS-STUB", md5Hex(rBytes, true));
+                    rh.put("Cookie", cookieHeader);
+                    httpPost("qishui", "https://api.qishui.com/luna/me/recently-played?" + query, rh, rBytes, 20000);
+                }
+                // 开播前非阻塞 mcheck 试探（PC 4.0.0），失败跳过，不影响主链路。
+                try {
+                    JSONObject mItem = new JSONObject()
+                            .put("type", "track").put("id", trackId)
+                            .put("play_count", new JSONObject().put("600", 0).put("3600", 0).put("86400", 0))
+                            .put("attr", new JSONObject().put("duration", Math.max(0, segment.optInt("duration")) * 1000L));
+                    byte[] mBytes = new JSONObject()
+                            .put("media_list", new JSONArray().put(mItem))
+                            .put("scene", 1).put("scene_name", "track_reco").put("queue_type", "daily_mix")
+                            .toString().getBytes(StandardCharsets.UTF_8);
+                    String mUrl = "https://api.qishui.com/luna/pc/mcheck?" + query;
+                    Map<String, String> mh = new HashMap<>();
+                    mh.put("Content-Type", "application/json; charset=utf-8");
+                    mh.put("User-Agent", QISHUI_PC_UA);
+                    mh.put("x-luna-background-type", "foreground");
+                    mh.put("x-luna-is-background-req", "0");
+                    mh.put("x-luna-is-local-user", "1");
+                    mh.put("X-SS-STUB", md5Hex(mBytes, true));
+                    if (qishuiApplySignature(mUrl, mh, mBytes, false, false)) {
+                        if (!cookieHeader.isEmpty()) mh.put("Cookie", cookieHeader);
+                        httpPost("qishui", mUrl, mh, mBytes, 8000);
+                    }
+                } catch (Exception ignored) {}
 
                 JSONObject act = new JSONObject()
                         .put("action_type", "play").put("item_type", "track").put("item_id", trackId)
-                        .put("scene_name", "feed").put("queue_type", "feed").put("sub_queue_type", "")
+                        .put("scene_name", "track_reco").put("queue_type", "daily_mix").put("sub_queue_type", "")
                         .put("is_collected", false).put("need_report_feed", false)
                         .put("feed_request_id", "").put("is_listen_video", false);
                 byte[] aBytes = new JSONObject().put("actions", new JSONArray().put(act))
                         .toString().getBytes(StandardCharsets.UTF_8);
+                String aUrl = "https://api.qishui.com/luna/pc/action?" + query;
                 Map<String, String> ah = new HashMap<>();
                 ah.put("Content-Type", "application/json; charset=utf-8");
-                ah.put("User-Agent", "LunaPC/3.7.0(official)");
+                ah.put("User-Agent", QISHUI_PC_UA);
                 ah.put("X-SS-STUB", md5Hex(aBytes, true));
-                ah.put("Cookie", cookieHeader);
-                httpPost("qishui", "https://api.qishui.com/luna/pc/action?" + query, ah, aBytes, 20000);
-            } else if ("duration".equals(kind)) {
+                if (!qishuiApplySignature(aUrl, ah, aBytes, true, false)) return OUTCOME_PRE_SEND_FAILED;
+                if (!cookieHeader.isEmpty()) ah.put("Cookie", cookieHeader);
+                HttpResult aRes = httpPost("qishui", aUrl, ah, aBytes, 20000);
+                if (aRes.error != null || aRes.status < 200 || aRes.status >= 300 || !qishuiResponseBodyOK(aRes.data)) {
+                    return OUTCOME_PRE_SEND_FAILED;
+                }
+            } else if ("duration".equals(kind) && segment.optInt("seconds", 0) > 0) {
                 int cumulative = segment.optInt("cumulativeSeconds", 0);
                 if (cumulative <= 0) cumulative = segment.optInt("seconds", 0);
                 if (cumulative > 0) {
@@ -1269,15 +1556,20 @@ final class DurationReporter {
                             .put("is_first_request", false).put("is_did_first_request", false)
                             .put("feed_counts", new JSONObject().put("mix_session_count", feedCount))
                             .toString().getBytes(StandardCharsets.UTF_8);
+                    String fUrl = "https://api.qishui.com/luna/pc/feed/song-tab?" + query;
                     Map<String, String> fh = new HashMap<>();
                     fh.put("Content-Type", "application/json; charset=utf-8");
-                    fh.put("User-Agent", "LunaPC/3.7.0(official)");
+                    fh.put("User-Agent", QISHUI_PC_UA);
                     fh.put("x-luna-background-type", "foreground");
                     fh.put("x-luna-is-background-req", "0");
                     fh.put("x-luna-is-local-user", "1");
                     fh.put("X-SS-STUB", md5Hex(fBytes, true));
+                    if (!qishuiApplySignature(fUrl, fh, fBytes, true, false)) return OUTCOME_PRE_SEND_FAILED;
                     if (!cookieHeader.isEmpty()) fh.put("Cookie", cookieHeader);
-                    httpPost("qishui", "https://api.qishui.com/luna/pc/feed/song-tab?" + query, fh, fBytes, 20000);
+                    HttpResult fRes = httpPost("qishui", fUrl, fh, fBytes, 20000);
+                    if (fRes.error != null || fRes.status < 200 || fRes.status >= 300 || !qishuiResponseBodyOK(fRes.data)) {
+                        return OUTCOME_PRE_SEND_FAILED;
+                    }
                 }
             }
             return OUTCOME_ACCEPTED;
@@ -1297,17 +1589,24 @@ final class DurationReporter {
             return list;
         }
         if ("progress".equals(kind)) {
-            JSONObject p = qishuiBaseParams(trackId).put("type", "progressed")
+            JSONObject p = qishuiBaseParams(trackId)
+                    .put("type", "progressed")
+                    .put("engine_version", "v4")
+                    .put("enable_disk_cache", 1)
+                    .put("enable_player_precreate", 1)
+                    .put("session_id", qishuiSessionId)
                     .put("extra_data", String.valueOf(segment.optDouble("progress", 0)))
                     .put("duration", duration);
             list.put(qishuiEvent("player_metrics", p, now));
             return list;
         }
         int seconds = Math.max(0, segment.optInt("seconds"));
+        int cumulativeSec = Math.max(segment.optInt("cumulativeSeconds", 0), seconds);
         boolean isFinal = segment.optBoolean("final");
         boolean completed = segment.optBoolean("completed");
         String status = completed ? "finished" : (isFinal ? "next" : "pause");
-        long playedMs = seconds * 1000L;
+        long segmentMs = seconds * 1000L;
+        long playedMs = cumulativeSec * 1000L;
         double pct = Math.min(Math.max(playedMs / Math.max(duration * 1000.0, 1.0), 0.0), 1.0);
         list.put(qishuiEvent("audio_over", qishuiBaseParams(trackId)
                 .put("duration", playedMs).put("duration_pct", pct).put("audio_over_status", status), now));
@@ -1317,17 +1616,37 @@ final class DurationReporter {
                     .put("foreground_dur", playedMs).put("background_dur", 0)
                     .put("is_lyrics_move", 0).put("is_progress_bar_move", 0), now));
             list.put(qishuiEvent("player_metrics", qishuiBaseParams(trackId)
-                    .put("type", "finish").put("engine_version", "v4").put("cost", playedMs)
+                    .put("type", "finish").put("engine_version", "v4")
+                    .put("enable_disk_cache", 1).put("enable_player_precreate", 1)
+                    .put("session_id", qishuiSessionId).put("cost", playedMs)
                     .put("duration", duration).put("extra_data", ""), now));
+        }
+        if (seconds > 0) {
+            long nowMs = System.currentTimeMillis();
+            list.put(qishuiEvent("usage_statistics", new JSONObject()
+                    .put("type", "tick")
+                    .put("datetime", String.valueOf(nowMs))
+                    .put("foreground_duration", segmentMs)
+                    .put("background_duration", 0)
+                    .put("duration", segmentMs), now));
         }
         return list;
     }
 
     private JSONObject qishuiBaseParams(String trackId) throws Exception {
-        return new JSONObject().put("group_type", "track").put("group_id", trackId).put("media_type", "track");
+        return new JSONObject()
+                .put("group_type", "track").put("group_id", trackId)
+                .put("media_type", "track").put("scene_name", "track_reco")
+                .put("page", "track_reco").put("queue_type", "daily_mix")
+                .put("is_red_collected", 0).put("media_start_play_mode", "loop")
+                .put("play_action_type", "next").put("risk_result", 0)
+                .put("is_preview", 0).put("track_quality", "highest")
+                .put("user_selected_quality", "highest");
     }
 
     private JSONObject qishuiEvent(String name, JSONObject params, long ts) throws Exception {
+        if (!params.has("report_count")) params.put("report_count", qishuiReportCount.incrementAndGet());
+        if (!params.has("duration_from_launch")) params.put("duration_from_launch", qishuiLaunchDurationMs());
         return new JSONObject().put("event", name).put("params", params.toString()).put("time", ts);
     }
 

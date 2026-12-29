@@ -121,6 +121,8 @@ final class NowPlayingManager {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 // Paused tracks may not receive another cursor change.
+                self?.carTitle = nil
+                self?.carSample = -.infinity
                 self?.lastSungLine = ""
                 self?.refreshSungLine()
             }
@@ -154,9 +156,77 @@ final class NowPlayingManager {
         return lyrics.lines[index].text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    #if os(iOS)
+    private weak var carWindow: UIWindow?
+    private var carLyricsActive = false
+    private var carLine: (text: String, width: CGFloat, frames: [String])?
+    private var carSample: TimeInterval = -.infinity
+    private var carTitle: String?
+
+    func setCarLyricsWindow(_ window: UIWindow?, active: Bool) {
+        carLyricsActive = active
+        carWindow = window
+        carLine = nil
+        carTitle = nil
+        carSample = -.infinity
+        refreshSungLine()
+    }
+
+    // CarPlay 没有公开标题框的尺寸。按可用宽度为专辑图、边距留空，按实际字形宽度切窗。
+    private func lyricWindows(_ text: String, width: CGFloat) -> [String] {
+        let font = UIFont.systemFont(ofSize: 22, weight: .semibold)
+        let attrs: [NSAttributedString.Key: Any] = [.font: font]
+        guard (text as NSString).size(withAttributes: attrs).width > width else { return [text] }
+        let letters = Array(text)
+        let widths = letters.map { (String($0) as NSString).size(withAttributes: attrs).width }
+        var frames: [String] = []
+        var end = 0, used: CGFloat = 0
+        for start in letters.indices {
+            while end < letters.count && (end == start || used + widths[end] <= width) {
+                used += widths[end]
+                end += 1
+            }
+            if !letters[start].isWhitespace || end == letters.count {
+                frames.append(String(letters[start..<end]))
+            }
+            if end == letters.count { break }
+            used -= widths[start]
+        }
+        return frames
+    }
+
+    func advanceCarLyrics(at seconds: TimeInterval) {
+        guard carLyricsActive, !info.isEmpty, showsSystemLyrics, let player, player.currentTrack?.id == currentTrackID,
+              let lines = player.lyrics?.lines, let i = player.lyricsCursor.activeIndex,
+              lines.indices.contains(i), seconds.isFinite else { return }
+        let line = lines[i]
+        let text = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        if text == lastSungLine && seconds >= carSample && seconds - carSample < 0.24 { return }
+        carSample = seconds
+        let available = carWindow.map { $0.bounds.width - $0.safeAreaInsets.left - $0.safeAreaInsets.right } ?? 0
+        let width = max(132, (available > 0 ? available : 480) * 0.48 - 18)
+        if carLine?.text != text || carLine?.width != width {
+            carLine = (text, width, lyricWindows(text, width: width))
+        }
+        guard let frames = carLine?.frames, !frames.isEmpty else { return }
+        let span = max(0.25, line.end - line.time)
+        let fraction = min(1, max(0, ((seconds - line.time) / span - 0.10) / 0.76))
+        let frame = frames[Int((fraction * Double(frames.count - 1)).rounded())]
+        guard frame != carTitle || text != lastSungLine else { return }
+        carTitle = frame
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = max(0, seconds)
+        push(line: text)
+    }
+    #endif
+
     /// 大标题槽位：正在唱的那句歌词；没有歌词时回到歌名。
     private var titleLine: String {
-        showsSystemLyrics && !lastSungLine.isEmpty ? lastSungLine : songTitle
+        guard showsSystemLyrics, !lastSungLine.isEmpty else { return songTitle }
+        #if os(iOS)
+        if carLyricsActive, carLine?.text == lastSungLine, let carTitle { return carTitle }
+        #endif
+        return lastSungLine
     }
 
     /// 小字槽位：歌名 — 作者（破折号与字号等宽，系统播放器里最像一条横线）。歌词占了标题之后，这里要能认出是哪首歌。
@@ -172,6 +242,11 @@ final class NowPlayingManager {
 
     /// Keep the previous lyric across instrumental gaps until the track or mode changes.
     private func refreshSungLine() {
+        #if os(iOS)
+        if carLyricsActive, let player, carTitle == nil || carLine?.text != sungLine() {
+            advanceCarLyrics(at: player.progress)
+        }
+        #endif
         push(line: sungLine())
     }
 
@@ -331,6 +406,11 @@ final class NowPlayingManager {
         let currentSung = sungLine()
         if !sameTrack {
             lastSungLine = currentSung
+            #if os(iOS)
+            carLine = nil
+            carTitle = nil
+            carSample = -.infinity
+            #endif
         } else if !currentSung.isEmpty {
             lastSungLine = currentSung
         }

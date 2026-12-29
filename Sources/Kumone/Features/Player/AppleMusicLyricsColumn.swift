@@ -69,6 +69,7 @@ struct AppleMusicLyricsColumn: View {
     @State private var activeIndex: Int?
     @State private var isUserScrolling = false
     @State private var scrollGeometry = LyricScrollGeometry()
+    @State private var originalAnchor = LyricOriginalAnchor()
     #if os(macOS)
     @State private var movement: DesktopLyricScrollTransition?
     #else
@@ -115,19 +116,11 @@ struct AppleMusicLyricsColumn: View {
         }
     }
 
-    /// 开关翻译或注音时以正在播放的这句为锚点立即无动画稳住位置，让上下歌词自然让位。
-    private func keepActiveLineAnchored(proxy: ScrollViewProxy, height: CGFloat) {
-        guard let index = activeIndex ?? cursor.activeIndex, lyrics.lines.indices.contains(index) else { return }
+    private func pinOriginalText() {
+        guard !isUserScrolling else { return }
+        originalAnchor.capture()
         movement = nil
         seekFeedback = nil
-        scrollGeometry.followedIndex = index
-        var noAnimation = Transaction(animation: nil)
-        noAnimation.disablesAnimations = true
-        scroll(proxy, to: index, height: height, transaction: noAnimation)
-        DispatchQueue.main.async {
-            guard (activeIndex ?? cursor.activeIndex) == index, lyrics.lines.indices.contains(index) else { return }
-            scroll(proxy, to: index, height: height, transaction: noAnimation)
-        }
     }
 
     private func primaryFontSize(width: CGFloat) -> CGFloat {
@@ -145,6 +138,7 @@ struct AppleMusicLyricsColumn: View {
                         ForEach(Array(lyrics.lines.enumerated()), id: \.element.id) { index, line in
                             AppleMusicLyricRow(
                                 line: line,
+                                originalAnchor: originalAnchor,
                                 isActive: cursor.activeIndex == index,
                                 distance: index - (activeIndex ?? 0),
                                 isBrowsing: isUserScrolling,
@@ -281,14 +275,14 @@ struct AppleMusicLyricsColumn: View {
                     #endif
                 }
                 .onReceive(SettingsManager.shared.$showLyricsTranslation.dropFirst()) { _ in
-                    keepActiveLineAnchored(proxy: proxy, height: viewport.size.height)
+                    pinOriginalText()
                 }
-                .onChange(of: lyrics.hasLocalReadings) { ready in
-                    guard ready, !isUserScrolling, SettingsManager.shared.lyricsAnnotation != .off else { return }
-                    keepActiveLineAnchored(proxy: proxy, height: viewport.size.height)
+                .onReceive(player.$lyrics.dropFirst()) { next in
+                    guard next?.hasLocalReadings == true, !isUserScrolling, SettingsManager.shared.lyricsAnnotation != .off else { return }
+                    pinOriginalText()
                 }
                 .onReceive(SettingsManager.shared.$lyricsAnnotation.dropFirst()) { _ in
-                    keepActiveLineAnchored(proxy: proxy, height: viewport.size.height)
+                    pinOriginalText()
                 }
                 .onDisappear {
                     seekFeedback = nil
@@ -353,6 +347,7 @@ struct AppleMusicLyricsColumn: View {
                     follow(cursor.activeIndex, proxy: proxy, height: viewport.size.height, animated: false)
                 }
                 .onChange(of: lyrics) { _ in
+                    guard !originalAnchor.pinned else { return }
                     seekFeedback = nil
                     follow(cursor.activeIndex, proxy: proxy, height: viewport.size.height, animated: false)
                 }
@@ -853,6 +848,7 @@ final class LyricBlurGate: ObservableObject {
 private struct AppleMusicLyricRow: View, Equatable {
     @Environment(\.playerBackdropInk) private var ink
     let line: LyricLine
+    let originalAnchor: LyricOriginalAnchor
     let isActive: Bool
     let distance: Int
     let isBrowsing: Bool
@@ -936,6 +932,9 @@ private struct AppleMusicLyricRow: View, Equatable {
                     line: line, isActive: isActive, size: fontSize, weight: .bold,
                     verbatim: settings.verbatimLyrics, inactiveOpacity: 1, alignment: style.lyricsAlignment.nsTextAlignment, highlightColor: rowInk, followsLyricsScale: false, followsCustomColor: false, isPlayerPage: false
                 )
+                .background {
+                    if isActive { LyricOriginalMarker(anchor: originalAnchor, lineID: line.id) }
+                }
                 if settings.showLyricsTranslation, let translation = line.translation {
                     Text(translation)
                         .font(annotationFont)

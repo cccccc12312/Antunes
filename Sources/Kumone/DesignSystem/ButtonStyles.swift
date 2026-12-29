@@ -341,10 +341,13 @@ struct MonochromeSwitchTintToggleStyle: ToggleStyle {
 
 struct AppToggleStyleModifier: ViewModifier {
     @AppStorage("settings.platformColors") private var platformColors = true
+    // 自定义主题色覆盖黑白单色（见 Theme）：启用时开关轨道走根视图的
+    // Theme.accent tint，不再用黑白修正色。
+    @AppStorage(Theme.customAccentStorageKey) private var customThemeColorHex = ""
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if platformColors {
+        if platformColors || !customThemeColorHex.isEmpty {
             content.toggleStyle(.automatic)
         } else {
             content.toggleStyle(MonochromeSwitchTintToggleStyle())

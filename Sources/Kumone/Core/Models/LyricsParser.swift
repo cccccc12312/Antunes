@@ -137,6 +137,35 @@ enum LyricsParser {
         return lines
     }
 
+    // Only borrow timing. Anchor the first syllable to QQ and preserve QQ punctuation.
+    private static func qqWords(_ text: String, at time: Double, until next: Double,
+                                candidates: [LyricLine]) -> [LyricWord]? {
+        func significant(_ c: Character) -> Bool { c.isLetter || c.isNumber }
+        let chars = Array(text)
+        let indices = chars.indices.filter { significant(chars[$0]) }
+        guard indices.count > 1 else { return nil }
+        let key = String(text.filter(significant)).lowercased()
+        let nearby = candidates.filter { abs($0.time - time) <= 1.25 }
+        guard let words = nearby.filter({ String($0.text.filter(significant)).lowercased() == key })
+            .min(by: { abs($0.time - time) < abs($1.time - time) })?.words,
+              let first = words.first(where: { $0.text.contains(where: significant) }) else { return nil }
+        var result: [LyricWord] = []
+        var cursor = 0
+        for word in words {
+            let count = word.text.filter(significant).count
+            guard count > 0 else { continue }
+            guard cursor < indices.count else { return nil }
+            let left = cursor == 0 ? 0 : indices[cursor]
+            cursor += count
+            guard cursor <= indices.count else { return nil }
+            let right = cursor == indices.count ? chars.count : indices[cursor]
+            let start = time + (word.start - first.start)
+            guard word.duration > 0, start < next, start >= (result.last?.start ?? time) else { return nil }
+            result.append(LyricWord(text: String(chars[left..<right]), start: start, duration: min(word.duration, next - start)))
+        }
+        return cursor == indices.count && result.count > 1 ? result : nil
+    }
+
     static func parse(_ response: LyricResponse) -> ParsedLyrics {
         var out = ParsedLyrics()
         out.contributor = response.lyricUser?.nickname
@@ -163,12 +192,17 @@ enum LyricsParser {
         // time spread across its characters, so the wipe runs there too.
         var lines = parseYRC(response.yrc?.lyric ?? "")
         if lines.isEmpty {
+            let timing = response.qqWordTiming.flatMap { $0.isEmpty ? nil : parseYRC($0) }
             lines = main.indices.map { index in
                 let (time, text) = main[index]
                 // A line is sung until the next one starts; the last line, or
                 // one before a long break, for six seconds.
                 let next = index + 1 < main.count ? main[index + 1].time : .infinity
                 let end = min(max(next, time), time + 6)
+                if let timing, let words = qqWords(text, at: time, until: next, candidates: timing) {
+                    return LyricLine(id: index, time: time, end: words.last?.end ?? end,
+                                     text: text, words: words)
+                }
                 return LyricLine(id: index, time: time, end: end, text: text,
                                  words: spreadWords(text, from: time, to: end))
             }

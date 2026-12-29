@@ -132,6 +132,9 @@ struct LyricsPanel: View {
                     // styles the other rows use are spelled out here.
                     color: isActive ? .primary : .secondary
                 )
+                #if os(iOS)
+                .background { if isActive { ActiveLyricPosition(lineID: line.id) } }
+                #endif
                 if settings.showLyricsTranslation, let translation = line.translation {
                     Text(translation)
                         .font(.system(size: isActive ? 13 : 12))

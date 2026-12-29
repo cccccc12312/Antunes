@@ -104,8 +104,7 @@ struct Track: Codable, Hashable, Identifiable {
         case tns, fee, mv, no, cd, noCopyrightRcmd, pc, privilege
     }
 
-    /// 无平台归属的曲目（Apple Music 目录试听）：platformSong 为 nil，
-    /// 播放走 ApplePreviewSource 注册的试听直链，不进任何平台的官方链路。
+    /// 无平台归属的曲目：platformSong 为 nil。
     init(id: Int, name: String, artists: [ArtistRef], album: AlbumRef, durationMS: Int) {
         self.id = id
         self.name = name

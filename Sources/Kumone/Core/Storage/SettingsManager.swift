@@ -370,6 +370,7 @@ final class SettingsManager: ObservableObject {
         static let localPlaylistsInLibraryMigrated = "settings.localPlaylistsInLibraryMigrated"
         static let showSearch = "settings.showSearch"
         static let searchAutoKeyboard = "settings.searchAutoKeyboard"
+        static let keepPlayerScreenOn = "settings.keepPlayerScreenOn"
         static let preferLocal = "settings.preferLocal"
         static let durationReportEnabled = "settings.durationReportEnabled"
         static let durationReportNetease = "settings.durationReportNetease"
@@ -382,7 +383,7 @@ final class SettingsManager: ObservableObject {
         static let force120Hz = "settings.force120Hz"
         #endif
         static let showLikedInCreated = "settings.showLikedInCreatedPlaylists"
-        static let searchOffMigrated = "settings.searchOffMigrated"
+        static let searchOnMigrated = "settings.searchOnMigratedV1"
         static let showLikedInCreatedMigrated = "settings.showLikedInCreatedMigrated"
         static let nowPlayingMode = "settings.nowPlayingMode"
         static let landscapeNowPlayingStyle = "settings.landscapeNowPlayingStyle"
@@ -619,6 +620,10 @@ final class SettingsManager: ObservableObject {
         didSet { UserDefaults.standard.set(searchAutoKeyboard, forKey: Keys.searchAutoKeyboard) }
     }
 
+    @Published var keepPlayerScreenOn: Bool {
+        didSet { UserDefaults.standard.set(keepPlayerScreenOn, forKey: Keys.keepPlayerScreenOn) }
+    }
+
     #if os(iOS)
     /// 强制 120 帧（ProMotion 设备前台锁高刷，默认关闭；后台/锁屏自动暂停不耗电）。
     @Published var force120Hz: Bool {
@@ -630,10 +635,29 @@ final class SettingsManager: ObservableObject {
     #endif
 
     /// 仅在用户主动点击搜索按钮或切换到底栏「搜索」板块时递增，避免冷启动或返回页面时误弹出键盘。
-    @Published var searchFocusRequestID: Int = 0
+    @Published private(set) var searchFocusRequestID: Int = 0
+    private var consumedSearchFocusID = 0
+    private var searchFocusDeadline: TimeInterval = 0
+
+    // 请求属于这次点击，横竖屏重建搜索栏时不能再次消费。
+    func consumeSearchFocusRequest() -> Int? {
+        guard searchAutoKeyboard, searchFocusRequestID != consumedSearchFocusID,
+              ProcessInfo.processInfo.systemUptime <= searchFocusDeadline else { return nil }
+        consumedSearchFocusID = searchFocusRequestID
+        return consumedSearchFocusID
+    }
+
+    func cancelPendingSearchFocus() {
+        searchFocusDeadline = 0
+    }
+
+    func isCurrentSearchFocus(_ id: Int) -> Bool {
+        id == searchFocusRequestID && searchAutoKeyboard && ProcessInfo.processInfo.systemUptime <= searchFocusDeadline
+    }
 
     func requestSearchKeyboardFocus() {
         guard searchAutoKeyboard else { return }
+        searchFocusDeadline = ProcessInfo.processInfo.systemUptime + 1
         searchFocusRequestID &+= 1
     }
 
@@ -853,9 +877,9 @@ final class SettingsManager: ObservableObject {
 
     /// 「播放时收起操控栏」：开着的时候，歌词页自然播放中把上一首/播放/下一首那排收起来，
     /// 一有操作（点歌词、切歌、暂停）就重新出现；关着就永远常驻。默认关。
-    /// 底栏歌词框的单曲进度填充：开关与填充强度（主题色不透明度）。
-    /// 默认开、16%，淡色铺背景不掩盖歌词；强度可在设置里调。
-    static let lyricProgressFillOpacityRange: ClosedRange<Double> = 0.05...0.40
+    /// 进度填充强度（主题色不透明度）：歌词胶囊与播放控制条进度条共用同一逻辑。
+    /// 歌词填充默认开、16%；强度 5%–80%，可在设置「播放控制条」里统一调。
+    static let lyricProgressFillOpacityRange: ClosedRange<Double> = 0.05...0.80
     @Published var lyricProgressFillEnabled: Bool {
         didSet { UserDefaults.standard.set(lyricProgressFillEnabled, forKey: Keys.lyricProgressFillEnabled) }
     }
@@ -910,6 +934,20 @@ final class SettingsManager: ObservableObject {
     /// 一打开 App 就出声是会影响别人的行为，得用户自己在设置里打开。
     @Published var platformColors = UserDefaults.standard.object(forKey: "settings.platformColors") as? Bool ?? true {
         didSet { UserDefaults.standard.set(platformColors, forKey: "settings.platformColors") }
+    }
+
+    /// 自定义主题色（`#RRGGBB`），空串 = 未启用、跟随平台色/黑白单色。
+    /// 非空时覆盖平台色与黑白单色，优先级见 Theme.customAccentComponents。
+    /// Theme 直接读同一个 UserDefaults key（Theme.customAccentStorageKey），
+    /// 本属性只负责 @Published 触发界面刷新与落盘。
+    @Published var customThemeColorHex = UserDefaults.standard.string(forKey: Theme.customAccentStorageKey) ?? "" {
+        didSet {
+            if customThemeColorHex.isEmpty {
+                UserDefaults.standard.removeObject(forKey: Theme.customAccentStorageKey)
+            } else {
+                UserDefaults.standard.set(customThemeColorHex, forKey: Theme.customAccentStorageKey)
+            }
+        }
     }
 
     @Published var autoResumeOnLaunch: Bool {
@@ -1069,7 +1107,7 @@ final class SettingsManager: ObservableObject {
     private static let accountSectionsKey = "settings.accountSections.v1"
     private static let lastActiveSectionAccountKey = "settings.lastActiveSectionAccountKey.v1"
     private static let sectionUserDefaultsKeys: [String] = [
-        "tabOrder", "startTab", "bottomBarLyrics", "safariTabBar", "verticalTabBar", "lyricBarAlignment",
+        "tabOrder", "startTab", "bottomBarLyrics", "safariTabBar", "verticalTabBar", "solidTabBar", "lyricBarAlignment",
         "tabBarShowsLabels", "librarySearchButton",
         "libraryOrder", "libraryShowsCreatedPlaylists", "libraryShowsCollectedPlaylists",
         "libraryShowsLiked", "libraryShowsLocalPlaylists", "libraryShowsDaily", "libraryShowsRecents", "libraryShowsRank",
@@ -1175,8 +1213,9 @@ final class SettingsManager: ObservableObject {
         if let v = snap["showMainWindowAmbientBackground"] as? Bool { showMainWindowAmbientBackground = v }
         if let v = snap["mainWindowAmbientBackgroundIntensity"] as? Double { mainWindowAmbientBackgroundIntensity = v }
         if let raw = snap["soundEffectPreset"] as? String, let v = SoundEffectPreset(rawValue: raw) { soundEffectPreset = v }
-        // Snapshots from before the vertical dock must not inherit it from another account.
+        // Snapshots from before the vertical/solid dock must not inherit them from another account.
         if snap["verticalTabBar"] == nil { defaults.set(false, forKey: "verticalTabBar") }
+        if snap["solidTabBar"] == nil { defaults.set(false, forKey: "solidTabBar") }
         for key in Self.sectionUserDefaultsKeys {
             if let value = snap[key] {
                 defaults.set(value, forKey: key)
@@ -1189,7 +1228,7 @@ final class SettingsManager: ObservableObject {
             "showHome": true,
             "showExplore": true,
             "showFM": true,
-            "showSearch": false,
+            "showSearch": true,
             "showLibrary": true,
             "showLikedInCreated": false,
             "tabOrder": "home,explore,fm,search,library",
@@ -1362,15 +1401,23 @@ final class SettingsManager: ObservableObject {
         showFM = vFM
         showLibrary = vLibrary
         showExplore = vExplore
-        // 搜索板块默认关闭：老版本默认是开且从未写过这个键，迁移一次；
-        // 用户此前手动开过的（键已存在）保持不动。
-        if defaults.object(forKey: Keys.searchOffMigrated) == nil {
-            defaults.set(false, forKey: Keys.showSearch)
-            defaults.set(true, forKey: Keys.searchOffMigrated)
+        // 2026-12-29 用户指令：五个板块（含「搜索」）改为默认全开。
+        // 一次性迁移键 `settings.searchOnMigratedV1` 将历史默认关闭的旧安装及分账号快照切回开启；
+        // 之后用户手动关闭搜索不再覆盖。如需回滚，删除该迁移键或改回默认 false。
+        if defaults.object(forKey: Keys.searchOnMigrated) == nil {
+            defaults.set(true, forKey: Keys.showSearch)
+            if var all = defaults.dictionary(forKey: Self.accountSectionsKey) as? [String: [String: Any]] {
+                for key in all.keys {
+                    all[key]?["showSearch"] = true
+                }
+                defaults.set(all, forKey: Self.accountSectionsKey)
+            }
+            defaults.set(true, forKey: Keys.searchOnMigrated)
         }
-        let vSearch = defaults.object(forKey: Keys.showSearch) as? Bool ?? false
+        let vSearch = defaults.object(forKey: Keys.showSearch) as? Bool ?? true
         showSearch = vSearch
         searchAutoKeyboard = defaults.object(forKey: Keys.searchAutoKeyboard) as? Bool ?? false
+        keepPlayerScreenOn = defaults.bool(forKey: Keys.keepPlayerScreenOn)
         preferLocal = defaults.bool(forKey: Keys.preferLocal)
         // 上报改为主动开启。仅迁移从未手动设置的安装，回滚时只撤销未手选的默认值。
         let reportMigration = "settings.durationReportOptInV1"
@@ -1725,23 +1772,14 @@ struct SavedPlaybackAccount {
 @MainActor
 final class PlaybackSources: ObservableObject {
     enum Mode: String, CaseIterable {
-        /// 路径优先：官方（含跨官方匹配）→ 其他已登录平台 → 自定义音源 → Apple Music 试听，每层各自从高到低取档。
+        /// 路径优先：官方（含跨官方匹配）→ 其他已登录平台 → 自定义音源，每层各自从高到低取档。
         case pathPriority = "path"
-        /// 音质优先：外层按档位从高到低，每档依次 官方 → 其他已登录平台 → 自定义音源；Apple Music 试听只在标准档兜底。
+        /// 音质优先：外层按档位从高到低，每档依次 官方 → 其他已登录平台 → 自定义音源。
         case qualityPriority = "quality"
         case official, accounts, custom
-        /// Apple Music 目录试听（约 30 秒）：完整播放需要与开发者账号绑定的
-        /// MusicKit 权限加订阅，自签名安装拿不到，所以这一层只有试听片段。
-        case apple
 
-        /// Apple 试听层目前只接了 iOS 播放链，macOS 的来源列表里不展示它，
-        /// 免得选了却播不了；自动模式在 macOS 也不会走到这一层。
         static var allCases: [Mode] {
-            #if os(iOS)
-            [.pathPriority, .qualityPriority, .official, .accounts, .custom, .apple]
-            #else
             [.pathPriority, .qualityPriority, .official, .accounts, .custom]
-            #endif
         }
 
         /// 旧版本存的是 "automatic"/"auto"/空串：统一迁移到路径优先。
@@ -1756,12 +1794,11 @@ final class PlaybackSources: ObservableObject {
         /// 弹窗中展示的来源说明（不含适用人群）。
         var summary: String {
             switch self {
-            case .pathPriority: "路径优先 · 先在当前平台从目标音质逐档降低。全部不可用时，再依次尝试其他已登录平台、自定义音源，每条路径都从目标音质开始；最后以 Apple Music 试听兜底。"
+            case .pathPriority: "路径优先 · 先在当前平台从目标音质逐档降低。全部不可用时，再依次尝试其他已登录平台、自定义音源，每条路径都从目标音质开始。"
             case .qualityPriority: "音质优先 · 先在所有可用来源查找目标音质，命中即播放。都不可用时再降低一档。"
             case .official: "官方 · 仅使用当前平台的官方音源，目标音质不可用时逐档降低。"
             case .accounts: "其他已登录平台 · 只使用其他已登录平台的音源。"
             case .custom: "自定义音源 · 仅使用已启用的第三方音源，跳过官方和其他平台的查找，通常比路径优先更快。"
-            case .apple: "Apple Music · 使用 Apple 目录的试听音频，约 30 秒，无需订阅或登录。完整播放需要与开发者账号绑定的 MusicKit 权限加 Apple Music 订阅，自签名安装无法提供，所以这里只有试听片段，不是整首歌。"
             }
         }
 
@@ -1773,7 +1810,6 @@ final class PlaybackSources: ObservableObject {
             case .official: "适合以当前平台官方音源为主、希望稳定获得官方音质的用户。"
             case .accounts: "适合在其他平台有会员、希望保留当前歌单的用户。"
             case .custom: "适合只使用第三方音源的用户。"
-            case .apple: "适合没有会员、想先试听确认歌曲，或其他来源都拿不到时兜底的用户。"
             }
         }
 
@@ -1785,16 +1821,14 @@ final class PlaybackSources: ObservableObject {
             case .official: "官方"
             case .accounts: "其他已登录平台"
             case .custom: "自定义音源"
-            case .apple: "Apple Music"
             }
         }
 
-        /// 两个自动模式各层全试，Apple 试听排在最后。
+        /// 两个自动模式各层全试。
         var isAutomatic: Bool { self == .pathPriority || self == .qualityPriority }
         var allowsOfficial: Bool { isAutomatic || self == .official }
         var allowsAccounts: Bool { isAutomatic || self == .accounts }
         var allowsCustom: Bool { isAutomatic || self == .custom }
-        var allowsApple: Bool { isAutomatic || self == .apple }
     }
     static let shared = PlaybackSources()
     static let modeKey = "playbackSourceSelection.v3"
@@ -1856,6 +1890,8 @@ final class PlaybackSources: ObservableObject {
         // 自定义音源已移除：清掉旧版本保存的音源清单与全局选择。
         UserDefaults.standard.removeObject(forKey: "playbackSourceManifests")
         UserDefaults.standard.removeObject(forKey: "playbackSourceSelection.v2")
+        // Apple Music 试听已移除：清掉旧版本登记的试听直链注册表。
+        UserDefaults.standard.removeObject(forKey: "applePreviewRegistry.v1")
         #endif
     }
 

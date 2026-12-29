@@ -134,6 +134,7 @@ struct AppleMusicNowPlayingView: View {
             let isPortrait = geo.size.height >= geo.size.width
             ZStack {
                 backdrop(isPortrait: isPortrait)
+                    .background(ArtworkRotationObserver().allowsHitTesting(false))
                 if isPortrait {
                     portraitBody(size: geo.size)
                 } else {

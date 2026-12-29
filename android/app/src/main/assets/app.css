@@ -1876,6 +1876,89 @@ body.chrome-hidden #chrome.dual-dock{display:none}
 @keyframes dock-rail-in{from{opacity:0;transform:scale(.62)}}
 @keyframes dock-line-in{from{opacity:0;transform:translateY(9px)}}
 
+/* 实体底栏（非悬浮）：贴底铺满、无悬浮圆角与毛玻璃。 */
+#chrome.solid-dock{left:0;right:0;bottom:0;max-width:none;margin:0;gap:0;padding:0 0 var(--safe-bottom);background:var(--surface);border-top:.5px solid var(--line);box-shadow:0 -2px 10px rgba(0,0,0,.04);pointer-events:auto}
+body.chrome-hidden #chrome.solid-dock,#chrome.solid-dock.is-empty{display:none}
+:root[data-theme=dark] #chrome.solid-dock{box-shadow:0 -2px 12px rgba(0,0,0,.28)}
+#chrome.solid-dock .mini{margin:8px 12px 4px;min-height:52px;padding:5px 8px;gap:8px;border-radius:12px;background:color-mix(in srgb,var(--accent) 8%,var(--surface));border:.5px solid color-mix(in srgb,var(--line) 65%,transparent)}
+:root[data-theme=dark] #chrome.solid-dock .mini{background:color-mix(in srgb,var(--accent) 14%,var(--surface))}
+#chrome.solid-dock .mini:only-child{margin-bottom:8px}
+#chrome.solid-dock .mini-cover{width:40px;height:40px;border-radius:8px;box-shadow:0 1px 4px rgba(0,0,0,.14)}
+#chrome.solid-dock .tabs{height:52px;width:100%;flex:none;padding:0;border-radius:0;background:transparent}
+:root[data-tab-labels=off] #chrome.solid-dock .tabs{height:48px}
+#chrome.solid-dock .tab{height:100%;border-radius:0;background:transparent;color:var(--secondary);gap:3px}
+#chrome.solid-dock .tab.active{color:var(--accent);background:transparent}
+#chrome.solid-dock .tab svg{width:22px;height:22px}
+body.solid-dock-active:not(.chrome-hidden) #page{padding-bottom:calc(var(--safe-bottom) + 64px)}
+body.solid-dock-active:not(.chrome-hidden) #page.has-track{padding-bottom:calc(var(--safe-bottom) + 128px)}
+body.solid-dock-active:not(.chrome-hidden) #page.library-only:not(.has-track){padding-bottom:calc(var(--safe-bottom) + 16px)}
+body.solid-dock-active:not(.chrome-hidden) #page.library-only.has-track{padding-bottom:calc(var(--safe-bottom) + 80px)}
+@media(orientation:landscape) and (min-width:600px){
+  #chrome.solid-dock{flex-direction:row;align-items:center;gap:12px;padding:6px 16px calc(var(--safe-bottom) + 6px)}
+  #chrome.solid-dock .mini{margin:0;flex:0 1 360px;min-width:220px}
+  #chrome.solid-dock .mini:only-child{margin:0;flex:1 1 auto;max-width:none}
+  #chrome.solid-dock .tabs{flex:1;height:48px}
+  body.solid-dock-active:not(.chrome-hidden) #page,
+  body.solid-dock-active:not(.chrome-hidden) #page.has-track{padding-bottom:calc(var(--safe-bottom) + 74px)}
+}
+
+/* 大图主页（参考图三段式：快捷入口 + 最近播放横滑大卡 + 自建/收藏歌单双列大图） */
+.big-home{display:flex;flex-direction:column;gap:20px;padding-bottom:12px}
+.big-home>.group{margin:0 16px}
+.big-home-quick{display:flex;align-items:center;justify-content:space-evenly;gap:6px;padding:10px 10px;border-top:.5px solid color-mix(in srgb,var(--ink) 10%,transparent);--quick-size:48px;--quick-ic:21px}
+.big-home-quick.is-single{justify-content:center}
+.big-home-quick[data-count="1"],.big-home-quick[data-count="2"]{--quick-size:52px;--quick-ic:23px}
+.big-home-quick[data-count="3"]{--quick-size:50px;--quick-ic:22px}
+.big-home-quick[data-count="4"]{--quick-size:48px;--quick-ic:21px}
+.big-home-quick[data-count="5"]{--quick-size:44px;--quick-ic:20px}
+.big-home-quick[data-count="6"]{--quick-size:40px;--quick-ic:18px}
+.big-home-quick[data-count="7"]{--quick-size:38px;--quick-ic:17px}
+.big-home-quick-btn{width:min(var(--quick-size),calc((100vw - 52px - (var(--quick-count,1) - 1) * 6px) / var(--quick-count,1)));height:min(var(--quick-size),calc((100vw - 52px - (var(--quick-count,1) - 1) * 6px) / var(--quick-count,1)));flex:0 0 auto;display:grid;place-items:center;border-radius:50%;background:color-mix(in srgb,var(--ink) 7%,transparent);color:var(--ink)}
+.big-home-quick-btn:active{transform:scale(.94)}
+.big-home-quick-ic{display:grid;place-items:center;color:var(--ink)}
+.big-home-quick-ic.heart{color:#ff4769}
+.big-home-quick-ic svg{width:var(--quick-ic);height:var(--quick-ic)}
+.big-home-section{display:flex;flex-direction:column;gap:12px}
+.big-home-head{display:flex;align-items:center;justify-content:space-between;padding:0 16px;gap:12px}
+.big-home-head-btn{display:flex;align-items:center;justify-content:space-between;width:100%;text-align:left;color:var(--ink)}
+.big-home-head-btn h2{margin:0;font-size:1.25rem;font-weight:700;line-height:1.25}
+.big-home-sec-title{margin:0;font-size:1.25rem;font-weight:700;line-height:1.25;color:var(--ink)}
+.big-home-sec-title span{font-size:1rem;font-weight:600;color:var(--secondary);margin-left:4px}
+.big-home-actions{display:flex;align-items:center;gap:12px;flex:none}
+.big-home-act-btn{width:32px;height:32px;display:grid;place-items:center;color:var(--secondary);border-radius:50%}
+.big-home-act-btn svg{width:19px;height:19px}
+.big-home-shelf{display:flex;gap:12px;overflow-x:auto;padding:0 16px;scrollbar-width:none;scroll-snap-type:x proximity;scroll-padding-inline:16px}
+.big-home-recent-card{flex:0 0 116px;width:116px;display:flex;flex-direction:column;gap:6px;text-align:left;scroll-snap-align:start;color:var(--ink)}
+.big-home-card-art{position:relative;width:100%;aspect-ratio:1;border-radius:12px;overflow:hidden;background:color-mix(in srgb,var(--ink) 8%,transparent)}
+.big-home-card-img{width:100%;height:100%;object-fit:cover;display:block}
+.big-home-card-ph{width:100%;height:100%;display:grid;place-items:center;color:var(--secondary)}
+.big-home-card-ph svg{width:32px;height:32px}
+.big-home-liked-art{width:100%;height:100%;display:grid;place-items:center;background:rgba(255,95,126,.34);color:#fff}
+.big-home-liked-art svg{width:46px;height:46px}
+.big-home-mosaic{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:1px;width:100%;height:100%}
+.big-home-mosaic-slot{position:relative;display:block;width:100%;height:100%;overflow:hidden;background:color-mix(in srgb,var(--ink) 8%,transparent)}
+.big-home-mosaic-prev,.big-home-mosaic-cur{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
+.big-home-mosaic-cur{opacity:0;transition:opacity .35s ease}
+.big-home-mosaic-cur.is-ready{opacity:1}
+.big-home-play{position:absolute;right:8px;bottom:8px;color:#fff;display:grid;place-items:center;filter:drop-shadow(0 1px 3px rgba(0,0,0,.5))}
+.big-home-play svg{width:16px;height:16px;fill:currentColor;stroke-width:0}
+.big-home-card-title{font-size:.875rem;font-weight:600;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
+.big-home-card-sub{font-size:.75rem;line-height:1.3;color:var(--secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.big-home-pl-shelf{display:flex;gap:12px;overflow-x:auto;padding:0 16px;scrollbar-width:none;scroll-snap-type:x proximity;scroll-padding-inline:16px}
+.big-home-pl-card{flex:0 0 calc((100% - 24px) / 2.5);display:flex;flex-direction:column;gap:6px;text-align:left;min-width:0;scroll-snap-align:start;color:var(--ink)}
+.big-home-pl-card .big-home-card-title{font-size:.875rem}
+.big-home-pl-card .big-home-card-sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.big-home-empty{text-align:center;color:var(--secondary);font-size:.875rem;padding:20px 16px;margin:0}
+@media(orientation:landscape) and (min-width:600px){
+  .big-home-header-card{display:flex;align-items:center}
+  .big-home-header-card>.profile-row{flex:0 0 46%;min-width:0;padding:12px 16px}
+  .big-home-header-card>.profile-row:only-child{flex:1 1 100%}
+  .big-home-header-card>.profile-row .list-label small{white-space:normal;word-break:break-word;line-height:1.45}
+  .big-home-header-card>.big-home-quick{flex:1 1 54%;min-width:0;border-top:0;border-left:.5px solid color-mix(in srgb,var(--ink) 10%,transparent);padding:10px 12px}
+  .big-home-header-card>.big-home-quick .big-home-quick-btn{width:min(var(--quick-size),calc((54vw - 44px - (var(--quick-count,1) - 1) * 6px) / var(--quick-count,1)));height:min(var(--quick-size),calc((54vw - 44px - (var(--quick-count,1) - 1) * 6px) / var(--quick-count,1)))}
+  .big-home-pl-card{flex:0 0 156px}
+}
+
 /* 设置目录和详情共用固定标题栏，只有内容区滚动。 */
 .settings-sheet.sheet{display:flex;flex-direction:column;overflow:hidden;padding-bottom:0}
 .settings-sheet>.sheet-header,.settings-sheet>.drag{flex:none}
@@ -2083,3 +2166,7 @@ body.chrome-hidden #chrome.dual-dock{display:none}
 @media (orientation:landscape) and (min-width:540px){
   .playlist-tracks.selecting > .select-bar{top:4px}
 }
+
+/* 翻译、注音收起时为首尾歌词补足滚动距离。 */
+#np-visual.lyrics[style*="--pin-start"]::before{content:"";display:block;height:var(--pin-start)}
+#np-visual.lyrics[style*="--pin-end"]::after{content:"";display:block;height:var(--pin-end)}

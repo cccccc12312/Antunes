@@ -322,6 +322,8 @@ struct LyricResponse: Codable {
     /// Verbatim (word-by-word) lyrics for karaoke highlighting; only present
     /// on the `/song/lyric/v1` endpoint and only for songs that have them.
     let yrc: LyricBody?
+    // nil for other sources. QQ retains its own lines even when no word timing matches.
+    var qqWordTiming: String? = nil
     let ytlrc: LyricBody?
     let yromalrc: LyricBody?
     /// 纯音乐标记：有它就不再找歌词行（与备用源码同一字段）。

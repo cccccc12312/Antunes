@@ -177,6 +177,7 @@ final class PlayerService: ObservableObject {
             }
         }
     }
+    private var lyricRequestID = UUID()
     private var readingTask: Task<Void, Never>?
     private var manualJyutpingTrack: Int?
     @Published private var catalogueChorus: [ChorusSegment] = []
@@ -218,7 +219,7 @@ final class PlayerService: ObservableObject {
 
     /// 迷你条左滑预览的下一首（与 `advanceToNext()` 逻辑一致）。
     var nextPreviewTrack: Track? {
-        if usesOfflineQueue { return nextCandidates().first?.track }
+        if usesOfflineQueue { return nextCandidates(limit: 1).first?.track }
         if let inserted = playNextList.first { return inserted }
         if isRadioSession { return fmUpcoming.first }
         guard !activeQueue.isEmpty else { return nil }
@@ -850,6 +851,9 @@ final class PlayerService: ObservableObject {
         if index != lyricsCursor.activeIndex {
             lyricsCursor.activeIndex = index
         }
+        #if os(iOS)
+        systemSession?.advanceCarLyrics(at: seconds)
+        #endif
     }
 
     func seek(to seconds: TimeInterval, completion: (@MainActor () -> Void)? = nil) {
@@ -1704,13 +1708,6 @@ final class PlayerService: ObservableObject {
             if let localLease { try? await OfflineStore.shared.release(localLease) }
             return
         }
-        // 聚合登录 Apple 页点播的曲目：试听直链已登记，直接装试听，
-        // 不走本地副本/官方/借源任何一层（它不属于五大平台）。
-        if let previewURL = ApplePreviewSource.registeredPreviewURL(forTrackID: track.id) {
-            if let localLease { try? await OfflineStore.shared.release(localLease) }
-            await installApplePreview(previewURL, for: track, generation: generation, resumeAt: resumeAt)
-            return
-        }
         let preferred = requestedQuality ?? SettingsManager.shared.audioQuality
         let mode = PlaybackSources.shared.mode
         let origin = trackSourcePlatform(track)
@@ -2133,43 +2130,7 @@ final class PlayerService: ObservableObject {
         guard generation == resolveGeneration, settings.mode == mode else { return false }
         if await tryCustomSourceLayer(for: track, generation: generation, requested: requested,
                                       exactTier: exactTier, mode: mode, resumeAt: resumeAt) { return true }
-        guard generation == resolveGeneration, settings.mode == mode else { return false }
-        // Apple Music 试听是最后一层：显式 Apple 模式只走它（前两层已被
-        // allowsAccounts / allowsCustom 关掉），自动模式全部失败后才兜底。
-        if await tryApplePreviewLayer(for: track, generation: generation,
-                                      exactTier: exactTier, mode: mode, resumeAt: resumeAt) { return true }
         return false
-    }
-
-    /// Apple Music 试听层：目录里匹配同一首歌，播约 30 秒的试听片段。
-    /// 试听按标准档计，音质优先只在降到标准档时才接受它。
-    private func tryApplePreviewLayer(for track: Track, generation: Int,
-                                      exactTier: AudioQuality?, mode: PlaybackSources.Mode,
-                                      resumeAt: TimeInterval) async -> Bool {
-        guard mode.allowsApple else { return false }
-        if let exactTier, exactTier.qualityRank > AudioQuality.standard.qualityRank { return false }
-        guard let url = await ApplePreviewSource.previewURL(for: track),
-              generation == resolveGeneration, PlaybackSources.shared.mode == mode else { return false }
-        if mode == .apple {
-            ToastCenter.shared.show(String(localized: "Apple Music 试听，约 30 秒"))
-        }
-        await installApplePreview(url, for: track, generation: generation, resumeAt: resumeAt)
-        return generation == resolveGeneration
-    }
-
-    /// 装 Apple 试听片段：播放来源兜底与聚合登录 Apple 页点播共用。
-    /// 和官方试听片段同等对待：不进缓存、不给下载复用这条流。
-    private func installApplePreview(_ url: URL, for track: Track, generation: Int,
-                                     resumeAt: TimeInterval) async {
-        playingAlternateSource = true
-        playingOffline = false
-        borrowedPlatform = "Apple Music 试听"
-        customSourcePlatform = nil
-        servedQuality = AudioQuality.standard.rawValue
-        isTrial = true
-        await installResolvedAsset(AVURLAsset(url: url), for: track, generation: generation,
-                                   durationMS: ApplePreviewSource.previewDurationMS,
-                                   remoteURL: url, resourceLoader: nil, resumeAt: resumeAt)
     }
 
     /// 自定义音源层。exactTier 非 nil 时只接受实际档位 >= 该档的结果（低档视为该档失败）。
@@ -2688,7 +2649,7 @@ final class PlayerService: ObservableObject {
     /// 切歌后等待设置秒数（默认 10 秒，设置「无源跳歌等待」可调）仍未出声
     /// 就判定解析失败，走 handleUnplayable 同款收尾
     /// （弹提示 + 自动跳下一首，连续失败上限不变）。解析链是官方→其他账号→
-    /// 自定义→Apple 试听逐层串行试的，单请求虽有超时，整链能拖几分钟，
+    /// 自定义逐层串行试的，单请求虽有超时，整链能拖几分钟，
     /// 个别整曲下载（借源 FLAC/自定义落盘）更是没有总时限；此前只有 item
     /// 装载后的 stall 检查，解析阶段挂住就无限卡、无提示也不跳歌。
     /// 手动暂停/中断会取消看门狗，恢复播放时重新武装；拖进度、双播放器
@@ -3255,23 +3216,30 @@ final class PlayerService: ObservableObject {
 
     @discardableResult
     private func loadLyrics(for track: Track, generation: Int, forceReload: Bool = false) async -> Bool {
+        let requestID = UUID()
+        lyricRequestID = requestID
         isLoadingLyrics = true
         defer {
-            if generation == resolveGeneration {
+            if requestID == lyricRequestID, generation == resolveGeneration {
                 isLoadingLyrics = false
             }
         }
         let scope = offlineAccountScope
         let radio = usesRadioLyrics(for: track)
         let manualSource = lyricsSource(for: track)
-        if !forceReload && manualSource == .auto && (!radio || usesOfflineQueue), let scope,
+        var cachedQQ: LyricResponse?
+        if !forceReload && (manualSource == .auto || manualSource == .qq) && (!radio || usesOfflineQueue), let scope,
            let saved = await OfflineMetadataStore.shared.lyrics(trackID: track.id, scope: scope),
            FallbackLyricsService.hasUsableLyrics(saved) {
-            guard generation == resolveGeneration else { return false }
-            applyLyrics(saved, for: track)
-            updateLyricsCursor(at: progress)
+            guard requestID == lyricRequestID, generation == resolveGeneration else { return false }
+            if let timing = saved.qqWordTiming, !timing.isEmpty { cachedQQ = saved }
+            if manualSource == .auto || saved.qqWordTiming != nil {
+                applyLyrics(saved, for: track)
+                updateLyricsCursor(at: progress)
+            }
         }
         guard !usesOfflineQueue else { return lyrics != nil }
+        var fromQQ = manualSource == .qq
         var response: LyricResponse?
         if manualSource != .auto {
             response = await FallbackLyricsService.resolve(for: track, source: manualSource)
@@ -3285,6 +3253,7 @@ final class PlayerService: ObservableObject {
                     }
                 case .qq:
                     if let meta = QQMusicAuth.shared.trackMeta(for: track.id) {
+                        fromQQ = true
                         response = await QQMusicAuth.shared.fetchLyrics(songmid: meta.mid)
                     }
                 case .kugou, .qishui, .bodian:
@@ -3293,6 +3262,7 @@ final class PlayerService: ObservableObject {
                     }
                 }
             } else if let qqMeta = QQMusicAuth.shared.trackMeta(for: track.id) {
+                fromQQ = true
                 response = await QQMusicAuth.shared.fetchLyrics(songmid: qqMeta.mid)
             } else if QQMusicAuth.shared.isActivePlatform {
                 response = nil
@@ -3302,23 +3272,27 @@ final class PlayerService: ObservableObject {
             // 官方暂无歌词时再自动配对；电台不改变单曲原有的手动来源设置，且仅绑定到该单曲。
             if !FallbackLyricsService.hasUsableLyrics(response) {
                 if let matched = await FallbackLyricsService.resolveWithSource(for: track) {
+                    fromQQ = matched.source == .qq
                     response = matched.response
                     let trackKey = FallbackLyricsService.storageKey(for: track)
                     let activeKey = currentTrack.flatMap(FallbackLyricsService.storageKey(for:))
-                    if !radio, generation == resolveGeneration, trackKey != nil, trackKey == activeKey {
+                    if !radio, requestID == lyricRequestID, generation == resolveGeneration, trackKey != nil, trackKey == activeKey {
                         FallbackLyricsService.setSource(matched.source, for: track)
                         lyricsSourceVersion &+= 1
                     }
                 }
             }
         }
-        guard generation == resolveGeneration else { return false }
-        guard let response, FallbackLyricsService.hasUsableLyrics(response) else {
+        guard requestID == lyricRequestID, generation == resolveGeneration else { return false }
+        guard var response, FallbackLyricsService.hasUsableLyrics(response) else {
             if forceReload {
                 lyrics = nil
                 updateLyricsCursor(at: progress)
             }
             return false
+        }
+        if fromQQ && response.yrc == nil {
+            response.qqWordTiming = cachedQQ?.lrc?.lyric == response.lrc?.lyric ? (cachedQQ?.qqWordTiming ?? "") : ""
         }
         applyLyrics(response, for: track)
         updateLyricsCursor(at: progress)
@@ -3326,6 +3300,22 @@ final class PlayerService: ObservableObject {
         // 歌词文本很小：听过就缓存，不依赖「歌曲缓存」开关或是否已下载。
         if let scope {
             await OfflineMetadataStore.shared.keepPlaybackData(track: track, lyrics: response, scope: scope)
+        }
+        // Never delay a successful QQ source switch while looking for word timings.
+        if response.qqWordTiming == "", requestID == lyricRequestID, generation == resolveGeneration {
+            Task { [weak self, response] in
+                guard let timing = await FallbackLyricsService.wordTimingForQQ(track), !timing.isEmpty,
+                      let self, requestID == self.lyricRequestID, generation == self.resolveGeneration,
+                      self.currentTrack?.id == track.id, self.offlineAccountScope == scope else { return }
+                var timed = response
+                timed.qqWordTiming = timing
+                self.applyLyrics(timed, for: track)
+                self.updateLyricsCursor(at: self.progress)
+                self.saveLastLyricsSnapshot(trackID: track.id, scope: scope, response: timed)
+                if let scope {
+                    await OfflineMetadataStore.shared.keepPlaybackData(track: track, lyrics: timed, scope: scope)
+                }
+            }
         }
         return true
     }
@@ -3349,9 +3339,9 @@ final class PlayerService: ObservableObject {
     private var offlineAccountScope: String? { AccountStore.shared.offlineScope }
     private var usesOfflineQueue: Bool { networkState.isKnown && !networkState.connected }
 
-    private func nextCandidates() -> [PlaybackQueueCandidate] {
+    private func nextCandidates(limit: Int = .max) -> [PlaybackQueueCandidate] {
         PlaybackQueuePlan.next(queue: activeQueue, currentIndex: currentIndex, inserted: playNextList,
-                               fm: fmUpcoming, isFM: isRadioSession, repeatAll: wrapsQueue)
+                               fm: fmUpcoming, isFM: isRadioSession, repeatAll: wrapsQueue, limit: limit)
     }
 
     /// Everything the prefetch window depends on. `@Published` fires before

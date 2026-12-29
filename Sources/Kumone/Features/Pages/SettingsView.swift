@@ -168,7 +168,8 @@ fileprivate enum SettingsCategory: String, CaseIterable, Codable {
             ("Apple Music播放器", "AppleMusic 播放器风格 播放器页面"),
             ("副歌定位", "副歌 高潮 定位点 区域 进度条 播放器页面"),
             ("底部常用功能管理", "底部按钮 液态按钮 扁平化 播放器页面"),
-            ("播放控制条进度条美化", "播放控制器进度条美化 播放控制器进度 迷你播放器进度 进度填充 播放控制条"),
+            ("播放控制条进度条美化", "播放控制器进度条美化 播放控制器进度 迷你播放器进度 进度填充 填充强度 播放控制条"),
+            ("歌词进度填充", "填充强度 歌词胶囊 底栏歌词 播放控制条"),
             ("播放控制条切歌按钮", "播放控制器切歌按钮 控制器切歌按钮 切歌按钮 上一首 下一首 播放控制条"),
             ("播放控制条歌词", "迷你播放器歌词 控制条歌词 播放控制条"),
             ("系统锁屏全屏封面", "锁屏全屏封面 锁屏封面 系统播放器"),
@@ -178,19 +179,20 @@ fileprivate enum SettingsCategory: String, CaseIterable, Codable {
         ]
         case .appearance: return [
             ("主题", "浅色 深色 跟随系统"),
+            ("主页风格", "列表主页 大图主页 我的页风格"),
             ("全局玻璃以及壁纸", "液态玻璃 我的页玻璃"),
             ("壁纸", "壁纸库 浅色壁纸 深色壁纸 自定义壁纸 图片 横屏壁纸 竖屏壁纸 壁纸用于其他板块页"),
             ("自建玻璃", "Anyu 磨砂强度 透明度"),
             ("平台主题色", ""),
+            ("自定义主题色", "颜色 色板 主题色"),
             ("主界面环境色", "背景色强度"),
             ("全局字体大小", "缩放")
         ]
         case .sections: return [
-            ("底栏风格", "板块管理 底栏管理 双播放器底栏 竖式底栏 Safari底栏 歌词底栏 仅板块底栏"),
+            ("底栏风格", "板块管理 底栏管理 双播放器底栏 竖式底栏 实体底栏 实体材质底栏 非悬浮底栏 Safari底栏 歌词底栏 仅板块底栏"),
             ("底栏图标粗细", ""),
             ("底栏文字", ""),
             ("底栏歌词对齐", ""),
-            ("歌词进度填充", "填充强度 底栏歌词"),
             ("冷启动板块", "启动页"),
             ("推荐页板块", "分组方式 横屏分组 QQ音乐 网易云 酷狗 汽水 波点"),
             ("我的音乐板块", "最近播放 每日推荐 我的收藏 我的下载 音乐云盘 听歌排行"),
@@ -205,6 +207,7 @@ fileprivate enum SettingsCategory: String, CaseIterable, Codable {
             ("提前预加载", "预加载 缓存 队列"),
             ("仅 Wi-Fi", "移动数据 流量 预加载 Wi-Fi"),
             ("点击搜索自动弹出键盘", "搜索 键盘 自动聚焦"),
+            ("播放时播放器页面屏幕常亮", "常亮 息屏 锁屏"),
             ("CarPlay", "车载 车机"),
             ("iCloud 同步", "数据同步 登录同步")
         ]
@@ -412,16 +415,18 @@ struct SettingsView: View {
     @AppStorage("bottomBarLyrics") private var bottomBarLyrics = true
     @AppStorage("safariTabBar") private var safariTabBar = false
     @AppStorage("verticalTabBar") private var verticalTabBar = false
+    @AppStorage("solidTabBar") private var solidTabBar = false
 
     #if os(iOS)
     @AppStorage("dualPlayerBar") private var dualPlayerBar = false
-    private enum BottomBarStyle: Hashable { case sections, lyrics, safari, vertical, dual }
+    private enum BottomBarStyle: Hashable { case sections, lyrics, safari, vertical, dual, solid }
 
     // Keep existing per-account choices and use the original keys for older clients.
     private var bottomBarStyle: Binding<BottomBarStyle> {
         Binding(get: {
             if dualPlayerBar { return .dual }
             if verticalTabBar { return .vertical }
+            if solidTabBar { return .solid }
             if #available(iOS 26.0, *), safariTabBar { return .safari }
             return bottomBarLyrics ? .lyrics : .sections
         }, set: { style in
@@ -430,6 +435,7 @@ struct SettingsView: View {
             if style == .dual { return }
             if style == .sections || style == .lyrics { bottomBarLyrics = style == .lyrics }
             verticalTabBar = style == .vertical
+            solidTabBar = style == .solid
             safariTabBar = style == .safari
         })
     }
@@ -438,6 +444,7 @@ struct SettingsView: View {
     @AppStorage("customGlass") private var customGlass = false
     #endif
     @AppStorage("libraryGlass") private var libraryGlassOn = false
+    @AppStorage("libraryLayoutStyle") private var libraryLayoutStyle = "list"
     @AppStorage("lyricBarAlignment") private var lyricBarAlignment = "center"
     @AppStorage("tabOrder") private var tabOrder = "home,explore,fm,search,library"
     @AppStorage("startTab") private var startTab = "library"
@@ -646,7 +653,7 @@ struct SettingsView: View {
     }
 
     private var matchesCustomSourcesSection: Bool { matchesSearch("自定义音源", "音源", "脚本", "导入") }
-    private var matchesHomeTabsGroup: Bool { matchesSearch("底栏管理", "底栏风格", "双播放器底栏", "仅板块底栏", "歌词底栏", "竖式底栏", "长按切换账号", "底栏歌词", "Safari底栏", "Safari", "原生底栏", "主页板块", "推荐", "精选", "探索", "漫游", "搜索", "我的", "底栏", "板块管理") }
+    private var matchesHomeTabsGroup: Bool { matchesSearch("底栏管理", "底栏风格", "双播放器底栏", "仅板块底栏", "歌词底栏", "竖式底栏", "非悬浮底栏", "实体材质底栏", "实体底栏", "长按切换账号", "底栏歌词", "Safari底栏", "Safari", "原生底栏", "主页板块", "推荐", "精选", "探索", "漫游", "搜索", "我的", "底栏", "板块管理") }
     private var matchesLibraryRowsGroup: Bool { matchesSearch("我的音乐板块", "我喜欢的音乐", "每日推荐", "最近播放", "我的收藏", "我的下载", "音乐云盘", "听歌排行", "板块管理") }
     private var matchesLibraryPlaylistsGroup: Bool { matchesSearch("主页歌单展示", "展示创建的歌单", "展示收藏的歌单", "我喜欢的音乐显示在创建的歌单", "展示其他已登录账号的歌单", "板块管理") }
     private var matchesRecommendedSectionsGroup: Bool { matchesSearch("推荐页板块", "推荐板块", "分组方式", "全屏分组", "不分组", "横屏分组", "网易云", "QQ音乐", "酷狗", "汽水", "波点", "板块管理") }
@@ -659,7 +666,8 @@ struct SettingsView: View {
     private var matchesPortraitCoverRow: Bool { matchesSearch("竖屏歌单封面风格", "经典歌单封面", "渐变封面柔和", "渐变封面压暗", "外观") }
     private var matchesLandscapeCoverRow: Bool { matchesSearch("横屏歌单封面风格", "Cover Flow", "渐变封面流光", "外观") }
     private var matchesMotionCoverRow: Bool { matchesSearch("动态封面", "Apple Music 网页", "播放器页面") }
-    private var matchesMiniPlayerProgressRow: Bool { matchesSearch("播放控制条进度条美化", "播放控制器进度条美化", "播放控制器进度", "迷你播放器进度", "进度填充", "播放条进度", "播放控制条", "播放器") }
+    private var matchesMiniPlayerProgressRow: Bool { matchesSearch("播放控制条进度条美化", "播放控制器进度条美化", "播放控制器进度", "迷你播放器进度", "进度填充", "填充强度", "播放条进度", "播放控制条", "播放器") }
+    private var matchesLyricProgressFillRow: Bool { matchesSearch("歌词进度填充", "填充强度", "歌词胶囊", "播放进度", "进度填充", "播放控制条", "播放器") }
     private var matchesMiniPlayerTrackButtonsRow: Bool { matchesSearch("播放控制条切歌按钮", "播放控制器切歌按钮", "控制器切歌按钮", "切歌按钮", "上一首", "下一首", "播放控制条", "播放器") }
     private var matchesMiniPlayerLyricsRow: Bool { matchesSearch("播放控制条歌词", "迷你播放器歌词", "控制条歌词", "歌词", "播放控制条", "播放器") }
     private var matchesLockScreenArtworkRow: Bool { matchesSearch("系统锁屏全屏封面", "锁屏全屏封面", "锁屏", "全屏静态封面", "锁屏封面", "系统播放器") }
@@ -708,7 +716,7 @@ struct SettingsView: View {
     #endif
 
     private var matchesPlayerSection: Bool {
-        matchesSearch("播放器") || matchesMotionCoverRow || matchesMiniPlayerProgressRow || matchesMiniPlayerTrackButtonsRow || matchesMiniPlayerLyricsRow || matchesLockScreenArtworkRow || matchesSystemPlayerLyricsRow || matchesAppleMusicPlayerRow || matchesChorusPositioningRow || matchesBottomActionsRow
+        matchesSearch("播放器") || matchesMotionCoverRow || matchesLyricProgressFillRow || matchesMiniPlayerProgressRow || matchesMiniPlayerTrackButtonsRow || matchesMiniPlayerLyricsRow || matchesLockScreenArtworkRow || matchesSystemPlayerLyricsRow || matchesAppleMusicPlayerRow || matchesChorusPositioningRow || matchesBottomActionsRow
     }
     private var matchesCustomGlassRow: Bool {
         #if os(iOS)
@@ -719,7 +727,7 @@ struct SettingsView: View {
     }
     private var matchesLibraryGlassRow: Bool { matchesSearch("全局玻璃以及壁纸", "我的页玻璃", "“我的”页玻璃", "液态玻璃", "磨砂", "外观") }
     private var matchesWallpaperRow: Bool { matchesSearch("壁纸", "“我的”页壁纸", "竖屏壁纸", "横屏壁纸", "壁纸用于其他板块页", "外观") }
-    private var matchesAmbientRow: Bool { matchesSearch("平台主题色", "主界面环境色", "背景色强度", "环境色", "外观") }
+    private var matchesAmbientRow: Bool { matchesSearch("平台主题色", "自定义主题色", "主题色", "颜色", "主界面环境色", "背景色强度", "环境色", "外观") }
     private var matchesBottomBarLyricsRow: Bool { matchesSearch("底栏歌词", "底栏歌词对齐", "歌词进度填充", "填充强度", "播放进度", "外观") }
     private var matchesTabBarLabelsRow: Bool { matchesSearch("底栏文字", "外观") }
     private var matchesStartTabRow: Bool { matchesSearch("冷启动板块", "启动页", "外观") }
@@ -1479,28 +1487,6 @@ struct SettingsView: View {
             }
             .id("冷启动板块")
             }
-            if matchesBottomBarLyricsRow {
-            Toggle("歌词进度填充", isOn: $settings.lyricProgressFillEnabled)
-            .id("歌词进度填充")
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("填充强度")
-                    Spacer()
-                    Text("\(Int((settings.lyricProgressFillOpacity * 100).rounded()))%")
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-                Slider(
-                    value: $settings.lyricProgressFillOpacity,
-                    in: SettingsManager.lyricProgressFillOpacityRange,
-                    step: 0.01
-                )
-                Text("按当前歌曲播放百分比填充歌词框背景，淡色不掩盖歌词")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            .disabled(!settings.lyricProgressFillEnabled)
-            }
         }
         Section {
             DisclosureGroup("底栏管理", isExpanded: groupExpanded("homeTabs")) {
@@ -1512,6 +1498,7 @@ struct SettingsView: View {
                     }
                     Text("竖式底栏").tag(BottomBarStyle.vertical)
                     Text("双播放器底栏").tag(BottomBarStyle.dual)
+                    Text("实体底栏").tag(BottomBarStyle.solid)
                 }
                 .pickerStyle(.menu)
                 .moveDisabled(true)
@@ -1611,6 +1598,8 @@ struct SettingsView: View {
             .id("强制 120 帧")
             Toggle("点击搜索自动弹出键盘", isOn: $settings.searchAutoKeyboard)
                 .id("点击搜索自动弹出键盘")
+            Toggle("播放时播放器页面屏幕常亮", isOn: $settings.keepPlayerScreenOn)
+                .id("播放时播放器页面屏幕常亮")
             Toggle(isOn: $settings.preferLocal) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("本地优先")
@@ -1725,7 +1714,7 @@ struct SettingsView: View {
             }
         }
         #if os(iOS)
-        let showControlBar = matchesSearch("播放器", "播放控制条") || matchesMiniPlayerProgressRow || matchesMiniPlayerTrackButtonsRow || matchesMiniPlayerLyricsRow
+        let showControlBar = matchesSearch("播放器", "播放控制条") || matchesLyricProgressFillRow || matchesMiniPlayerProgressRow || matchesMiniPlayerTrackButtonsRow || matchesMiniPlayerLyricsRow
         if showControlBar {
             Section("播放控制条") {
                 if matchesSearch("播放器", "播放控制条") || matchesMiniPlayerProgressRow {
@@ -1738,6 +1727,38 @@ struct SettingsView: View {
                         }
                     }
                     .id("播放控制条进度条美化")
+                }
+                if matchesSearch("播放器", "播放控制条") || matchesLyricProgressFillRow {
+                    Toggle(isOn: $settings.lyricProgressFillEnabled) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("歌词进度填充")
+                            Text("在歌词胶囊中按当前歌曲播放百分比填充背景")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .id("歌词进度填充")
+                }
+                if matchesSearch("播放器", "播放控制条") || matchesLyricProgressFillRow || matchesMiniPlayerProgressRow {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("填充强度")
+                            Spacer()
+                            Text("\(Int((settings.lyricProgressFillOpacity * 100).rounded()))%")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        Slider(
+                            value: $settings.lyricProgressFillOpacity,
+                            in: SettingsManager.lyricProgressFillOpacityRange,
+                            step: 0.01
+                        )
+                        Text("歌词胶囊与播放控制条进度条共用同一填充强度（5%–80%）")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .id("填充强度")
+                    .disabled(!settings.lyricProgressFillEnabled && !settings.miniPlayerProgressEnabled)
                 }
                 if matchesSearch("播放器", "播放控制条") || matchesMiniPlayerTrackButtonsRow {
                     Toggle(isOn: $settings.miniPlayerTrackButtonsEnabled) {
@@ -1812,6 +1833,12 @@ struct SettingsView: View {
     @ViewBuilder private var appearanceSection: some View {
         Section("外观") {
             #if os(iOS)
+            Picker("主页风格", selection: $libraryLayoutStyle) {
+                Text("列表主页").tag("list")
+                Text("大图主页").tag("bigCover")
+            }
+            .pickerStyle(.menu)
+            .id("主页风格")
             if matchesLibraryGlassRow {
             Toggle(isOn: $libraryGlassOn) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -1846,6 +1873,8 @@ struct SettingsView: View {
             if matchesAmbientRow {
             Toggle("平台主题色", isOn: $settings.platformColors)
             .id("平台主题色")
+            CustomThemeColorRow()
+            .id("自定义主题色")
             Toggle("主界面环境色", isOn: $settings.showMainWindowAmbientBackground)
             .id("主界面环境色")
             if settings.showMainWindowAmbientBackground {
@@ -2378,6 +2407,93 @@ private struct PlaybackSourcesInfoSheet: View {
         #else
         .frame(width: 520, height: 640)
         #endif
+    }
+}
+
+/// 自定义主题色：预设色板 + 系统 ColorPicker 自选，选中即覆盖平台色
+/// （含黑白单色，优先级见 Theme）；「恢复平台色」清掉后回到原逻辑。
+/// 改色走 settings.customThemeColorHex 的 @Published，根视图观察
+/// SettingsManager，界面即时换色。
+private struct CustomThemeColorRow: View {
+    @EnvironmentObject private var settings: SettingsManager
+
+    /// 预设色板：前五个是各平台主题色，其余是常用强调色。
+    private static let presets: [(name: String, hex: String)] = [
+        ("网易红", "#EC4949"), ("粉红", "#FF4D6D"), ("橙色", "#F08A2E"),
+        ("波点黄", "#F5B81D"), ("QQ绿", "#27C072"), ("汽水绿", "#169250"),
+        ("青色", "#3FB8C4"), ("酷狗蓝", "#0099FF"), ("靛蓝", "#2D51C4"),
+        ("紫色", "#6C4BE0"), ("品红", "#9B3FA8"), ("石墨", "#555B66"),
+    ]
+
+    private var isCustom: Bool { !settings.customThemeColorHex.isEmpty }
+
+    private var pickerBinding: Binding<Color> {
+        Binding(
+            get: { LyricColor.color(hex: settings.customThemeColorHex) ?? Theme.accent },
+            set: { settings.customThemeColorHex = LyricColor.hex($0) }
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("自定义主题色")
+                    Text(isCustom ? "已启用，覆盖平台主题色" : "选一个颜色覆盖平台主题色")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if isCustom {
+                    Text(settings.customThemeColorHex.uppercased())
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                ColorPicker("自定义主题色", selection: pickerBinding, supportsOpacity: false)
+                    .labelsHidden()
+                    .accessibilityLabel("自选主题色")
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 6),
+                      spacing: 10) {
+                ForEach(Self.presets, id: \.hex) { preset in
+                    let selected = settings.customThemeColorHex.uppercased() == preset.hex
+                    Button {
+                        AppTouchFeedback.perform()
+                        settings.customThemeColorHex = preset.hex
+                    } label: {
+                        Circle()
+                            .fill(LyricColor.color(hex: preset.hex) ?? .clear)
+                            .frame(height: 32)
+                            .overlay {
+                                if selected {
+                                    Image(systemName: "checkmark")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(.white)
+                                        .shadow(color: .black.opacity(0.35), radius: 2)
+                                }
+                            }
+                            .overlay(Circle().strokeBorder(
+                                selected ? Color.primary.opacity(0.55) : Color.black.opacity(0.08),
+                                lineWidth: selected ? 2 : 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(preset.name)
+                    .accessibilityAddTraits(selected ? [.isSelected] : [])
+                }
+            }
+            HStack {
+                // 当前生效主题色的渐变预览（自定义/平台/黑白都如实显示）。
+                Capsule().fill(Theme.accentGradient)
+                    .frame(width: 56, height: 14)
+                    .overlay(Capsule().strokeBorder(Color.black.opacity(0.08)))
+                Spacer()
+                Button("恢复平台色") {
+                    AppTouchFeedback.perform()
+                    settings.customThemeColorHex = ""
+                }
+                .disabled(!isCustom)
+            }
+        }
+        .padding(.vertical, 2)
     }
 }
 

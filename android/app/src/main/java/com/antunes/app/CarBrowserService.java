@@ -41,6 +41,13 @@ public final class CarBrowserService extends MediaBrowserService {
 
     void accountChanged() {
         generation++;
+        favoriteIds = null;
+        favoriteChange = null;
+        lyricSong = null;
+        lyricLines = null;
+        favoriteMatches.clear();
+        favoriteBusy = false;
+        favoriteAttempt = pendingFavorite = null;
         pending = null;
         batches.clear();
         folders.clear();
@@ -53,6 +60,176 @@ public final class CarBrowserService extends MediaBrowserService {
     private MusicApi api;
     private QQMusicAuth qq;
     private ExtraPlatformAuth extra;
+
+    // 车机独立于手机页面工作。每次账号会话只加载一次收藏，未知状态先查询再决定是否取消。
+    private Set<Long> favoriteIds;
+    private final Map<String, Long> favoriteMatches = new HashMap<>();
+    private boolean favoriteBusy;
+    private JSONObject favoriteAttempt, pendingFavorite;
+    JSONObject favoriteChange;
+
+    private static String songKey(JSONObject song) {
+        return PlaybackSources.originalPlatform(song) + ":" + song.optString("id");
+    }
+
+    boolean isFavorite(JSONObject song) {
+        if (favoriteIds == null && !favoriteBusy && favoriteAttempt != song) {
+            favoriteAttempt = song;
+            syncFavorite(song, false);
+        }
+        if (favoriteIds == null) return false;
+        Long id = favoriteMatches.get(songKey(song));
+        if (id == null && platform().equals(PlaybackSources.originalPlatform(song))) id = song.optLong("id");
+        return id != null && favoriteIds.contains(id);
+    }
+
+    void toggleFavorite(JSONObject song) {
+        if (song == null) return;
+        if (favoriteBusy) {
+            if (favoriteIds == null && pendingFavorite == null) pendingFavorite = song;
+            return;
+        }
+        syncFavorite(song, true);
+    }
+
+    private Set<Long> readFavorites(String p, long epoch) throws Exception {
+        Set<Long> ids = new HashSet<>();
+        if ("netease".equals(p)) {
+            JSONArray values = api.request("/song/like/get", new JSONObject().put("uid", api.activeAccountId()), epoch).getJSONArray("ids");
+            for (int i = 0; i < values.length(); i++) ids.add(values.getLong(i));
+        } else {
+            boolean isQQ = "qq".equals(p);
+            JSONObject list = (isQQ ? qq.fetchLibrary() : extra.fetchLibrary()).getJSONObject("likedPlaylist");
+            String id = list.getString("id");
+            JSONObject detail = isQQ ? qq.fetchPlaylistDetail(id).getJSONObject("playlist")
+                : extra.fetchPlaylistDetail(id, false, list.optString("listId"), list.optString("specialId"), list.optInt("sourceType"), p);
+            JSONArray tracks = detail.getJSONArray("tracks");
+            for (int i = 0; i < tracks.length(); i++) ids.add(tracks.getJSONObject(i).getLong("id"));
+        }
+        return ids;
+    }
+
+    private void syncFavorite(JSONObject song, boolean toggle) {
+        String scope = owner(), p = platform();
+        if (live != this || "guest".equals(scope) || worker.isShutdown()) return;
+        int request = generation;
+        long epoch = api.sessionEpoch();
+        Set<Long> cached = favoriteIds == null ? null : new HashSet<>(favoriteIds);
+        favoriteBusy = true;
+        worker.execute(() -> {
+            try {
+                Set<Long> ids = cached != null ? cached : readFavorites(p, epoch);
+                JSONObject match = !toggle || p.equals(PlaybackSources.originalPlatform(song)) ? song
+                    : PlaybackSources.matchActiveOfficial(song, p, epoch, api, qq, extra);
+                if (match == null || match.optLong("id") == 0) throw new IllegalStateException();
+                long id = match.getLong("id");
+                boolean add = !ids.contains(id);
+                JSONObject change = new JSONObject();
+                if (toggle) {
+                    if (live != this || !enabled(this) || epoch != api.sessionEpoch() || !scope.equals(owner())) return;
+                    if ("netease".equals(p)) {
+                        api.request("/radio/like", new JSONObject().put("alg","itembased").put("trackId",id)
+                            .put("like",add).put("time","3"), epoch);
+                    } else if ("qq".equals(p)) {
+                        qq.otherAccountModifyPlaylistSongs(scope.substring(3), 201, 0, new JSONArray().put(id), add);
+                    } else {
+                        extra.otherAccountPlaylistTracks(p, scope, new JSONObject().put("favoriteTarget",true), new JSONArray().put(match), add);
+                    }
+                    change.put("owner",scope).put("song",songKey(song)).put("id",id).put("liked",add)
+                        .put("token",UUID.randomUUID().toString());
+                }
+                main.post(() -> {
+                    if (live != this || request != generation || !scope.equals(owner())) return;
+                    if (favoriteIds == null) favoriteIds = ids;
+                    if (toggle) {
+                        favoriteMatches.put(songKey(song),id);
+                        if (add) favoriteIds.add(id); else favoriteIds.remove(id);
+                        favoriteChange = change;
+                        notifyChildrenChanged("liked");
+                    }
+                    if (player != null) { player.updateSession(); if (toggle) player.changed(); }
+                });
+            } catch (Exception unavailable) {
+                // 未确认写入成功时沿用原有图标。
+            } finally {
+                main.post(() -> {
+                    if (live != this || request != generation) return;
+                    favoriteBusy = false;
+                    JSONObject pending = pendingFavorite;
+                    pendingFavorite = null;
+                    if (pending != null && !toggle && scope.equals(owner())) toggleFavorite(pending);
+                });
+            }
+        });
+    }
+
+    // 只接收当前曲目的时间和原文，保留在内存中。车机切歌后即使手机页面暂停也不会串词。
+    private JSONObject lyricSong;
+    private JSONArray lyricLines;
+    private String measuredText;
+    private float measuredWidth;
+    private final List<String> lyricFrames = new ArrayList<>();
+
+    static void updateLyrics(JSONObject data) {
+        CarBrowserService service = live;
+        if (service == null) return;
+        service.main.post(() -> {
+            PlaybackService.Engine engine = service.player;
+            if (live != service || engine == null || engine.carBrowser != service || engine.slot != data.optInt("deck")) return;
+            JSONObject song = engine.queue.optJSONObject(engine.index);
+            if (song == null || !song.optString("id").equals(data.optString("id"))
+                    || !song.optString("platform").equals(data.optString("platform"))) return;
+            service.lyricSong = song;
+            service.lyricLines = data.optJSONArray("lines");
+            engine.updateSession();
+        });
+    }
+
+    String lyricTitle(JSONObject song, long position) {
+        if (song != lyricSong || lyricLines == null || lyricLines.length() == 0) return "";
+        int lo = 0, hi = lyricLines.length();
+        while (lo < hi) {
+            int mid = (lo + hi) >>> 1;
+            JSONArray line = lyricLines.optJSONArray(mid);
+            if (line == null) return "";
+            if (line.optLong(0) <= position) lo = mid + 1; else hi = mid;
+        }
+        if (lo == 0) return "";
+        JSONArray row = lyricLines.optJSONArray(lo - 1), next = lyricLines.optJSONArray(lo);
+        String text = row.optString(1).trim();
+        if (text.isEmpty()) return "";
+        // 投屏模式没有公开标题控件的宽度，使用保守的单行宽度。车载系统直接运行时采用其屏宽。
+        android.content.res.Configuration config = getResources().getConfiguration();
+        boolean car = (config.uiMode & android.content.res.Configuration.UI_MODE_TYPE_MASK)
+            == android.content.res.Configuration.UI_MODE_TYPE_CAR;
+        float width = car && config.screenWidthDp > 0 ? Math.max(140, config.screenWidthDp * .46f - 18) : 210;
+        if (!text.equals(measuredText) || width != measuredWidth) {
+            measuredText = text;
+            measuredWidth = width;
+            lyricFrames.clear();
+            android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            paint.setTextSize(22 * config.fontScale);
+            paint.setFakeBoldText(true);
+            android.icu.text.BreakIterator chars = android.icu.text.BreakIterator.getCharacterInstance();
+            chars.setText(text);
+            int end = 0;
+            for (int start = 0; start < text.length(); start = chars.following(start)) {
+                if (end <= start) end = chars.following(start);
+                while (end < text.length()) {
+                    int more = chars.following(end);
+                    if (more < 0 || paint.measureText(text, start, more) > width) break;
+                    end = more;
+                }
+                if (!Character.isWhitespace(text.charAt(start)) || end == text.length())
+                    lyricFrames.add(text.substring(start,end));
+                if (end == text.length()) break;
+            }
+        }
+        long start = row.optLong(0);
+        long span = next == null ? 5000 : Math.max(250, Math.min(6000, next.optLong(0) - start));
+        double fraction = Math.max(0, Math.min(1, ((position - start) / (double) span - .10) / .76));
+        return lyricFrames.get((int)Math.round(fraction * (lyricFrames.size() - 1)));
+    }
 
     static boolean enabled(Context context) {
         return context.getPackageManager().getComponentEnabledSetting(
@@ -85,6 +262,16 @@ public final class CarBrowserService extends MediaBrowserService {
         edit.apply();
         CarBrowserService service = live;
         if (service != null) service.main.post(() -> {
+            if (service != live) return;
+            if (data.has("favoriteId") && service.owner().equals(data.optString("owner"))) {
+                long id = data.optLong("favoriteId");
+                if (service.favoriteIds != null) {
+                    if (data.optBoolean("liked")) service.favoriteIds.add(id); else service.favoriteIds.remove(id);
+                }
+                service.favoriteChange = null;
+                service.notifyChildrenChanged("liked");
+                if (service.player != null) service.player.updateSession();
+            }
             if (data.has("lists")) service.notifyChildrenChanged("local");
             if (data.has("recent")) service.notifyChildrenChanged("recent");
         });
@@ -139,7 +326,7 @@ public final class CarBrowserService extends MediaBrowserService {
         if (!enabled(this) || live != this) { result.sendResult(Collections.emptyList()); return; }
         if (ROOT.equals(parent)) {
             result.sendResult(Arrays.asList(
-                item("queue","播放队列",null,true), item("recent","最近播放",null,true),
+                item("queue","播放列表",null,true), item("recent","最近播放",null,true),
                 item("daily","每日推荐",null,true), item("radio","私人漫游",null,false),
                 item("charts","排行榜",null,true), item("library","我的歌单",null,true),
                 item("liked","全平台收藏",null,true), item("local","本地聚合",null,true),
