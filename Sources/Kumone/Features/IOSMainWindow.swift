@@ -4214,10 +4214,11 @@ struct IOSLibraryView: View {
                             Section {
                                 cardView
                             } header: {
-                                // 固定表头带毛玻璃底，列表从下面滑过不穿透遮挡。
+                                // 固定表头底色与页面一致无色块，列表从下面滑过不穿透遮挡；外层锁等高，两栏对齐。
                                 headerView
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(.ultraThinMaterial)
+                                    .frame(height: Self.splitSectionHeaderHeight)
+                                    .background(Color(uiColor: .systemGroupedBackground))
                             }
                         }
                     }
@@ -4259,13 +4260,14 @@ struct IOSLibraryView: View {
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         if pinned && hasHeader {
             // 横屏分栏固定表头：标题钉住，滑动只滑列表卡片；
-            // 毛玻璃底防列表从下面滑过穿透遮挡。
+            // 底色与页面一致无色块，防列表穿透；外层锁等高。
             Section {
                 cardView
             } header: {
                 headerView
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.ultraThinMaterial)
+                    .frame(height: Self.splitSectionHeaderHeight)
+                    .background(Color(uiColor: .systemGroupedBackground))
             }
         } else {
             VStack(alignment: .leading, spacing: 8) {
@@ -4689,10 +4691,11 @@ struct IOSLibraryView: View {
                             Section {
                                 cardView
                             } header: {
-                                // 固定表头带毛玻璃底，列表从下面滑过不穿透遮挡。
+                                // 固定表头底色与页面一致无色块，列表从下面滑过不穿透遮挡；外层锁等高，两栏对齐。
                                 headerView
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(.ultraThinMaterial)
+                                    .frame(height: Self.splitSectionHeaderHeight)
+                                    .background(Color(uiColor: .systemGroupedBackground))
                             }
                         }
                     }
