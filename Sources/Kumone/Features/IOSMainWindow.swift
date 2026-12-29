@@ -710,7 +710,9 @@ private struct IOSPlaybackWindow: View {
                     return Theme.Layout.scrollBreathingMargin
                 }
                 if isLandscape {
-                    return chromeHeight + landscapeBreathing
+                    // 横屏底栏距屏幕底 landscapeBottomInset(20)，clearance
+                    // 必须把这段算进去，否则内容最后一行被底栏压住 12pt。
+                    return chromeHeight + landscapeBottomInset + landscapeBreathing
                 }
                 return chromeHeight + (verticalTabBar ? 0 : bottomOffset) + Theme.Layout.FloatingChrome.extraPadding
             }()
@@ -921,12 +923,18 @@ private struct IOSPlaybackWindow: View {
                 // 原有点按（收起板块）照常工作，拖过阈值后点按再用
                 // lyricScrubEndedAt 吞掉松手那一下，双保险。
                 .simultaneousGesture(lyricScrubGesture(width: lyricWidth, folded: folded))
-                // 仅在板块展开时点歌词条才收起板块；歌词已展开时不触发状态变更。
+                // 板块展开时点歌词条收起板块；歌词已展开（板块收成头像）时
+                // 点按打开全屏播放页——横屏底栏双栏时这是最顺手的入口，
+                // 原来这里无动作，用户会以为进不了全屏。拖动 seek 松手
+                // 0.6 秒内的点按仍吞掉，防拖完误开。
                 .onTapGesture {
                     if let t = lyricScrubEndedAt, Date().timeIntervalSince(t) < 0.6 { return }
                     if !folded && tabsExpanded.wrappedValue {
                         AppTouchFeedback.perform()
                         setExpanded(false)
+                    } else if !folded && !player.showNowPlaying {
+                        AppTouchFeedback.perform()
+                        player.showNowPlaying = true
                     }
                 }
             }
@@ -2886,7 +2894,9 @@ struct IOSMiniPlayerBar: View {
     }
 
     private func trackSummary(for track: Track?) -> some View {
-        HStack(alignment: presentation == .solidDock ? .center : .top, spacing: presentation == .solidDock ? 10 : 8) {
+        // 横屏迷你条被拉到与歌词胶囊同高（64），内容须垂直居中，
+        // 否则封面/歌名贴顶、与右侧胶囊错位。
+        HStack(alignment: presentation == .solidDock || (overlayHeight ?? 0) >= 64 ? .center : .top, spacing: presentation == .solidDock ? 10 : 8) {
             MiniTrackArtwork(url: track?.album.picUrl?.resizedImageURL(128))
                 .frame(
                     width: artworkSize,
