@@ -694,13 +694,13 @@ private struct IOSPlaybackWindow: View {
             let landscapeBreathing: CGFloat = 8
             let clearance: CGFloat = {
                 if isReadingConversation { return 0 }
-                if dualBar { return isLandscape && size.width >= 600 ? 64 : 132 }
+                if dualBar { return isLandscape && size.width >= 600 ? 84 : 147 } // 横屏单排56+底距20+呼吸8；竖屏双排119+20+8
                 if solidTabBar {
                     guard hasTrack || showsBottomNavigation else {
                         return Theme.Layout.scrollBreathingMargin
                     }
                     if isLandscape {
-                        return SolidBottomDock.landscapeHeight + landscapeBreathing
+                        return SolidBottomDock.landscapeHeight + landscapeBottomInset + landscapeBreathing
                     }
                     let tabsH: CGFloat = showsBottomNavigation ? (showsTabBarLabels ? 52 : 48) : 0
                     let miniH: CGFloat = hasTrack ? (SolidBottomDock.miniHeight + (showsBottomNavigation ? 12 : 16)) : 0
@@ -4016,10 +4016,16 @@ struct IOSLibraryView: View {
     @available(iOS 18.0, *)
     private func glassLibraryPre26(columns: HomeColumn) -> some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: columns == .all ? 22 : 14) {
+            LazyVStack(alignment: .leading, spacing: columns == .all ? 22 : 10) {
+                if columns == .right {
+                    // 与左栏账号卡等高占位：右栏标题与左栏「我的音乐」标题、
+                    // 两栏卡片上边缘对齐。
+                    Color.clear.frame(height: 68)
+                }
                 ForEach(sections: librarySections(columns: columns)) { section in
                     if !section.content.isEmpty {
-                        let rowMinHeight = section.containerValues.libraryRowMinHeight ?? (section.header.isEmpty ? 44 : 54)
+                        let baseRowHeight = section.containerValues.libraryRowMinHeight ?? (section.header.isEmpty ? 44 : 54)
+                        let rowMinHeight = columns == .all ? baseRowHeight : min(baseRowHeight, 46)
                         VStack(alignment: .leading, spacing: 8) {
                             if !section.header.isEmpty {
                                 HStack {
@@ -4088,7 +4094,7 @@ struct IOSLibraryView: View {
 
     private func legacyGlassLibrary(columns: HomeColumn) -> some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: columns == .all ? 22 : 14) {
+            LazyVStack(alignment: .leading, spacing: columns == .all ? 22 : 10) {
                 if columns != .right {
                     legacyGlassSection(showsChevron: false, rowMinHeight: 44, hasHeader: false) {
                         EmptyView()
@@ -4464,10 +4470,16 @@ struct IOSLibraryView: View {
     private func glassLibrary(columns: HomeColumn) -> some View {
         // One glass surface per section, but no shared List row that can activate multiple links.
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: columns == .all ? 22 : 14) {
+            LazyVStack(alignment: .leading, spacing: columns == .all ? 22 : 10) {
+                if columns == .right {
+                    // 与左栏账号卡等高占位：右栏标题与左栏「我的音乐」标题、
+                    // 两栏卡片上边缘对齐。
+                    Color.clear.frame(height: 68)
+                }
                 ForEach(sections: librarySections(columns: columns)) { section in
                     if !section.content.isEmpty {
-                        let rowMinHeight = section.containerValues.libraryRowMinHeight ?? (section.header.isEmpty ? 44 : 54)
+                        let baseRowHeight = section.containerValues.libraryRowMinHeight ?? (section.header.isEmpty ? 44 : 54)
+                        let rowMinHeight = columns == .all ? baseRowHeight : min(baseRowHeight, 46)
                         VStack(alignment: .leading, spacing: 8) {
                             if !section.header.isEmpty {
                                 HStack {
@@ -5972,6 +5984,7 @@ private struct LyricStripPill: View {
                     }
                 }
                 .modifier(SlideOffset(k: CGFloat(k), height: Self.rowHeight))
+                .offset(y: (k + 1 >= rows.count || rows[k + 1].text.isEmpty) ? Self.rowHeight / 2 : 0)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
         }
