@@ -120,7 +120,17 @@ private struct DismissNowPlayingDragActionKey: EnvironmentKey {
     static let defaultValue: NowPlayingDismissDragAction? = nil
 }
 
+private struct PlayerMotionDegradedKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 extension EnvironmentValues {
+    /// 转场/下滑退出期间降级渲染：暂停流光与动态封面，避免每帧
+    /// 高成本动态渲染与系统转场抢 GPU 导致重影/卡顿。
+    var playerMotionDegraded: Bool {
+        get { self[PlayerMotionDegradedKey.self] }
+        set { self[PlayerMotionDegradedKey.self] = newValue }
+    }
     var dismissNowPlayingAction: (() -> Void)? {
         get { self[DismissNowPlayingActionKey.self] }
         set { self[DismissNowPlayingActionKey.self] = newValue }
@@ -145,6 +155,8 @@ struct IOSNowPlayingPresentation<Content: View>: View {
     /// 用 `@State` 持有引用对象而非 `@StateObject`，避免 `offset` 高频变化时
     /// 触发整个 `IOSNowPlayingPresentation` 及播放器 `content` 视图树重建。
     @State private var dragState = NowPlayingDragState()
+    @State private var motionDegraded = true
+    @State private var degradeResetTask: Task<Void, Never>?
 
     init(
         isPresented: Binding<Bool>,
@@ -179,6 +191,7 @@ struct IOSNowPlayingPresentation<Content: View>: View {
 
             ZStack(alignment: .top) {
                 content
+                    .environment(\.playerMotionDegraded, motionDegraded)
                     .environment(\.dismissNowPlayingAction, dragState.dismissAction)
                     .environment(\.dismissNowPlayingDragAction, dragState.dragAction)
 
@@ -189,6 +202,17 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                 }
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
+            .background(Color.black.ignoresSafeArea())
+            .simultaneousGesture(dismissDegradeProbe)
+            .onAppear {
+                // 入场 zoom 转场期间先静态渲染，转场完成再启动动态背景。
+                motionDegraded = true
+                degradeResetTask?.cancel()
+                degradeResetTask = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 380_000_000)
+                    if !Task.isCancelled { motionDegraded = false }
+                }
+            }
             .interactiveDismissDisabled(landscape && usesSystemInteractiveDismissal)
             .onChange(of: landscape) { _ in dragState.offset = 0 }
             .onAppear {
@@ -233,6 +257,25 @@ struct IOSNowPlayingPresentation<Content: View>: View {
             )
             .position(x: centerX, y: centerY)
         }
+    }
+
+    /// 只观察不消费的下滑探针：检测到下滑退出意图立即降级渲染，
+    /// 松手后延时恢复。不拦截系统 interactive dismissal 与歌词滚动。
+    private var dismissDegradeProbe: some Gesture {
+        DragGesture(minimumDistance: 16)
+            .onChanged { value in
+                let dy = value.translation.height
+                guard dy > 24, abs(dy) > abs(value.translation.width) * 1.2 else { return }
+                degradeResetTask?.cancel()
+                if !motionDegraded { motionDegraded = true }
+            }
+            .onEnded { _ in
+                degradeResetTask?.cancel()
+                degradeResetTask = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    if !Task.isCancelled { motionDegraded = false }
+                }
+            }
     }
 
     private func landscapeTopDismissGesture(enabled: Bool, usesCustomDrag: Bool) -> some Gesture {

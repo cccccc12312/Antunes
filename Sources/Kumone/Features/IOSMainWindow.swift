@@ -95,8 +95,8 @@ private struct IOSPlaybackWindow: View {
     private func applyBottomBarSnap(hidden: Bool) {
         withAnimation(.easeInOut(duration: 0.25)) {
             bottomBarHideProgress = hidden ? 1 : 0
+            bottomBarHidden = hidden
         }
-        bottomBarHidden = hidden
     }
 
     /// 手势结束后的吸附延后到下一 runloop：@GestureState 同一帧复位
@@ -428,14 +428,12 @@ private struct IOSPlaybackWindow: View {
 
     @ViewBuilder
     private func systemNowPlayingPresentation(usesSystemInteractiveDismissal: Bool) -> some View {
-        // 透明盖层只在 iOS 26 上成立。18–25 走的是 zoom 过渡，交互下滑退出时
-        // 盖层容器里没有可画的底色，露出来的是窗口黑——就是「从播放器下滑回
-        // 主界面，顶部一大片黑」。iOS 17 更不能透明：透明会把它卡进无尽的布局
-        // 循环（#213，iOS 17.5 模拟器可复现）。
-        if #available(iOS 26.0, *) {
-            nowPlayingPresentation(usesSystemInteractiveDismissal: usesSystemInteractiveDismissal)
-                .presentationBackground(.clear)
-        } else if #available(iOS 16.4, *) {
+        // 全版本不透明兜底：18–25 透明会露窗口黑、iOS 17 会卡布局循环
+        // （#213）；iOS 26 透明则 zoom 转场露下层页重影、下滑退出卡顿。
+        if #available(iOS 16.4, *) {
+            // iOS 26 原用 .clear：zoom 转场中透明盖层露出下层主页与歌词
+            // 叠成重影，下滑退出时系统还要实时渲染下层整页导致卡顿。
+            // 改与 18–25 一致的不透明兜底底色，下层页不参与转场渲染。
             nowPlayingPresentation(usesSystemInteractiveDismissal: usesSystemInteractiveDismissal)
                 .presentationBackground(nowPlayingCoverBackdrop)
         } else {
@@ -562,11 +560,11 @@ private struct IOSPlaybackWindow: View {
                         bottomBarDragStartTranslation = value.translation.height
                     }
                     guard abs(value.translation.height) > abs(value.translation.width) * 1.5 else { return }
-                    // 上滑实时收缩，下滑实时展开，120pt 位移走满程；
+                    // 上滑实时收缩，下滑实时展开，180pt 位移走满程（太短快滑瞬间饱和像突变）；
                     // 用相对起点位移，先横后纵不跳变。
                     let dy = value.translation.height - bottomBarDragStartTranslation
                     let start = bottomBarDragStartProgress ?? bottomBarHideProgress
-                    bottomBarHideProgress = min(1, max(0, start - dy / 120))
+                    bottomBarHideProgress = min(1, max(0, start - dy / 180))
                 }
                 .onEnded { value in
                     bottomBarDragStartProgress = nil
@@ -689,7 +687,7 @@ private struct IOSPlaybackWindow: View {
                         .opacity(1 - bottomBarHideProgress)
                         .allowsHitTesting(bottomBarHideProgress < 0.5)
                         .accessibilityHidden(bottomBarHideProgress > 0.5)
-                        .animation(bottomBarDragging ? nil : .easeInOut(duration: 0.25), value: bottomBarHideProgress)
+                        .animation(.easeOut(duration: 0.18), value: bottomBarHideProgress)
                         .frame(maxWidth: .infinity)
                         .modifier(IOS26DockColorSync(colorScheme: resolvedColorScheme))
                 }
@@ -832,14 +830,12 @@ private struct IOSPlaybackWindow: View {
                 }
                 return chromeHeight + (verticalTabBar ? 0 : bottomOffset) + Theme.Layout.FloatingChrome.extraPadding
             }()
-            // 底栏实时收缩时 clearance 同步插值，内容跟随补位。
-            // 私聊页 fullClearance=0 时不反向长出呼吸边距；进度量化到
-            // 1/60 步进，减少 clearance 每帧插值带来的滚动抖动与重算。
-            let quantizedProgress = (bottomBarHideProgress * 60).rounded() / 60
+            // clearance 只跟吸附终态走，不随拖动每帧插值：环境值每帧变化
+            // 会让所有页面整树重布局，滚动中表现为内容跳/卡。吸附时与
+            // 底栏同一动画补位一次即可。私聊页 fullClearance=0 不反向生长。
             let clearance = fullClearance <= Theme.Layout.scrollBreathingMargin
                 ? fullClearance
-                : fullClearance
-                    + (Theme.Layout.scrollBreathingMargin - fullClearance) * quantizedProgress
+                : (bottomBarHidden ? Theme.Layout.scrollBreathingMargin : fullClearance)
 
             ZStack {
                 // 最底层永远是当前板块的底色：即使某一帧所有页面都被 opacity 置 0
@@ -934,7 +930,7 @@ private struct IOSPlaybackWindow: View {
                 .opacity(1 - bottomBarHideProgress)
                 .allowsHitTesting(bottomBarHideProgress < 0.5)
                 .accessibilityHidden(bottomBarHideProgress > 0.5)
-                .animation(bottomBarDragging ? nil : .easeInOut(duration: 0.25), value: bottomBarHideProgress)
+                .animation(.easeOut(duration: 0.18), value: bottomBarHideProgress)
                 .modifier(IOS26DockColorSync(colorScheme: resolvedColorScheme))
                 .animation(
                     isIOS16System
