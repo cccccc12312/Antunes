@@ -10,6 +10,122 @@ extension EnvironmentValues {
     }
 }
 
+/// 全屏播放页滚动时最小化工具栏：底栏上拖实时收缩（高度/透明度跟随
+/// 手指位移，歌词/封面同步补位），松手按阈值吸附隐藏或展开；
+/// 隐藏后底部留透明把手，下拖实时展开或点按恢复。不拦截歌词滚动、
+/// 进度拖动（横向）和顶部下滑关闭。
+struct SwipeHideBottomBar: ViewModifier {
+    @Binding var hidden: Bool
+    @State private var progress: CGFloat = 0
+    @State private var dragStartProgress: CGFloat?
+    @State private var dragStartTranslation: CGFloat = 0
+    @GestureState private var isDragging = false
+    @State private var measuredHeight: CGFloat = 0
+    @State private var measuredWidth: CGFloat = 0
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear {
+                            measuredWidth = proxy.size.width
+                            if progress == 0 { measuredHeight = proxy.size.height }
+                        }
+                        .onChange(of: proxy.size.width) { newWidth in
+                            // 隐藏态旋转/切面板宽度变化：旧高度已过期，清零后
+                            // frame 暂放自然高度重新量一帧再收回，避免恢复时裁切。
+                            guard abs(newWidth - measuredWidth) > 0.5 else { return }
+                            measuredWidth = newWidth
+                            if progress > 0 { measuredHeight = 0 }
+                        }
+                        .onChange(of: proxy.size.height) { newHeight in
+                            // 展开态记录自然高度；measuredHeight==0 是重测帧，
+                            // 此时 frame 为自然高度，量到的就是新自然高度。
+                            if progress == 0 || measuredHeight == 0 {
+                                measuredHeight = newHeight
+                            }
+                        }
+                }
+            }
+            .frame(height: measuredHeight > 0 ? measuredHeight * (1 - progress) : nil)
+            .opacity(1 - progress)
+            .clipped()
+            .allowsHitTesting(progress < 0.5)
+            .accessibilityHidden(progress > 0.5)
+            .simultaneousGesture(dragGesture)
+            .overlay(alignment: .bottom) {
+                if progress > 0.5 {
+                    Color.clear
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 64)
+                        .contentShape(Rectangle())
+                        .onTapGesture { snap(hidden: false) }
+                        .gesture(dragGesture)
+                        .accessibilityLabel("显示播放控制")
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAction { snap(hidden: false) }
+                }
+            }
+            .onAppear { progress = hidden ? 1 : 0 }
+            .onChange(of: dynamicTypeSize) { _ in
+                if progress > 0 { measuredHeight = 0 }
+            }
+            .onChange(of: isDragging) { dragging in
+                // 手势被系统取消时 onEnded 不来，GestureState 复位兜底吸附，
+                // 避免 dragStartProgress 残留导致下次拖动跳变。
+                if !dragging, dragStartProgress != nil {
+                    dragStartProgress = nil
+                    snap(hidden: progress > 0.5)
+                }
+            }
+            .onChange(of: hidden) { newValue in
+                // 外部重置（关全屏页）时同步进度。
+                if dragStartProgress == nil {
+                    progress = newValue ? 1 : 0
+                }
+            }
+    }
+
+    private var dragGesture: some Gesture {
+        DragGesture(minimumDistance: 8)
+            .updating($isDragging) { _, state, _ in state = true }
+            .onChanged { value in
+                // 起点在首次 onChanged 就记（含横向阶段），方向守卫迟到
+                // 通过时用相对位移，避免先横后纵时进度跳变。
+                if dragStartProgress == nil {
+                    dragStartProgress = progress
+                    dragStartTranslation = value.translation.height
+                }
+                let dy = value.translation.height - dragStartTranslation
+                guard abs(value.translation.height) > abs(value.translation.width) * 1.5 else { return }
+                let start = dragStartProgress ?? progress
+                // 80pt 位移走满程：上拖收缩，下拖展开，实时跟随。
+                progress = min(1, max(0, start - dy / 80))
+            }
+            .onEnded { value in
+                dragStartProgress = nil
+                let predicted = value.predictedEndTranslation.height
+                let hide = progress > 0.5 || predicted < -120
+                snap(hidden: hide && predicted < 120)
+            }
+    }
+
+    private func snap(hidden newValue: Bool) {
+        withAnimation(.easeInOut(duration: 0.25)) {
+            hidden = newValue
+            progress = newValue ? 1 : 0
+        }
+    }
+}
+
+extension View {
+    func swipeHideBottomBar(hidden: Binding<Bool>) -> some View {
+        modifier(SwipeHideBottomBar(hidden: hidden))
+    }
+}
+
 /// Immersive full-window now-playing page: artwork-tinted gradient backdrop,
 /// large artwork on the left, big synced lyrics on the right.
 struct NowPlayingView: View {
@@ -67,6 +183,8 @@ struct NowPlayingView: View {
     /// 放在平台守卫外面，`immersiveControls` 在两端都要能编译。
     @State private var transportCollapsed = false
     @State private var controlsActivityGeneration = 0
+    /// 全屏播放页上滑隐藏底部控制条（下滑/点底部把手恢复），与自动收起互不影响。
+    @State private var bottomControlsSwipeHidden = false
     #if os(iOS)
     @State private var showSoundEffects = false
     /// Held here rather than by the controls so the panel can sit above the
@@ -205,6 +323,9 @@ struct NowPlayingView: View {
         #if os(iOS)
         .onAppear {
             showQueueOnMobile = false
+        }
+        .onChange(of: player.showNowPlaying) { shown in
+            if !shown { bottomControlsSwipeHidden = false }
         }
         .onChange(of: settings.nowPlayingMode) { _ in
             showQueueOnMobile = false
@@ -451,6 +572,7 @@ struct NowPlayingView: View {
                         NowPlayingScrubber()
                         landscapeTransportRow
                     }
+                    .swipeHideBottomBar(hidden: $bottomControlsSwipeHidden)
                 }
                 .offset(y: controlsOffset)
             }
@@ -704,6 +826,7 @@ struct NowPlayingView: View {
                 controls()
             }
             .padding(.bottom, 24)
+            .swipeHideBottomBar(hidden: $bottomControlsSwipeHidden)
         }
         .padding(.horizontal, 16)
     }
@@ -870,6 +993,7 @@ struct NowPlayingView: View {
                 .padding(.top, showLyricsOnMobile ? 14 : 0)
                 .padding(.bottom, 10)
         }
+        .swipeHideBottomBar(hidden: $bottomControlsSwipeHidden)
         .accessibilityIdentifier("immersiveControls")
         // 收起后这一片空白仍然能点：一碰就展开，并重新开始计时。
         .contentShape(Rectangle())
@@ -882,6 +1006,8 @@ struct NowPlayingView: View {
                   !transportCollapsed else { return }
             do { try await Task.sleep(for: .seconds(3)) } catch { return }
             guard !Task.isCancelled, showLyricsOnMobile, player.isPlaying else { return }
+            // 自动收起前先清上滑隐藏，只留一套隐藏状态。
+            bottomControlsSwipeHidden = false
             withAnimation(controlsAnimation) { transportCollapsed = true }
         }
         .onChange(of: player.isPlaying) { _ in registerControlsActivity() }
@@ -977,6 +1103,8 @@ struct NowPlayingView: View {
     /// 有操作：立刻展开，并重新开始 3 秒计时。
     private func registerControlsActivity() {
         controlsActivityGeneration &+= 1
+        // 恢复操作同时清掉上滑隐藏，避免两套隐藏叠加后把手无命中。
+        if bottomControlsSwipeHidden { bottomControlsSwipeHidden = false }
         guard transportCollapsed else { return }
         withAnimation(controlsAnimation) { transportCollapsed = false }
     }
@@ -1181,6 +1309,7 @@ struct NowPlayingView: View {
             MinimalTransportControls(showQueue: $showQueueOnMobile)
                 .padding(.horizontal, 2)
         }
+        .swipeHideBottomBar(hidden: $bottomControlsSwipeHidden)
         .accessibilityIdentifier("immersiveControls")
     }
 
@@ -1360,6 +1489,7 @@ struct NowPlayingView: View {
                     .frame(maxWidth: 380)
                 controls(showsSoundEffects: true)
             }
+            .swipeHideBottomBar(hidden: $bottomControlsSwipeHidden)
 
             Spacer()
         }
@@ -2312,6 +2442,8 @@ struct LandscapePlayerColumns<Metadata: View, Actions: View, Lyrics: View>: View
     @GestureState private var draggingLyrics = false
     @State private var controlsHidden = false
     @State private var activity = 0
+    /// 横屏底部播放胶囊上滑隐藏（下滑/点底部把手恢复）。
+    @State private var bottomBarSwipeHidden = false
 
     private var canHide: Bool {
         settings.hideTransportWhilePlaying && player.isPlaying && player.showNowPlaying
@@ -2427,6 +2559,7 @@ struct LandscapePlayerColumns<Metadata: View, Actions: View, Lyrics: View>: View
                         .frame(width: min(right, 148), height: 44)
                         .compatGlass(interactive: true, in: Capsule())
                 )
+                    .swipeHideBottomBar(hidden: $bottomBarSwipeHidden)
                     .accessibilityIdentifier("landscapeTransportRow")
                     .padding(.bottom, 21)
             }

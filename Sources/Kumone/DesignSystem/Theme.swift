@@ -144,10 +144,9 @@ enum Theme {
 
     // MARK: - 自定义主题色
     //
-    // 优先级：自定义主题色 > 平台主题色开关（关 = 黑白单色）> 当前平台色。
-    // 只要用户在设置里选了自定义色（存了非空 hex），accent/accentDeep/
-    // accentGradient/onAccent/heartColor 就全部以自定义色为准，哪怕
-    // 「平台主题色」开关是关的；点「恢复平台色」清掉 hex 后回到原逻辑。
+    // 优先级：自定义主题色（开关开且选了颜色）> 平台主题色开关
+    // （关 = 黑白单色）> 当前平台色。自定义开关关时已选颜色保留不清除，
+    // 回到平台色/黑白逻辑；再打开恢复已选颜色。点「恢复平台色」清掉 hex。
     // brandColors/brandCardColors 是各平台板块自己的品牌标识色，不跟随
     // 自定义色（多平台板块靠颜色区分平台），仅黑白单色时照旧压成灰阶。
     //
@@ -156,6 +155,15 @@ enum Theme {
     // @Published，改色即触发根视图重渲染，Theme.accent 每次访问都重读
     // UserDefaults（带一层 hex 缓存避免反复解析），界面即时换色。
     static let customAccentStorageKey = "settings.customThemeColor"
+    static let customAccentEnabledStorageKey = "settings.customThemeColorEnabled"
+
+    /// 自定义主题色开关。旧存档没有这个 key：已选过颜色默认开，否则关。
+    static var customAccentEnabled: Bool {
+        if let stored = UserDefaults.standard.object(forKey: customAccentEnabledStorageKey) as? Bool {
+            return stored
+        }
+        return !(UserDefaults.standard.string(forKey: customAccentStorageKey) ?? "").isEmpty
+    }
 
     /// 上次解析的 hex 与分量缓存；accent 每帧会被读很多次，避免反复解析字符串。
     nonisolated(unsafe) private static var cachedCustomHex: String?
@@ -163,6 +171,7 @@ enum Theme {
 
     /// 自定义主题色的 RGB 分量（0…1）；未设置或存的值不合法时为 nil。
     static var customAccentComponents: (Double, Double, Double)? {
+        guard customAccentEnabled else { return nil }
         let stored = UserDefaults.standard.string(forKey: customAccentStorageKey) ?? ""
         if stored == cachedCustomHex { return cachedCustomComponents }
         let parsed = LyricColor.rgba(hex: stored).map { ($0.0, $0.1, $0.2) }

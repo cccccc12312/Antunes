@@ -166,6 +166,7 @@ fileprivate enum SettingsCategory: String, CaseIterable, Codable {
         case .player: return [
             ("动态封面", "播放器页面"),
             ("Apple Music播放器", "AppleMusic 播放器风格 播放器页面"),
+            ("横屏自动全屏播放", "横屏 全屏 播放器页面 自动"),
             ("副歌定位", "副歌 高潮 定位点 区域 进度条 播放器页面"),
             ("底部常用功能管理", "底部按钮 液态按钮 扁平化 播放器页面"),
             ("播放控制条进度条美化", "播放控制器进度条美化 播放控制器进度 迷你播放器进度 进度填充 填充强度 播放控制条"),
@@ -679,6 +680,7 @@ struct SettingsView: View {
         #endif
     }
     private var matchesAppleMusicPlayerRow: Bool { matchesSearch("Apple Music播放器", "AppleMusic", "Apple Music") }
+    private var matchesLandscapeAutoRow: Bool { matchesSearch("横屏自动全屏播放", "横屏", "全屏播放") }
     private var matchesChorusPositioningRow: Bool { matchesSearch("副歌定位", "副歌", "高潮", "定位点", "区域", "进度条") }
     private var matchesBottomActionsRow: Bool { matchesSearch("底部常用功能管理", "底部常用功能", "底部按钮", "底部", "默认播放器", "原生布局", "液态按钮", "扁平化") }
     #if os(iOS)
@@ -716,7 +718,7 @@ struct SettingsView: View {
     #endif
 
     private var matchesPlayerSection: Bool {
-        matchesSearch("播放器") || matchesMotionCoverRow || matchesLyricProgressFillRow || matchesMiniPlayerProgressRow || matchesMiniPlayerTrackButtonsRow || matchesMiniPlayerLyricsRow || matchesLockScreenArtworkRow || matchesSystemPlayerLyricsRow || matchesAppleMusicPlayerRow || matchesChorusPositioningRow || matchesBottomActionsRow
+        matchesSearch("播放器") || matchesMotionCoverRow || matchesLyricProgressFillRow || matchesMiniPlayerProgressRow || matchesMiniPlayerTrackButtonsRow || matchesMiniPlayerLyricsRow || matchesLockScreenArtworkRow || matchesSystemPlayerLyricsRow || matchesAppleMusicPlayerRow || matchesLandscapeAutoRow || matchesChorusPositioningRow || matchesBottomActionsRow
     }
     private var matchesCustomGlassRow: Bool {
         #if os(iOS)
@@ -1673,7 +1675,7 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var playerSection: some View {
-        let showPlayerPage = matchesSearch("播放器", "播放器页面") || matchesMotionCoverRow || matchesAppleMusicPlayerRow || matchesChorusPositioningRow || matchesBottomActionsRow
+        let showPlayerPage = matchesSearch("播放器", "播放器页面") || matchesMotionCoverRow || matchesAppleMusicPlayerRow || matchesLandscapeAutoRow || matchesChorusPositioningRow || matchesBottomActionsRow
         if showPlayerPage {
             Section("播放器页面") {
                 if matchesSearch("播放器", "播放器页面") || matchesMotionCoverRow {
@@ -1697,6 +1699,17 @@ struct SettingsView: View {
                         }
                     }
                     .id("Apple Music播放器")
+                }
+                if matchesSearch("播放器", "播放器页面") || matchesLandscapeAutoRow {
+                    Toggle(isOn: $settings.landscapeAutoNowPlaying) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("横屏自动全屏播放")
+                            Text("转横屏时自动打开全屏播放页，转回竖屏自动关闭")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .id("横屏自动全屏播放")
                 }
                 if matchesSearch("播放器", "播放器页面") || matchesChorusPositioningRow {
                     Picker("副歌定位", selection: $settings.chorusDisplayMode) {
@@ -2410,8 +2423,8 @@ private struct PlaybackSourcesInfoSheet: View {
     }
 }
 
-/// 自定义主题色：预设色板 + 系统 ColorPicker 自选，选中即覆盖平台色
-/// （含黑白单色，优先级见 Theme）；「恢复平台色」清掉后回到原逻辑。
+/// 自定义主题色：开关控制启用/停用（关时回到平台色/黑白，已选颜色保留），
+/// 预设色板 + 系统 ColorPicker 自选，选色自动打开开关；「恢复平台色」清掉颜色。
 /// 改色走 settings.customThemeColorHex 的 @Published，根视图观察
 /// SettingsManager，界面即时换色。
 private struct CustomThemeColorRow: View {
@@ -2430,7 +2443,10 @@ private struct CustomThemeColorRow: View {
     private var pickerBinding: Binding<Color> {
         Binding(
             get: { LyricColor.color(hex: settings.customThemeColorHex) ?? Theme.accent },
-            set: { settings.customThemeColorHex = LyricColor.hex($0) }
+            set: {
+                settings.customThemeColorHex = LyricColor.hex($0)
+                settings.customThemeColorEnabled = true
+            }
         )
     }
 
@@ -2439,7 +2455,9 @@ private struct CustomThemeColorRow: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("自定义主题色")
-                    Text(isCustom ? "已启用，覆盖平台主题色" : "选一个颜色覆盖平台主题色")
+                    Text(settings.customThemeColorEnabled && isCustom
+                         ? "已启用，覆盖平台主题色"
+                         : (isCustom ? "已停用，颜色保留，打开开关恢复" : "选一个颜色覆盖平台主题色"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -2451,6 +2469,9 @@ private struct CustomThemeColorRow: View {
                 ColorPicker("自定义主题色", selection: pickerBinding, supportsOpacity: false)
                     .labelsHidden()
                     .accessibilityLabel("自选主题色")
+                Toggle("启用自定义主题色", isOn: $settings.customThemeColorEnabled)
+                    .labelsHidden()
+                    .accessibilityLabel("启用自定义主题色")
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 6),
                       spacing: 10) {
@@ -2459,6 +2480,7 @@ private struct CustomThemeColorRow: View {
                     Button {
                         AppTouchFeedback.perform()
                         settings.customThemeColorHex = preset.hex
+                        settings.customThemeColorEnabled = true
                     } label: {
                         Circle()
                             .fill(LyricColor.color(hex: preset.hex) ?? .clear)
@@ -2489,6 +2511,7 @@ private struct CustomThemeColorRow: View {
                 Button("恢复平台色") {
                     AppTouchFeedback.perform()
                     settings.customThemeColorHex = ""
+                    settings.customThemeColorEnabled = false
                 }
                 .disabled(!isCustom)
             }
