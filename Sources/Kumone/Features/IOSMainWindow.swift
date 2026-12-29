@@ -923,18 +923,13 @@ private struct IOSPlaybackWindow: View {
                 // 原有点按（收起板块）照常工作，拖过阈值后点按再用
                 // lyricScrubEndedAt 吞掉松手那一下，双保险。
                 .simultaneousGesture(lyricScrubGesture(width: lyricWidth, folded: folded))
-                // 板块展开时点歌词条收起板块；歌词已展开（板块收成头像）时
-                // 点按打开全屏播放页——横屏底栏双栏时这是最顺手的入口，
-                // 原来这里无动作，用户会以为进不了全屏。拖动 seek 松手
-                // 0.6 秒内的点按仍吞掉，防拖完误开。
+                // 仅在板块展开时点歌词条才收起板块；歌词已展开时不触发状态变更。
+                // 胶囊不做点按进全屏（用户明确），全屏入口是控制条封面。
                 .onTapGesture {
                     if let t = lyricScrubEndedAt, Date().timeIntervalSince(t) < 0.6 { return }
                     if !folded && tabsExpanded.wrappedValue {
                         AppTouchFeedback.perform()
                         setExpanded(false)
-                    } else if !folded && !player.showNowPlaying {
-                        AppTouchFeedback.perform()
-                        player.showNowPlaying = true
                     }
                 }
             }
@@ -2419,8 +2414,16 @@ private struct MiniTrackGesture: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        let tap = LongPressGesture(minimumDuration: 0.4).exclusively(before: TapGesture().onEnded { open() })
-        content.highPriorityGesture(drag.exclusively(before: tap))
+        // 点按用 simultaneous 的普通 TapGesture，不要再套
+        // drag.exclusively(before: LongPress.exclusively(before: Tap))
+        // 三层仲裁：横屏时迷你条进 GlassEffectContainer + interactive
+        // 玻璃（PlayerGlassMerger 仅横屏启用），系统玻璃的按压手势会
+        // 让这套 exclusively 组合永远等不到失败信号，点封面没反应；
+        // 竖屏不在玻璃容器里所以正常。普通点按与横滑拖动并行仲裁：
+        // 轻点时拖动未过 minimumDistance 不接管、点按触发；横滑切歌
+        // 时位移超点按容差，点按自动失败，不会误开全屏。
+        content.highPriorityGesture(drag)
+            .simultaneousGesture(TapGesture().onEnded { open() })
             .accessibilityAction { open() }
             .onChange(of: dragging) { active in
                 if !active && horizontal != nil { horizontal = nil; settle() }
@@ -2733,7 +2736,9 @@ struct IOSMiniPlayerBar: View {
                 // 免得点了条子却没反应。
                 Color.clear
                     .contentShape(Rectangle())
-                    .gesture(LongPressGesture(minimumDuration: 0.4).exclusively(before: TapGesture().onEnded { showNowPlaying() }))
+                    // 同 MiniTrackGesture：普通点按，避免 exclusively
+                    // 组合在横屏玻璃容器里被系统按压手势卡住。
+                    .gesture(TapGesture().onEnded { showNowPlaying() })
             }
             .simultaneousGesture(expandGesture)
             .sheet(isPresented: $showPlaybackQueue) {
@@ -3955,7 +3960,17 @@ struct IOSLibraryView: View {
 
     /// 左栏宽度 = 底栏播放器胶囊的右边缘，和安卓端 `--player-edge` 同一条公式。
     static func libraryColumnWidth(in size: CGSize) -> CGFloat {
-        12 + min(336, max(218, (size.width - 24) * 0.38))
+        12 + min(300, max(218, (size.width - 24) * 0.34))
+    }
+
+    /// 横屏分栏时安全区已让出灵动岛一侧，两栏再各留 20pt 会中间缝过宽、
+    /// 内容被挤。分栏改外侧 12 / 内侧 8，单栏保持 20。
+    private func libraryColumnInsets(_ columns: HomeColumn) -> EdgeInsets {
+        switch columns {
+        case .all: return EdgeInsets(top: 8, leading: 20, bottom: 0, trailing: 20)
+        case .left: return EdgeInsets(top: 4, leading: 12, bottom: 0, trailing: 8)
+        case .right: return EdgeInsets(top: 4, leading: 8, bottom: 0, trailing: 12)
+        }
     }
 
     @ViewBuilder
@@ -4001,7 +4016,7 @@ struct IOSLibraryView: View {
     @available(iOS 18.0, *)
     private func glassLibraryPre26(columns: HomeColumn) -> some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 22) {
+            LazyVStack(alignment: .leading, spacing: columns == .all ? 22 : 14) {
                 ForEach(sections: librarySections(columns: columns)) { section in
                     if !section.content.isEmpty {
                         let rowMinHeight = section.containerValues.libraryRowMinHeight ?? (section.header.isEmpty ? 44 : 54)
@@ -4033,8 +4048,7 @@ struct IOSLibraryView: View {
                     PlayerClearanceSpacer()
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 8)
+            .padding(libraryColumnInsets(columns))
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if columns != .all {
@@ -4074,7 +4088,7 @@ struct IOSLibraryView: View {
 
     private func legacyGlassLibrary(columns: HomeColumn) -> some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 22) {
+            LazyVStack(alignment: .leading, spacing: columns == .all ? 22 : 14) {
                 if columns != .right {
                     legacyGlassSection(showsChevron: false, rowMinHeight: 44, hasHeader: false) {
                         EmptyView()
@@ -4233,8 +4247,7 @@ struct IOSLibraryView: View {
                     PlayerClearanceSpacer()
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 8)
+            .padding(libraryColumnInsets(columns))
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if columns != .all {
@@ -4451,7 +4464,7 @@ struct IOSLibraryView: View {
     private func glassLibrary(columns: HomeColumn) -> some View {
         // One glass surface per section, but no shared List row that can activate multiple links.
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 22) {
+            LazyVStack(alignment: .leading, spacing: columns == .all ? 22 : 14) {
                 ForEach(sections: librarySections(columns: columns)) { section in
                     if !section.content.isEmpty {
                         let rowMinHeight = section.containerValues.libraryRowMinHeight ?? (section.header.isEmpty ? 44 : 54)
@@ -4483,8 +4496,7 @@ struct IOSLibraryView: View {
                     PlayerClearanceSpacer()
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 8)
+            .padding(libraryColumnInsets(columns))
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if columns != .all {
@@ -5080,7 +5092,7 @@ struct IOSLibraryView: View {
             : max(104, floor((effectiveWidth - 32 - 24) / 2.5))
 
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 22) {
+            LazyVStack(alignment: .leading, spacing: isLandscape ? 14 : 22) {
                 // 顶部一体卡片：用户信息 + 圆形快捷入口共用一整块材质/大玻璃
                 bigCoverHeaderCard(quickEntries: quickEntries, isLandscape: isLandscape, cardWidth: max(280, effectiveWidth - 32))
                     .padding(.horizontal, 16)
