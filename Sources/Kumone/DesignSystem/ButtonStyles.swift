@@ -345,7 +345,9 @@ struct AppToggleStyleModifier: ViewModifier {
     // Theme.accent tint，不再用黑白修正色。
     @AppStorage(Theme.customAccentStorageKey) private var customThemeColorHex = ""
     // 默认 true 兼容旧存档（选过颜色即启用）；没选颜色时 hex 为空不影响判断。
-    @AppStorage(Theme.customAccentEnabledStorageKey) private var customThemeColorEnabled = true
+    // 默认值与 Theme.customAccentEnabled 一致：旧存档选过颜色才默认开，
+    // 避免首帧开关轨道样式与实际主题色短暂不一致。
+    @AppStorage(Theme.customAccentEnabledStorageKey) private var customThemeColorEnabled = Theme.customAccentEnabled
 
     @ViewBuilder
     func body(content: Content) -> some View {

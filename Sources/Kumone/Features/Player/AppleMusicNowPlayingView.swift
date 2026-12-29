@@ -393,7 +393,8 @@ struct AppleMusicNowPlayingView: View {
             }
             .frame(width: controlsWidth)
             .swipeHideBottomBar(hidden: $bottomControlsSwipeHidden)
-            .allowsHitTesting(!showsFullControls || !controlsCollapsed)
+            // 自动收起时不清命中：背景点按层与恢复把手还要接住触摸。
+            .allowsHitTesting(true)
             .accessibilityHidden(showsFullControls && controlsCollapsed)
             .background {
                 // 隐藏后保留原操控栏的点击区域，避免点到后面的歌词。
@@ -974,6 +975,8 @@ struct AppleMusicNowPlayingView: View {
 
     private func registerActivity() {
         controlsActivityGeneration &+= 1
+        // 恢复操作同时清掉上滑隐藏，避免两套隐藏叠加后把手无命中。
+        if bottomControlsSwipeHidden { bottomControlsSwipeHidden = false }
         withAnimation(AppleMusicMotion.interface(duration: 0.34, reduced: reduceMotion)) {
             controlsCollapsed = false
         }
@@ -1004,6 +1007,7 @@ struct AppleMusicNowPlayingView: View {
             guard settings.hideTransportWhilePlaying, player.isPlaying, usesLyricsInterface,
                   !voiceOverEnabled, !controlsCollapsed, !controlsInteractionActive else { return }
             controlsActivityGeneration &+= 1
+            bottomControlsSwipeHidden = false
             withAnimation(AppleMusicMotion.interface(duration: 0.34, reduced: reduceMotion)) {
                 controlsCollapsed = true
             }

@@ -75,6 +75,13 @@ private struct IOSPlaybackWindow: View {
     @State private var bottomBarHidden = false
     @State private var bottomBarHideProgress: CGFloat = 0
     @State private var bottomBarDragStartProgress: CGFloat?
+    @State private var bottomBarDragStartTranslation: CGFloat = 0
+    @GestureState private var bottomBarDragging = false
+    /// Safari 底栏模式已有自己的折叠/原生最小化，新拖动在该模式禁用，
+    /// 避免双手势叠加与原生 tabBarMinimizeBehavior 冲突。
+    private var usesSafariBottomBarMode: Bool {
+        !dualBar && !verticalTabBar && !solidTabBar && safariTabBar
+    }
     @Namespace private var nowPlayingTransition
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.scenePhase) private var scenePhase
@@ -173,6 +180,13 @@ private struct IOSPlaybackWindow: View {
             .onChange(of: player.showNowPlaying) { shown in
                 // 横屏里手动关掉：清标记，等下一次方向变化再触发。
                 if !shown { nowPlayingAutoOpened = false }
+            }
+            .onChange(of: settings.landscapeAutoNowPlaying) { on in
+                // 已在横屏时打开开关立即触发，不等下一次旋转。
+                guard on, wasLandscape, player.currentTrack != nil,
+                      !player.showNowPlaying else { return }
+                nowPlayingAutoOpened = true
+                player.showNowPlaying = true
             }
             .onChange(of: dualBar) { DualPlayback.shared.configure($0) }
             .onChange(of: ObjectIdentifier(player)) { _ in
@@ -530,18 +544,23 @@ private struct IOSPlaybackWindow: View {
         .coordinateSpace(name: "tabViewport")
         .simultaneousGesture(
             DragGesture(minimumDistance: 12)
+                .updating($bottomBarDragging) { _, state, _ in state = true }
                 .onChanged { value in
-                    let dy = value.translation.height
-                    guard abs(dy) > abs(value.translation.width) * 1.5 else { return }
+                    guard !usesSafariBottomBarMode else { return }
                     if bottomBarDragStartProgress == nil {
                         bottomBarDragStartProgress = bottomBarHideProgress
+                        bottomBarDragStartTranslation = value.translation.height
                     }
-                    // 上滑（dy<0）实时收缩，下滑实时展开，120pt 位移走满程。
+                    guard abs(value.translation.height) > abs(value.translation.width) * 1.5 else { return }
+                    // 上滑实时收缩，下滑实时展开，120pt 位移走满程；
+                    // 用相对起点位移，先横后纵不跳变。
+                    let dy = value.translation.height - bottomBarDragStartTranslation
                     let start = bottomBarDragStartProgress ?? bottomBarHideProgress
                     bottomBarHideProgress = min(1, max(0, start - dy / 120))
                 }
                 .onEnded { value in
                     bottomBarDragStartProgress = nil
+                    guard !usesSafariBottomBarMode else { return }
                     let dy = value.translation.height
                     guard abs(dy) > abs(value.translation.width) * 1.5 else {
                         snapBottomBar(hidden: bottomBarHidden)
@@ -554,6 +573,23 @@ private struct IOSPlaybackWindow: View {
                 }
         )
         .onChange(of: selectedTab) { _ in snapBottomBar(hidden: false) }
+        .onChange(of: bottomBarDragging) { dragging in
+            // 手势取消时 onEnded 不来，兜底吸附清残留起点。
+            if !dragging, bottomBarDragStartProgress != nil {
+                bottomBarDragStartProgress = nil
+                snapBottomBar(hidden: bottomBarHideProgress > 0.5)
+            }
+        }
+        // 曲目结束/底栏组成变化时重置隐藏，避免无底栏可恢复的残留状态。
+        .onChange(of: player.miniPlayerTrack?.id) { id in
+            if id == nil { snapBottomBar(hidden: false) }
+        }
+        .onChange(of: lyricsOpen) { _ in snapBottomBar(hidden: false) }
+        .onChange(of: safariTabBar) { _ in snapBottomBar(hidden: false) }
+        .onChange(of: customGlass) { _ in snapBottomBar(hidden: false) }
+        .onChange(of: dualBar) { _ in snapBottomBar(hidden: false) }
+        .onChange(of: verticalTabBar) { _ in snapBottomBar(hidden: false) }
+        .onChange(of: solidTabBar) { _ in snapBottomBar(hidden: false) }
         .onPreferenceChange(MiniPlayerFramePreference.self) { value in
             miniPlayerFrame = value
         }
@@ -639,6 +675,7 @@ private struct IOSPlaybackWindow: View {
                         .offset(y: bottomBarHideProgress * 240)
                         .opacity(1 - bottomBarHideProgress)
                         .allowsHitTesting(bottomBarHideProgress < 0.5)
+                        .accessibilityHidden(bottomBarHideProgress > 0.5)
                         .frame(maxWidth: .infinity)
                         .modifier(IOS26DockColorSync(colorScheme: resolvedColorScheme))
                 }
@@ -782,8 +819,13 @@ private struct IOSPlaybackWindow: View {
                 return chromeHeight + (verticalTabBar ? 0 : bottomOffset) + Theme.Layout.FloatingChrome.extraPadding
             }()
             // 底栏实时收缩时 clearance 同步插值，内容跟随补位。
-            let clearance = fullClearance
-                + (Theme.Layout.scrollBreathingMargin - fullClearance) * bottomBarHideProgress
+            // 私聊页 fullClearance=0 时不反向长出呼吸边距；进度量化到
+            // 1/60 步进，减少 clearance 每帧插值带来的滚动抖动与重算。
+            let quantizedProgress = (bottomBarHideProgress * 60).rounded() / 60
+            let clearance = fullClearance <= Theme.Layout.scrollBreathingMargin
+                ? fullClearance
+                : fullClearance
+                    + (Theme.Layout.scrollBreathingMargin - fullClearance) * quantizedProgress
 
             ZStack {
                 // 最底层永远是当前板块的底色：即使某一帧所有页面都被 opacity 置 0
@@ -877,6 +919,7 @@ private struct IOSPlaybackWindow: View {
                 .offset(y: bottomBarHideProgress * 240)
                 .opacity(1 - bottomBarHideProgress)
                 .allowsHitTesting(bottomBarHideProgress < 0.5)
+                .accessibilityHidden(bottomBarHideProgress > 0.5)
                 .modifier(IOS26DockColorSync(colorScheme: resolvedColorScheme))
                 .animation(
                     isIOS16System
@@ -4066,6 +4109,16 @@ struct IOSLibraryView: View {
             legacyGlassLibrary(columns: columns, splitHeight: splitHeight)
         } else {
             List {
+                // 非玻璃 List 横屏分栏同样垂直居中：顶部弹性占位行，
+                // 内容超高时占位收起、栏内滚动（与玻璃版一致）。
+                if columns != .all, splitHeight > 0 {
+                    Section {
+                        Color.clear
+                            .frame(height: max(0, (splitCenteredMinHeight(columns: columns, splitHeight: splitHeight) ?? 0) / 4))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+                }
                 librarySections(columns: columns)
                 Section {
                     PlayerClearanceSpacer()
