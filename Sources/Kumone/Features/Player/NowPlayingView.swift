@@ -10,6 +10,58 @@ extension EnvironmentValues {
     }
 }
 
+/// 全屏播放页底部控制条上滑隐藏：只在底栏本身上认上滑（纵向占主导），
+/// 不拦截歌词滚动、进度拖动（横向）和顶部下滑关闭。隐藏后高度收 0，
+/// 歌词/封面补位到底；底部留一条透明把手，下滑或点按恢复。
+struct SwipeHideBottomBar: ViewModifier {
+    @Binding var hidden: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .frame(height: hidden ? 0 : nil)
+            .opacity(hidden ? 0 : 1)
+            .clipped()
+            .allowsHitTesting(!hidden)
+            .accessibilityHidden(hidden)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 12).onEnded { value in
+                    let dy = value.translation.height
+                    guard dy < -40, abs(dy) > abs(value.translation.width) * 1.5 else { return }
+                    withAnimation(.easeInOut(duration: 0.25)) { hidden = true }
+                }
+            )
+            .overlay(alignment: .bottom) {
+                if hidden {
+                    Color.clear
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 64)
+                        .contentShape(Rectangle())
+                        .onTapGesture { show() }
+                        .gesture(
+                            DragGesture(minimumDistance: 12).onEnded { value in
+                                let dy = value.translation.height
+                                guard dy > 12, abs(dy) > abs(value.translation.width) else { return }
+                                show()
+                            }
+                        )
+                        .accessibilityLabel("显示播放控制")
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAction { show() }
+                }
+            }
+    }
+
+    private func show() {
+        withAnimation(.easeInOut(duration: 0.25)) { hidden = false }
+    }
+}
+
+extension View {
+    func swipeHideBottomBar(hidden: Binding<Bool>) -> some View {
+        modifier(SwipeHideBottomBar(hidden: hidden))
+    }
+}
+
 /// Immersive full-window now-playing page: artwork-tinted gradient backdrop,
 /// large artwork on the left, big synced lyrics on the right.
 struct NowPlayingView: View {
@@ -67,6 +119,8 @@ struct NowPlayingView: View {
     /// 放在平台守卫外面，`immersiveControls` 在两端都要能编译。
     @State private var transportCollapsed = false
     @State private var controlsActivityGeneration = 0
+    /// 全屏播放页上滑隐藏底部控制条（下滑/点底部把手恢复），与自动收起互不影响。
+    @State private var bottomControlsSwipeHidden = false
     #if os(iOS)
     @State private var showSoundEffects = false
     /// Held here rather than by the controls so the panel can sit above the
@@ -205,6 +259,9 @@ struct NowPlayingView: View {
         #if os(iOS)
         .onAppear {
             showQueueOnMobile = false
+        }
+        .onChange(of: player.showNowPlaying) { shown in
+            if !shown { bottomControlsSwipeHidden = false }
         }
         .onChange(of: settings.nowPlayingMode) { _ in
             showQueueOnMobile = false
@@ -451,6 +508,7 @@ struct NowPlayingView: View {
                         NowPlayingScrubber()
                         landscapeTransportRow
                     }
+                    .swipeHideBottomBar(hidden: $bottomControlsSwipeHidden)
                 }
                 .offset(y: controlsOffset)
             }
@@ -704,6 +762,7 @@ struct NowPlayingView: View {
                 controls()
             }
             .padding(.bottom, 24)
+            .swipeHideBottomBar(hidden: $bottomControlsSwipeHidden)
         }
         .padding(.horizontal, 16)
     }
@@ -870,6 +929,7 @@ struct NowPlayingView: View {
                 .padding(.top, showLyricsOnMobile ? 14 : 0)
                 .padding(.bottom, 10)
         }
+        .swipeHideBottomBar(hidden: $bottomControlsSwipeHidden)
         .accessibilityIdentifier("immersiveControls")
         // 收起后这一片空白仍然能点：一碰就展开，并重新开始计时。
         .contentShape(Rectangle())
@@ -1181,6 +1241,7 @@ struct NowPlayingView: View {
             MinimalTransportControls(showQueue: $showQueueOnMobile)
                 .padding(.horizontal, 2)
         }
+        .swipeHideBottomBar(hidden: $bottomControlsSwipeHidden)
         .accessibilityIdentifier("immersiveControls")
     }
 
@@ -1360,6 +1421,7 @@ struct NowPlayingView: View {
                     .frame(maxWidth: 380)
                 controls(showsSoundEffects: true)
             }
+            .swipeHideBottomBar(hidden: $bottomControlsSwipeHidden)
 
             Spacer()
         }
@@ -2312,6 +2374,8 @@ struct LandscapePlayerColumns<Metadata: View, Actions: View, Lyrics: View>: View
     @GestureState private var draggingLyrics = false
     @State private var controlsHidden = false
     @State private var activity = 0
+    /// 横屏底部播放胶囊上滑隐藏（下滑/点底部把手恢复）。
+    @State private var bottomBarSwipeHidden = false
 
     private var canHide: Bool {
         settings.hideTransportWhilePlaying && player.isPlaying && player.showNowPlaying
@@ -2427,6 +2491,7 @@ struct LandscapePlayerColumns<Metadata: View, Actions: View, Lyrics: View>: View
                         .frame(width: min(right, 148), height: 44)
                         .compatGlass(interactive: true, in: Capsule())
                 )
+                    .swipeHideBottomBar(hidden: $bottomBarSwipeHidden)
                     .accessibilityIdentifier("landscapeTransportRow")
                     .padding(.bottom, 21)
             }

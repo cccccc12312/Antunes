@@ -80,6 +80,8 @@ struct AppleMusicNowPlayingView: View {
 
     @State private var artworkFrame: CGRect = .zero
     @State private var controlsCollapsed = false
+    /// 全屏上滑隐藏底部控制条（下滑/点底部把手恢复）。
+    @State private var bottomControlsSwipeHidden = false
     @State private var controlsActivityGeneration = 0
     @State private var controlsInteractionActive = false
     @State private var lyricsBrowsing = false
@@ -173,6 +175,8 @@ struct AppleMusicNowPlayingView: View {
         .onChange(of: player.showNowPlaying) { shown in
             if shown {
                 registerActivity()
+            } else {
+                bottomControlsSwipeHidden = false
             }
         }
         .onChange(of: activePanel) { _ in
@@ -388,6 +392,7 @@ struct AppleMusicNowPlayingView: View {
                 }
             }
             .frame(width: controlsWidth)
+            .swipeHideBottomBar(hidden: $bottomControlsSwipeHidden)
             .allowsHitTesting(!showsFullControls || !controlsCollapsed)
             .accessibilityHidden(showsFullControls && controlsCollapsed)
             .background {
