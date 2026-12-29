@@ -70,8 +70,11 @@ private struct IOSPlaybackWindow: View {
     @State private var safariInline: Bool?
     @AppStorage("customGlass") private var customGlass = false
     @State private var customSafariCollapsed = false
-    /// 上滑隐藏底部导航栏（底栏整体：播放条+歌词胶囊+tab），下滑恢复。
+    /// 滚动时最小化工具栏：0 展开、1 隐藏，拖动中实时跟随手指位移，
+    /// 松手按阈值吸附。bottomBarHidden 为吸附后的终态。
     @State private var bottomBarHidden = false
+    @State private var bottomBarHideProgress: CGFloat = 0
+    @State private var bottomBarDragStartProgress: CGFloat?
     @Namespace private var nowPlayingTransition
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.scenePhase) private var scenePhase
@@ -80,6 +83,13 @@ private struct IOSPlaybackWindow: View {
     /// tab environment can't invert it (#31).
     private var resolvedColorScheme: ColorScheme {
         settings.appearance.colorScheme ?? systemColorScheme
+    }
+
+    private func snapBottomBar(hidden: Bool) {
+        withAnimation(.easeInOut(duration: 0.25)) {
+            bottomBarHidden = hidden
+            bottomBarHideProgress = hidden ? 1 : 0
+        }
     }
 
     @Environment(\.accessibilityReduceMotion) private var reduceTabMotion
@@ -519,16 +529,31 @@ private struct IOSPlaybackWindow: View {
         }
         .coordinateSpace(name: "tabViewport")
         .simultaneousGesture(
-            DragGesture(minimumDistance: 24)
-                .onEnded { value in
+            DragGesture(minimumDistance: 12)
+                .onChanged { value in
                     let dy = value.translation.height
-                    guard abs(dy) > 60, abs(dy) > abs(value.translation.width) * 1.5 else { return }
-                    withAnimation(.easeInOut(duration: 0.25)) {
-                        bottomBarHidden = dy < 0
+                    guard abs(dy) > abs(value.translation.width) * 1.5 else { return }
+                    if bottomBarDragStartProgress == nil {
+                        bottomBarDragStartProgress = bottomBarHideProgress
                     }
+                    // 上滑（dy<0）实时收缩，下滑实时展开，120pt 位移走满程。
+                    let start = bottomBarDragStartProgress ?? bottomBarHideProgress
+                    bottomBarHideProgress = min(1, max(0, start - dy / 120))
+                }
+                .onEnded { value in
+                    bottomBarDragStartProgress = nil
+                    let dy = value.translation.height
+                    guard abs(dy) > abs(value.translation.width) * 1.5 else {
+                        snapBottomBar(hidden: bottomBarHidden)
+                        return
+                    }
+                    // 松手吸附：过半或甩动方向决定终态。
+                    let predicted = value.predictedEndTranslation.height
+                    let hide = bottomBarHideProgress > 0.5 || predicted < -160
+                    snapBottomBar(hidden: hide && predicted < 160)
                 }
         )
-        .onChange(of: selectedTab) { _ in bottomBarHidden = false }
+        .onChange(of: selectedTab) { _ in snapBottomBar(hidden: false) }
         .onPreferenceChange(MiniPlayerFramePreference.self) { value in
             miniPlayerFrame = value
         }
@@ -611,10 +636,9 @@ private struct IOSPlaybackWindow: View {
                         .frame(maxWidth: 640)
                         .padding(.horizontal, 18)
                         .padding(.bottom, 6)
-                        .offset(y: bottomBarHidden ? 240 : 0)
-                        .opacity(bottomBarHidden ? 0 : 1)
-                        .allowsHitTesting(!bottomBarHidden)
-                        .animation(.easeInOut(duration: 0.25), value: bottomBarHidden)
+                        .offset(y: bottomBarHideProgress * 240)
+                        .opacity(1 - bottomBarHideProgress)
+                        .allowsHitTesting(bottomBarHideProgress < 0.5)
                         .frame(maxWidth: .infinity)
                         .modifier(IOS26DockColorSync(colorScheme: resolvedColorScheme))
                 }
@@ -733,10 +757,8 @@ private struct IOSPlaybackWindow: View {
                 : barHeight + (!horizontal && hasTrack && showsBottomBar
                     ? Theme.Layout.FloatingChrome.miniPlayerHeight + Theme.Layout.FloatingChrome.barSpacing : 0)
             let landscapeBreathing: CGFloat = 8
-            let clearance: CGFloat = {
+            let fullClearance: CGFloat = {
                 if isReadingConversation { return 0 }
-                // 底栏上滑隐藏时 clearance 同步收缩，内容补位到底部。
-                if bottomBarHidden { return Theme.Layout.scrollBreathingMargin }
                 if dualBar { return isLandscape && size.width >= 600 ? 84 : 147 } // 横屏单排56+底距20+呼吸8；竖屏双排119+20+8
                 if solidTabBar {
                     guard hasTrack || showsBottomNavigation else {
@@ -759,6 +781,9 @@ private struct IOSPlaybackWindow: View {
                 }
                 return chromeHeight + (verticalTabBar ? 0 : bottomOffset) + Theme.Layout.FloatingChrome.extraPadding
             }()
+            // 底栏实时收缩时 clearance 同步插值，内容跟随补位。
+            let clearance = fullClearance
+                + (Theme.Layout.scrollBreathingMargin - fullClearance) * bottomBarHideProgress
 
             ZStack {
                 // 最底层永远是当前板块的底色：即使某一帧所有页面都被 opacity 置 0
@@ -848,11 +873,10 @@ private struct IOSPlaybackWindow: View {
                 }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                // 上滑隐藏：底栏整体滑出屏幕底部，下滑滑回。
-                .offset(y: bottomBarHidden ? 240 : 0)
-                .opacity(bottomBarHidden ? 0 : 1)
-                .allowsHitTesting(!bottomBarHidden)
-                .animation(.easeInOut(duration: 0.25), value: bottomBarHidden)
+                // 滚动时最小化：底栏实时跟随手指滑出/滑回。
+                .offset(y: bottomBarHideProgress * 240)
+                .opacity(1 - bottomBarHideProgress)
+                .allowsHitTesting(bottomBarHideProgress < 0.5)
                 .modifier(IOS26DockColorSync(colorScheme: resolvedColorScheme))
                 .animation(
                     isIOS16System

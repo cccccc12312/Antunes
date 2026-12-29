@@ -10,49 +10,79 @@ extension EnvironmentValues {
     }
 }
 
-/// 全屏播放页底部控制条上滑隐藏：只在底栏本身上认上滑（纵向占主导），
-/// 不拦截歌词滚动、进度拖动（横向）和顶部下滑关闭。隐藏后高度收 0，
-/// 歌词/封面补位到底；底部留一条透明把手，下滑或点按恢复。
+/// 全屏播放页滚动时最小化工具栏：底栏上拖实时收缩（高度/透明度跟随
+/// 手指位移，歌词/封面同步补位），松手按阈值吸附隐藏或展开；
+/// 隐藏后底部留透明把手，下拖实时展开或点按恢复。不拦截歌词滚动、
+/// 进度拖动（横向）和顶部下滑关闭。
 struct SwipeHideBottomBar: ViewModifier {
     @Binding var hidden: Bool
+    @State private var progress: CGFloat = 0
+    @State private var dragStartProgress: CGFloat?
+    @State private var measuredHeight: CGFloat = 0
 
     func body(content: Content) -> some View {
         content
-            .frame(height: hidden ? 0 : nil)
-            .opacity(hidden ? 0 : 1)
-            .clipped()
-            .allowsHitTesting(!hidden)
-            .accessibilityHidden(hidden)
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 12).onEnded { value in
-                    let dy = value.translation.height
-                    guard dy < -40, abs(dy) > abs(value.translation.width) * 1.5 else { return }
-                    withAnimation(.easeInOut(duration: 0.25)) { hidden = true }
+            .background {
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { if progress == 0 { measuredHeight = proxy.size.height } }
+                        .onChange(of: proxy.size.height) { newHeight in
+                            // 只在展开态记录自然高度，避免收缩时测量反馈塌陷。
+                            if progress == 0 { measuredHeight = newHeight }
+                        }
                 }
-            )
+            }
+            .frame(height: measuredHeight > 0 ? measuredHeight * (1 - progress) : nil)
+            .opacity(1 - progress)
+            .clipped()
+            .allowsHitTesting(progress < 0.5)
+            .accessibilityHidden(progress > 0.5)
+            .simultaneousGesture(dragGesture)
             .overlay(alignment: .bottom) {
-                if hidden {
+                if progress > 0.5 {
                     Color.clear
                         .frame(maxWidth: .infinity)
                         .frame(height: 64)
                         .contentShape(Rectangle())
-                        .onTapGesture { show() }
-                        .gesture(
-                            DragGesture(minimumDistance: 12).onEnded { value in
-                                let dy = value.translation.height
-                                guard dy > 12, abs(dy) > abs(value.translation.width) else { return }
-                                show()
-                            }
-                        )
+                        .onTapGesture { snap(hidden: false) }
+                        .gesture(dragGesture)
                         .accessibilityLabel("显示播放控制")
                         .accessibilityAddTraits(.isButton)
-                        .accessibilityAction { show() }
+                        .accessibilityAction { snap(hidden: false) }
+                }
+            }
+            .onAppear { progress = hidden ? 1 : 0 }
+            .onChange(of: hidden) { newValue in
+                // 外部重置（关全屏页）时同步进度。
+                if dragStartProgress == nil {
+                    progress = newValue ? 1 : 0
                 }
             }
     }
 
-    private func show() {
-        withAnimation(.easeInOut(duration: 0.25)) { hidden = false }
+    private var dragGesture: some Gesture {
+        DragGesture(minimumDistance: 8)
+            .onChanged { value in
+                let dy = value.translation.height
+                guard abs(dy) > abs(value.translation.width) * 1.5 else { return }
+                if dragStartProgress == nil { dragStartProgress = progress }
+                let start = dragStartProgress ?? progress
+                // 80pt 位移走满程：上拖收缩，下拖展开，实时跟随。
+                progress = min(1, max(0, start - dy / 80))
+            }
+            .onEnded { value in
+                dragStartProgress = nil
+                let predicted = value.predictedEndTranslation.height
+                let hide = progress > 0.5 || predicted < -120
+                snap(hidden: hide && predicted < 120)
+            }
+    }
+
+    private func snap(hidden newValue: Bool) {
+        withAnimation(.easeInOut(duration: 0.25)) {
+            hidden = newValue
+            progress = newValue ? 1 : 0
+        }
     }
 }
 
