@@ -51,7 +51,7 @@ struct SwipeHideBottomBar: ViewModifier {
             }
             .frame(height: measuredHeight > 0 ? measuredHeight * (1 - progress) : nil)
             .opacity(1 - progress)
-            .animation(isDragging ? nil : .easeInOut(duration: 0.25), value: progress)
+            .animation(.easeOut(duration: 0.18), value: progress)
             .clipped()
             .allowsHitTesting(progress < 0.5)
             .accessibilityHidden(progress > 0.5)
@@ -104,8 +104,8 @@ struct SwipeHideBottomBar: ViewModifier {
                 let dy = value.translation.height - dragStartTranslation
                 guard abs(value.translation.height) > abs(value.translation.width) * 1.5 else { return }
                 let start = dragStartProgress ?? progress
-                // 80pt 位移走满程：上拖收缩，下拖展开，实时跟随。
-                progress = min(1, max(0, start - dy / 80))
+                // 110pt 位移走满程：上拖收缩，下拖展开，实时跟随。
+                progress = min(1, max(0, start - dy / 110))
             }
             .onEnded { value in
                 dragStartProgress = nil
@@ -148,6 +148,7 @@ struct NowPlayingView: View {
     @Environment(\.dismissNowPlayingAction) private var dismissNowPlayingAction
     @Environment(\.dismissNowPlayingDragAction) private var dismissNowPlayingDragAction
     @Environment(\.accessibilityReduceMotion) private var reducePlayerMotion
+    @Environment(\.playerMotionDegraded) private var motionDegraded
     #endif
 
     #if os(iOS)
@@ -412,7 +413,7 @@ struct NowPlayingView: View {
         let immersive = showsMotionCover(isCompact: isCompact)
         if artworkFlow {
             PlayerFlowArtwork(key: player.currentTrack?.album.picUrl, preview: artworkImage,
-                              colors: colors, playing: player.isPlaying && !immersive)
+                              colors: colors, playing: player.isPlaying && !immersive && !motionDegraded)
                 .environment(\.colorScheme, backgroundColorScheme)
                 .background(ArtworkRotationObserver().allowsHitTesting(false))
                 .overlay { motionCoverLayer(isCompact: isCompact, immersive: immersive) }
@@ -445,7 +446,7 @@ struct NowPlayingView: View {
     @ViewBuilder
     private func motionCoverLayer(isCompact: Bool, immersive: Bool) -> some View {
         if let cover = motionCover.cover, isCompact && settings.nowPlayingMode != .vinyl {
-            NowPlayingMotionCover(cover: cover, playing: immersive && player.isPlaying && player.showNowPlaying,
+            NowPlayingMotionCover(cover: cover, playing: immersive && player.isPlaying && player.showNowPlaying && !motionDegraded,
                                   onReady: { motionCover.markReady(cover) })
                 .opacity(immersive ? 1 : 0)
                 .animation(.easeInOut(duration: 0.45), value: immersive)
