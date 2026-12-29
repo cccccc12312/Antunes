@@ -968,10 +968,6 @@ enum MusicAPI {
     static func songDownloadResource(track: Track, level: String, accountScope: String,
                                      client: MusicClient = .shared, mode: PlaybackSources.Mode? = nil,
                                      allowsMetered: Bool = true) async throws -> OfflineAudioResource {
-        // Apple Music 目录曲目只有约 30 秒试听，任何模式下都不许当整曲下载。
-        if ApplePreviewSource.isAppleTrack(track.id) {
-            throw OfflineAudioError.unavailable
-        }
         #if os(iOS)
         let selectedMode = await MainActor.run { mode ?? PlaybackSources.shared.mode }
         // 播放档位与下载档位同一档：直接用正在播的那条流，和播放拿到同一份字节。
@@ -1006,9 +1002,6 @@ enum MusicAPI {
             }
         case .official:
             return try await officialDownloadResource(track: track, level: level, accountScope: accountScope, client: client)
-        case .apple:
-            // Apple 层只有约 30 秒试听片段，不能当整曲下载落盘。
-            throw OfflineAudioError.unavailable
         }
         #else
         do {

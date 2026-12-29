@@ -1708,13 +1708,6 @@ final class PlayerService: ObservableObject {
             if let localLease { try? await OfflineStore.shared.release(localLease) }
             return
         }
-        // 聚合登录 Apple 页点播的曲目：试听直链已登记，直接装试听，
-        // 不走本地副本/官方/借源任何一层（它不属于五大平台）。
-        if let previewURL = ApplePreviewSource.registeredPreviewURL(forTrackID: track.id) {
-            if let localLease { try? await OfflineStore.shared.release(localLease) }
-            await installApplePreview(previewURL, for: track, generation: generation, resumeAt: resumeAt)
-            return
-        }
         let preferred = requestedQuality ?? SettingsManager.shared.audioQuality
         let mode = PlaybackSources.shared.mode
         let origin = trackSourcePlatform(track)
@@ -2137,43 +2130,7 @@ final class PlayerService: ObservableObject {
         guard generation == resolveGeneration, settings.mode == mode else { return false }
         if await tryCustomSourceLayer(for: track, generation: generation, requested: requested,
                                       exactTier: exactTier, mode: mode, resumeAt: resumeAt) { return true }
-        guard generation == resolveGeneration, settings.mode == mode else { return false }
-        // Apple Music 试听是最后一层：显式 Apple 模式只走它（前两层已被
-        // allowsAccounts / allowsCustom 关掉），自动模式全部失败后才兜底。
-        if await tryApplePreviewLayer(for: track, generation: generation,
-                                      exactTier: exactTier, mode: mode, resumeAt: resumeAt) { return true }
         return false
-    }
-
-    /// Apple Music 试听层：目录里匹配同一首歌，播约 30 秒的试听片段。
-    /// 试听按标准档计，音质优先只在降到标准档时才接受它。
-    private func tryApplePreviewLayer(for track: Track, generation: Int,
-                                      exactTier: AudioQuality?, mode: PlaybackSources.Mode,
-                                      resumeAt: TimeInterval) async -> Bool {
-        guard mode.allowsApple else { return false }
-        if let exactTier, exactTier.qualityRank > AudioQuality.standard.qualityRank { return false }
-        guard let url = await ApplePreviewSource.previewURL(for: track),
-              generation == resolveGeneration, PlaybackSources.shared.mode == mode else { return false }
-        if mode == .apple {
-            ToastCenter.shared.show(String(localized: "Apple Music 试听，约 30 秒"))
-        }
-        await installApplePreview(url, for: track, generation: generation, resumeAt: resumeAt)
-        return generation == resolveGeneration
-    }
-
-    /// 装 Apple 试听片段：播放来源兜底与聚合登录 Apple 页点播共用。
-    /// 和官方试听片段同等对待：不进缓存、不给下载复用这条流。
-    private func installApplePreview(_ url: URL, for track: Track, generation: Int,
-                                     resumeAt: TimeInterval) async {
-        playingAlternateSource = true
-        playingOffline = false
-        borrowedPlatform = "Apple Music 试听"
-        customSourcePlatform = nil
-        servedQuality = AudioQuality.standard.rawValue
-        isTrial = true
-        await installResolvedAsset(AVURLAsset(url: url), for: track, generation: generation,
-                                   durationMS: ApplePreviewSource.previewDurationMS,
-                                   remoteURL: url, resourceLoader: nil, resumeAt: resumeAt)
     }
 
     /// 自定义音源层。exactTier 非 nil 时只接受实际档位 >= 该档的结果（低档视为该档失败）。
@@ -2692,7 +2649,7 @@ final class PlayerService: ObservableObject {
     /// 切歌后等待设置秒数（默认 10 秒，设置「无源跳歌等待」可调）仍未出声
     /// 就判定解析失败，走 handleUnplayable 同款收尾
     /// （弹提示 + 自动跳下一首，连续失败上限不变）。解析链是官方→其他账号→
-    /// 自定义→Apple 试听逐层串行试的，单请求虽有超时，整链能拖几分钟，
+    /// 自定义逐层串行试的，单请求虽有超时，整链能拖几分钟，
     /// 个别整曲下载（借源 FLAC/自定义落盘）更是没有总时限；此前只有 item
     /// 装载后的 stall 检查，解析阶段挂住就无限卡、无提示也不跳歌。
     /// 手动暂停/中断会取消看门狗，恢复播放时重新武装；拖进度、双播放器
