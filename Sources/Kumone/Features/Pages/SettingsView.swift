@@ -1600,6 +1600,15 @@ struct SettingsView: View {
                 .id("点击搜索自动弹出键盘")
             Toggle("播放时播放器页面屏幕常亮", isOn: $settings.keepPlayerScreenOn)
                 .id("播放时播放器页面屏幕常亮")
+            Toggle(isOn: $settings.landscapeAutoNowPlaying) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("横屏自动全屏播放")
+                    Text("转横屏时自动打开全屏播放页，转回竖屏自动关闭")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .id("横屏自动全屏播放")
             Toggle(isOn: $settings.preferLocal) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("本地优先")

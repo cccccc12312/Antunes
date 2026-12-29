@@ -371,6 +371,7 @@ final class SettingsManager: ObservableObject {
         static let showSearch = "settings.showSearch"
         static let searchAutoKeyboard = "settings.searchAutoKeyboard"
         static let keepPlayerScreenOn = "settings.keepPlayerScreenOn"
+        static let landscapeAutoNowPlaying = "settings.landscapeAutoNowPlaying"
         static let preferLocal = "settings.preferLocal"
         static let durationReportEnabled = "settings.durationReportEnabled"
         static let durationReportNetease = "settings.durationReportNetease"
@@ -622,6 +623,11 @@ final class SettingsManager: ObservableObject {
 
     @Published var keepPlayerScreenOn: Bool {
         didSet { UserDefaults.standard.set(keepPlayerScreenOn, forKey: Keys.keepPlayerScreenOn) }
+    }
+
+    /// 横屏自动打开全屏播放页、转回竖屏自动关闭（默认关）。
+    @Published var landscapeAutoNowPlaying: Bool {
+        didSet { UserDefaults.standard.set(landscapeAutoNowPlaying, forKey: Keys.landscapeAutoNowPlaying) }
     }
 
     #if os(iOS)
@@ -1424,6 +1430,7 @@ final class SettingsManager: ObservableObject {
         showSearch = vSearch
         searchAutoKeyboard = defaults.object(forKey: Keys.searchAutoKeyboard) as? Bool ?? false
         keepPlayerScreenOn = defaults.bool(forKey: Keys.keepPlayerScreenOn)
+        landscapeAutoNowPlaying = defaults.bool(forKey: Keys.landscapeAutoNowPlaying)
         preferLocal = defaults.bool(forKey: Keys.preferLocal)
         // 上报改为主动开启。仅迁移从未手动设置的安装，回滚时只撤销未手选的默认值。
         let reportMigration = "settings.durationReportOptInV1"

@@ -137,9 +137,33 @@ private struct IOSPlaybackWindow: View {
     /// 拖动 seek 松手的时刻。紧跟着的那次抬手可能被点按手势认成
     /// 「点歌词条收起板块」，用它把那一下吞掉（与迷你条横滑同款处理）。
     @State private var lyricScrubEndedAt: Date?
+    /// 上一次界面是否横屏（横屏自动全屏只在方向变化边沿触发，
+    /// 横屏里手动关掉全屏不会立刻又被打开）。
+    @State private var wasLandscape = false
+    /// 当前全屏播放页是不是横屏自动打开的（只有它才在转回竖屏时自动关，
+    /// 手动打开的不受影响）。
+    @State private var nowPlayingAutoOpened = false
 
     var body: some View {
         gatedBody
+            .onChange(of: interfaceSize) { size in
+                let landscape = size.width > size.height && size.width >= 500
+                defer { wasLandscape = landscape }
+                guard settings.landscapeAutoNowPlaying, landscape != wasLandscape else { return }
+                if landscape {
+                    // 任意页面都可触发（子页面/设置页同理），无曲目不打开。
+                    guard player.currentTrack != nil, !player.showNowPlaying else { return }
+                    nowPlayingAutoOpened = true
+                    player.showNowPlaying = true
+                } else if nowPlayingAutoOpened {
+                    nowPlayingAutoOpened = false
+                    player.showNowPlaying = false
+                }
+            }
+            .onChange(of: player.showNowPlaying) { shown in
+                // 横屏里手动关掉：清标记，等下一次方向变化再触发。
+                if !shown { nowPlayingAutoOpened = false }
+            }
             .onChange(of: dualBar) { DualPlayback.shared.configure($0) }
             .onChange(of: ObjectIdentifier(player)) { _ in
                 artworkStore.follow(player)
