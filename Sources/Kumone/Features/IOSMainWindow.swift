@@ -3984,22 +3984,14 @@ struct IOSLibraryView: View {
         } else {
             List {
                 librarySections(columns: columns)
-                if columns == .all {
-                    Section {
-                        PlayerClearanceSpacer()
-                            .listRowBackground(Color.clear)
-                    }
+                Section {
+                    PlayerClearanceSpacer()
+                        .listRowBackground(Color.clear)
                 }
             }
             .environment(\.defaultMinListRowHeight, 54)
             .scrollContentBackground(.automatic)
             .modifier(LibraryRowSpacing(enabled: false))
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if columns != .all {
-                    PlayerClearanceSpacer()
-                        .allowsHitTesting(false)
-                }
-            }
         }
     }
 
@@ -4050,17 +4042,12 @@ struct IOSLibraryView: View {
                         }
                     }
                 }
-                if columns == .all {
-                    PlayerClearanceSpacer()
-                }
+                // 分栏也把 clearance 放进滚动内容：safeAreaInset 在
+                // GeometryReader+HStack 分栏里不调整 ScrollView 内容边距，
+                // 最后一项会被底栏盖住且滚不出来。
+                PlayerClearanceSpacer()
             }
             .padding(libraryColumnInsets(columns))
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if columns != .all {
-                PlayerClearanceSpacer()
-                    .allowsHitTesting(false)
-            }
         }
     }
 
@@ -4249,17 +4236,12 @@ struct IOSLibraryView: View {
                     }
                 }
 
-                if columns == .all {
-                    PlayerClearanceSpacer()
-                }
+                // 分栏也把 clearance 放进滚动内容：safeAreaInset 在
+                // GeometryReader+HStack 分栏里不调整 ScrollView 内容边距，
+                // 最后一项会被底栏盖住且滚不出来。
+                PlayerClearanceSpacer()
             }
             .padding(libraryColumnInsets(columns))
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if columns != .all {
-                PlayerClearanceSpacer()
-                    .allowsHitTesting(false)
-            }
         }
     }
 
@@ -4504,17 +4486,12 @@ struct IOSLibraryView: View {
                         }
                     }
                 }
-                if columns == .all {
-                    PlayerClearanceSpacer()
-                }
+                // 分栏也把 clearance 放进滚动内容：safeAreaInset 在
+                // GeometryReader+HStack 分栏里不调整 ScrollView 内容边距，
+                // 最后一项会被底栏盖住且滚不出来。
+                PlayerClearanceSpacer()
             }
             .padding(libraryColumnInsets(columns))
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if columns != .all {
-                PlayerClearanceSpacer()
-                    .allowsHitTesting(false)
-            }
         }
     }
 
