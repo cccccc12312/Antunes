@@ -923,18 +923,13 @@ private struct IOSPlaybackWindow: View {
                 // 原有点按（收起板块）照常工作，拖过阈值后点按再用
                 // lyricScrubEndedAt 吞掉松手那一下，双保险。
                 .simultaneousGesture(lyricScrubGesture(width: lyricWidth, folded: folded))
-                // 板块展开时点歌词条收起板块；歌词已展开（板块收成头像）时
-                // 点按打开全屏播放页——横屏底栏双栏时这是最顺手的入口，
-                // 原来这里无动作，用户会以为进不了全屏。拖动 seek 松手
-                // 0.6 秒内的点按仍吞掉，防拖完误开。
+                // 仅在板块展开时点歌词条才收起板块；歌词已展开时不触发状态变更。
+                // 胶囊不做点按进全屏（用户明确），全屏入口是控制条封面。
                 .onTapGesture {
                     if let t = lyricScrubEndedAt, Date().timeIntervalSince(t) < 0.6 { return }
                     if !folded && tabsExpanded.wrappedValue {
                         AppTouchFeedback.perform()
                         setExpanded(false)
-                    } else if !folded && !player.showNowPlaying {
-                        AppTouchFeedback.perform()
-                        player.showNowPlaying = true
                     }
                 }
             }
@@ -2419,8 +2414,16 @@ private struct MiniTrackGesture: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        let tap = LongPressGesture(minimumDuration: 0.4).exclusively(before: TapGesture().onEnded { open() })
-        content.highPriorityGesture(drag.exclusively(before: tap))
+        // 点按用 simultaneous 的普通 TapGesture，不要再套
+        // drag.exclusively(before: LongPress.exclusively(before: Tap))
+        // 三层仲裁：横屏时迷你条进 GlassEffectContainer + interactive
+        // 玻璃（PlayerGlassMerger 仅横屏启用），系统玻璃的按压手势会
+        // 让这套 exclusively 组合永远等不到失败信号，点封面没反应；
+        // 竖屏不在玻璃容器里所以正常。普通点按与横滑拖动并行仲裁：
+        // 轻点时拖动未过 minimumDistance 不接管、点按触发；横滑切歌
+        // 时位移超点按容差，点按自动失败，不会误开全屏。
+        content.highPriorityGesture(drag)
+            .simultaneousGesture(TapGesture().onEnded { open() })
             .accessibilityAction { open() }
             .onChange(of: dragging) { active in
                 if !active && horizontal != nil { horizontal = nil; settle() }
@@ -2733,7 +2736,9 @@ struct IOSMiniPlayerBar: View {
                 // 免得点了条子却没反应。
                 Color.clear
                     .contentShape(Rectangle())
-                    .gesture(LongPressGesture(minimumDuration: 0.4).exclusively(before: TapGesture().onEnded { showNowPlaying() }))
+                    // 同 MiniTrackGesture：普通点按，避免 exclusively
+                    // 组合在横屏玻璃容器里被系统按压手势卡住。
+                    .gesture(TapGesture().onEnded { showNowPlaying() })
             }
             .simultaneousGesture(expandGesture)
             .sheet(isPresented: $showPlaybackQueue) {
