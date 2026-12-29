@@ -2410,8 +2410,8 @@ private struct PlaybackSourcesInfoSheet: View {
     }
 }
 
-/// 自定义主题色：预设色板 + 系统 ColorPicker 自选，选中即覆盖平台色
-/// （含黑白单色，优先级见 Theme）；「恢复平台色」清掉后回到原逻辑。
+/// 自定义主题色：开关控制启用/停用（关时回到平台色/黑白，已选颜色保留），
+/// 预设色板 + 系统 ColorPicker 自选，选色自动打开开关；「恢复平台色」清掉颜色。
 /// 改色走 settings.customThemeColorHex 的 @Published，根视图观察
 /// SettingsManager，界面即时换色。
 private struct CustomThemeColorRow: View {
@@ -2430,7 +2430,10 @@ private struct CustomThemeColorRow: View {
     private var pickerBinding: Binding<Color> {
         Binding(
             get: { LyricColor.color(hex: settings.customThemeColorHex) ?? Theme.accent },
-            set: { settings.customThemeColorHex = LyricColor.hex($0) }
+            set: {
+                settings.customThemeColorHex = LyricColor.hex($0)
+                settings.customThemeColorEnabled = true
+            }
         )
     }
 
@@ -2439,7 +2442,9 @@ private struct CustomThemeColorRow: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("自定义主题色")
-                    Text(isCustom ? "已启用，覆盖平台主题色" : "选一个颜色覆盖平台主题色")
+                    Text(settings.customThemeColorEnabled && isCustom
+                         ? "已启用，覆盖平台主题色"
+                         : (isCustom ? "已停用，颜色保留，打开开关恢复" : "选一个颜色覆盖平台主题色"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -2451,6 +2456,9 @@ private struct CustomThemeColorRow: View {
                 ColorPicker("自定义主题色", selection: pickerBinding, supportsOpacity: false)
                     .labelsHidden()
                     .accessibilityLabel("自选主题色")
+                Toggle("启用自定义主题色", isOn: $settings.customThemeColorEnabled)
+                    .labelsHidden()
+                    .accessibilityLabel("启用自定义主题色")
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 6),
                       spacing: 10) {
@@ -2459,6 +2467,7 @@ private struct CustomThemeColorRow: View {
                     Button {
                         AppTouchFeedback.perform()
                         settings.customThemeColorHex = preset.hex
+                        settings.customThemeColorEnabled = true
                     } label: {
                         Circle()
                             .fill(LyricColor.color(hex: preset.hex) ?? .clear)
@@ -2489,6 +2498,7 @@ private struct CustomThemeColorRow: View {
                 Button("恢复平台色") {
                     AppTouchFeedback.perform()
                     settings.customThemeColorHex = ""
+                    settings.customThemeColorEnabled = false
                 }
                 .disabled(!isCustom)
             }

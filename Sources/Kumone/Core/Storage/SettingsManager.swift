@@ -936,8 +936,8 @@ final class SettingsManager: ObservableObject {
         didSet { UserDefaults.standard.set(platformColors, forKey: "settings.platformColors") }
     }
 
-    /// 自定义主题色（`#RRGGBB`），空串 = 未启用、跟随平台色/黑白单色。
-    /// 非空时覆盖平台色与黑白单色，优先级见 Theme.customAccentComponents。
+    /// 自定义主题色（`#RRGGBB`），空串 = 未选颜色。开关开且非空时
+    /// 覆盖平台色与黑白单色，优先级见 Theme.customAccentComponents。
     /// Theme 直接读同一个 UserDefaults key（Theme.customAccentStorageKey），
     /// 本属性只负责 @Published 触发界面刷新与落盘。
     @Published var customThemeColorHex = UserDefaults.standard.string(forKey: Theme.customAccentStorageKey) ?? "" {
@@ -948,6 +948,12 @@ final class SettingsManager: ObservableObject {
                 UserDefaults.standard.set(customThemeColorHex, forKey: Theme.customAccentStorageKey)
             }
         }
+    }
+
+    /// 自定义主题色开关：关时回到平台色/黑白逻辑，已选颜色保留。
+    /// 旧存档默认：已选过自定义色则开，否则关（见 Theme.customAccentEnabled）。
+    @Published var customThemeColorEnabled = Theme.customAccentEnabled {
+        didSet { UserDefaults.standard.set(customThemeColorEnabled, forKey: Theme.customAccentEnabledStorageKey) }
     }
 
     @Published var autoResumeOnLaunch: Bool {
