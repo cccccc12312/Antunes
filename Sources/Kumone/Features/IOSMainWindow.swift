@@ -4284,7 +4284,6 @@ struct IOSLibraryView: View {
                         }
                     }
                 }
-        }
         if columns == .all {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 22) {
@@ -4788,7 +4787,6 @@ struct IOSLibraryView: View {
                         }
                     }
                 }
-        }
         if columns == .all {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 22) {
