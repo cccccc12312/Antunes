@@ -92,10 +92,20 @@ private struct IOSPlaybackWindow: View {
         settings.appearance.colorScheme ?? systemColorScheme
     }
 
-    private func snapBottomBar(hidden: Bool) {
+    private func applyBottomBarSnap(hidden: Bool) {
         withAnimation(.easeInOut(duration: 0.25)) {
-            bottomBarHidden = hidden
             bottomBarHideProgress = hidden ? 1 : 0
+        }
+        bottomBarHidden = hidden
+    }
+
+    /// 手势结束后的吸附延后到下一 runloop：@GestureState 同一帧复位
+    /// 产生的无动画 transaction 会打断 withAnimation，真机表现为突变。
+    private func snapBottomBar(hidden: Bool, afterGesture: Bool = false) {
+        if afterGesture {
+            DispatchQueue.main.async { applyBottomBarSnap(hidden: hidden) }
+        } else {
+            applyBottomBarSnap(hidden: hidden)
         }
     }
 
@@ -563,21 +573,24 @@ private struct IOSPlaybackWindow: View {
                     guard !usesSafariBottomBarMode else { return }
                     let dy = value.translation.height
                     guard abs(dy) > abs(value.translation.width) * 1.5 else {
-                        snapBottomBar(hidden: bottomBarHidden)
+                        snapBottomBar(hidden: bottomBarHidden, afterGesture: true)
                         return
                     }
                     // 松手吸附：过半或甩动方向决定终态。
                     let predicted = value.predictedEndTranslation.height
                     let hide = bottomBarHideProgress > 0.5 || predicted < -160
-                    snapBottomBar(hidden: hide && predicted < 160)
+                    snapBottomBar(hidden: hide && predicted < 160, afterGesture: true)
                 }
         )
         .onChange(of: selectedTab) { _ in snapBottomBar(hidden: false) }
         .onChange(of: bottomBarDragging) { dragging in
-            // 手势取消时 onEnded 不来，兜底吸附清残留起点。
-            if !dragging, bottomBarDragStartProgress != nil {
+            // 延后检查避免与 onEnded 抢跑反转目标取消动画：
+            // onEnded 已执行则起点已清不重复 snap；手势被取消才兜底。
+            guard !dragging else { return }
+            DispatchQueue.main.async {
+                guard bottomBarDragStartProgress != nil else { return }
                 bottomBarDragStartProgress = nil
-                snapBottomBar(hidden: bottomBarHideProgress > 0.5)
+                applyBottomBarSnap(hidden: bottomBarHideProgress > 0.5)
             }
         }
         // 曲目结束/底栏组成变化时重置隐藏，避免无底栏可恢复的残留状态。
@@ -676,6 +689,7 @@ private struct IOSPlaybackWindow: View {
                         .opacity(1 - bottomBarHideProgress)
                         .allowsHitTesting(bottomBarHideProgress < 0.5)
                         .accessibilityHidden(bottomBarHideProgress > 0.5)
+                        .animation(bottomBarDragging ? nil : .easeInOut(duration: 0.25), value: bottomBarHideProgress)
                         .frame(maxWidth: .infinity)
                         .modifier(IOS26DockColorSync(colorScheme: resolvedColorScheme))
                 }
@@ -920,6 +934,7 @@ private struct IOSPlaybackWindow: View {
                 .opacity(1 - bottomBarHideProgress)
                 .allowsHitTesting(bottomBarHideProgress < 0.5)
                 .accessibilityHidden(bottomBarHideProgress > 0.5)
+                .animation(bottomBarDragging ? nil : .easeInOut(duration: 0.25), value: bottomBarHideProgress)
                 .modifier(IOS26DockColorSync(colorScheme: resolvedColorScheme))
                 .animation(
                     isIOS16System
@@ -4099,6 +4114,16 @@ struct IOSLibraryView: View {
         return splitHeight - libraryColumnInsets(columns).top * 2
     }
 
+    /// 横屏分栏表头统一高度：右栏表头带排序/+按钮比左栏纯文字高，
+    /// 不统一则两栏首卡顶部错位。
+    private static let splitSectionHeaderHeight: CGFloat = 44
+
+    /// 横屏分栏两栏相同的顶部占位：内容顶部锚点对齐（不再各自垂直
+    /// 居中，内容高度不同必然顶部错位），等高栏内同一起始位置。
+    private func splitTopSpacerHeight(splitHeight: CGFloat) -> CGFloat {
+        splitHeight > 0 ? 28 : 0
+    }
+
     @ViewBuilder
     private func libraryList(columns: HomeColumn, splitHeight: CGFloat = 0) -> some View {
         if #available(iOS 26.0, *), libraryGlassOn {
@@ -4114,7 +4139,7 @@ struct IOSLibraryView: View {
                 if columns != .all, splitHeight > 0 {
                     Section {
                         Color.clear
-                            .frame(height: max(0, (splitCenteredMinHeight(columns: columns, splitHeight: splitHeight) ?? 0) / 4))
+                            .frame(height: splitTopSpacerHeight(splitHeight: splitHeight))
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
                     }
@@ -4145,8 +4170,8 @@ struct IOSLibraryView: View {
     private func glassLibraryPre26(columns: HomeColumn, splitHeight: CGFloat = 0) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: columns == .all ? 22 : 10) {
-                // 横屏分栏：上下弹性占位把列表顶到栏内垂直居中，内容超高时占位收起、栏内滚动。
-                if columns != .all { Spacer(minLength: 0) }
+                // 横屏分栏：两栏相同顶部占位+顶部锚点对齐，内容超高时栏内滚动。
+                if columns != .all { Color.clear.frame(height: splitTopSpacerHeight(splitHeight: splitHeight)) }
                 ForEach(sections: librarySections(columns: columns)) { section in
                     if !section.content.isEmpty {
                         let baseRowHeight = section.containerValues.libraryRowMinHeight ?? (section.header.isEmpty ? 44 : 54)
@@ -4159,6 +4184,7 @@ struct IOSLibraryView: View {
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 16)
+                                .frame(height: columns == .all ? nil : Self.splitSectionHeaderHeight, alignment: .center)
                                 .accessibilityAddTraits(.isHeader)
                             }
 
@@ -4179,9 +4205,8 @@ struct IOSLibraryView: View {
                 // GeometryReader+HStack 分栏里不调整 ScrollView 内容边距，
                 // 最后一项会被底栏盖住且滚不出来。
                 PlayerClearanceSpacer()
-                if columns != .all { Spacer(minLength: 0) }
             }
-            .frame(minHeight: splitCenteredMinHeight(columns: columns, splitHeight: splitHeight), alignment: .center)
+            .frame(minHeight: splitCenteredMinHeight(columns: columns, splitHeight: splitHeight), alignment: columns == .all ? .center : .top)
             .padding(libraryColumnInsets(columns))
         }
     }
@@ -4193,6 +4218,7 @@ struct IOSLibraryView: View {
         showsChevron: Bool = true,
         rowMinHeight: CGFloat = 54,
         hasHeader: Bool = true,
+        headerHeight: CGFloat? = nil,
         @ViewBuilder header: () -> Header,
         @ViewBuilder content: () -> Content
     ) -> some View {
@@ -4202,6 +4228,7 @@ struct IOSLibraryView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 16)
+                    .frame(height: headerHeight, alignment: .center)
                     .accessibilityAddTraits(.isHeader)
             }
             VStack(spacing: 0) {
@@ -4217,8 +4244,8 @@ struct IOSLibraryView: View {
     private func legacyGlassLibrary(columns: HomeColumn, splitHeight: CGFloat = 0) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: columns == .all ? 22 : 10) {
-                // 横屏分栏：上下弹性占位把列表顶到栏内垂直居中，内容超高时占位收起、栏内滚动。
-                if columns != .all { Spacer(minLength: 0) }
+                // 横屏分栏：两栏相同顶部占位+顶部锚点对齐，内容超高时栏内滚动。
+                if columns != .all { Color.clear.frame(height: splitTopSpacerHeight(splitHeight: splitHeight)) }
                 // 横屏分栏不放头像信息卡，竖屏保留。
                 if columns == .all {
                     legacyGlassSection(showsChevron: false, rowMinHeight: 44, hasHeader: false) {
@@ -4233,7 +4260,7 @@ struct IOSLibraryView: View {
                 if !account.hasAuthCookie && !qqAuth.isLoggedIn && !extraAuth.isLoggedIn {
                     let guestRows = libraryRowOrder.filter { $0 == "localPlaylists" || $0 == "downloads" }
                     if columns != .right, !guestRows.isEmpty {
-                        legacyGlassSection(rowMinHeight: 46) {
+                        legacyGlassSection(rowMinHeight: 46, headerHeight: columns == .all ? nil : Self.splitSectionHeaderHeight) {
                             Text("我的音乐")
                         } content: {
                             ForEach(guestRows, id: \.self) { key in
@@ -4246,7 +4273,7 @@ struct IOSLibraryView: View {
                     }
 
                     if columns != .left, libraryShowsCreatedPlaylists, !movedLocalRows.isEmpty {
-                        legacyGlassSection(rowMinHeight: 54) {
+                        legacyGlassSection(rowMinHeight: 54, headerHeight: columns == .all ? nil : Self.splitSectionHeaderHeight) {
                             HStack {
                                 Text("创建的歌单")
                                 Spacer()
@@ -4268,7 +4295,7 @@ struct IOSLibraryView: View {
                 if !account.hasAuthCookie && qqAuth.isLoggedIn {
                     let visibleQQRows = libraryRowOrder.filter(isQQLibraryRowVisible)
                     if columns != .right, !visibleQQRows.isEmpty {
-                        legacyGlassSection(rowMinHeight: 46) {
+                        legacyGlassSection(rowMinHeight: 46, headerHeight: columns == .all ? nil : Self.splitSectionHeaderHeight) {
                             Text("我的音乐")
                         } content: {
                             ForEach(visibleQQRows, id: \.self) { key in
@@ -4285,7 +4312,7 @@ struct IOSLibraryView: View {
                         + qqAuth.createdPlaylists
                     if columns != .left, libraryShowsCreatedPlaylists,
                        !qqCreatedLists.isEmpty || !movedLocalRows.isEmpty || (hasOtherAccountRows && !otherAccountRowsInNeteaseSection) {
-                        legacyGlassSection(rowMinHeight: 54) {
+                        legacyGlassSection(rowMinHeight: 54, headerHeight: columns == .all ? nil : Self.splitSectionHeaderHeight) {
                             HStack {
                                 Text("创建的歌单")
                                 Spacer()
@@ -4309,7 +4336,7 @@ struct IOSLibraryView: View {
                     }
 
                     if columns != .left, libraryShowsCollectedPlaylists, !qqAuth.collectedPlaylists.isEmpty {
-                        legacyGlassSection(rowMinHeight: 54) {
+                        legacyGlassSection(rowMinHeight: 54, headerHeight: columns == .all ? nil : Self.splitSectionHeaderHeight) {
                             Text("收藏的歌单")
                         } content: {
                             ForEach(qqAuth.collectedPlaylists) { playlist in
@@ -4324,7 +4351,7 @@ struct IOSLibraryView: View {
                 if account.hasAuthCookie || extraAuth.isLoggedIn {
                     let visibleMusicRows = libraryRowOrder.filter(isLibraryRowVisible)
                     if columns != .right, !visibleMusicRows.isEmpty {
-                        legacyGlassSection(rowMinHeight: 46) {
+                        legacyGlassSection(rowMinHeight: 46, headerHeight: columns == .all ? nil : Self.splitSectionHeaderHeight) {
                             Text("我的音乐")
                         } content: {
                             ForEach(visibleMusicRows, id: \.self) { key in
@@ -4338,7 +4365,7 @@ struct IOSLibraryView: View {
 
                     if columns != .left, libraryShowsCreatedPlaylists,
                        !account.createdPlaylists.isEmpty || extraAuth.isLoggedIn || hasOtherAccountRows || !movedLocalRows.isEmpty {
-                        legacyGlassSection(rowMinHeight: 54) {
+                        legacyGlassSection(rowMinHeight: 54, headerHeight: columns == .all ? nil : Self.splitSectionHeaderHeight) {
                             HStack {
                                 Text("创建的歌单")
                                 Spacer()
@@ -4362,7 +4389,7 @@ struct IOSLibraryView: View {
                     }
 
                     if columns != .left, libraryShowsCollectedPlaylists, !account.subscribedPlaylists.isEmpty {
-                        legacyGlassSection(rowMinHeight: 54) {
+                        legacyGlassSection(rowMinHeight: 54, headerHeight: columns == .all ? nil : Self.splitSectionHeaderHeight) {
                             Text("收藏的歌单")
                         } content: {
                             ForEach(account.subscribedPlaylists) { playlist in
@@ -4378,9 +4405,8 @@ struct IOSLibraryView: View {
                 // GeometryReader+HStack 分栏里不调整 ScrollView 内容边距，
                 // 最后一项会被底栏盖住且滚不出来。
                 PlayerClearanceSpacer()
-                if columns != .all { Spacer(minLength: 0) }
             }
-            .frame(minHeight: splitCenteredMinHeight(columns: columns, splitHeight: splitHeight), alignment: .center)
+            .frame(minHeight: splitCenteredMinHeight(columns: columns, splitHeight: splitHeight), alignment: columns == .all ? .center : .top)
             .padding(libraryColumnInsets(columns))
         }
     }
@@ -4593,8 +4619,8 @@ struct IOSLibraryView: View {
         // One glass surface per section, but no shared List row that can activate multiple links.
         ScrollView {
             LazyVStack(alignment: .leading, spacing: columns == .all ? 22 : 10) {
-                // 横屏分栏：上下弹性占位把列表顶到栏内垂直居中，内容超高时占位收起、栏内滚动。
-                if columns != .all { Spacer(minLength: 0) }
+                // 横屏分栏：两栏相同顶部占位+顶部锚点对齐，内容超高时栏内滚动。
+                if columns != .all { Color.clear.frame(height: splitTopSpacerHeight(splitHeight: splitHeight)) }
                 ForEach(sections: librarySections(columns: columns)) { section in
                     if !section.content.isEmpty {
                         let baseRowHeight = section.containerValues.libraryRowMinHeight ?? (section.header.isEmpty ? 44 : 54)
@@ -4607,6 +4633,7 @@ struct IOSLibraryView: View {
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 16)
+                                .frame(height: columns == .all ? nil : Self.splitSectionHeaderHeight, alignment: .center)
                                 .accessibilityAddTraits(.isHeader)
                             }
 
@@ -4627,9 +4654,8 @@ struct IOSLibraryView: View {
                 // GeometryReader+HStack 分栏里不调整 ScrollView 内容边距，
                 // 最后一项会被底栏盖住且滚不出来。
                 PlayerClearanceSpacer()
-                if columns != .all { Spacer(minLength: 0) }
             }
-            .frame(minHeight: splitCenteredMinHeight(columns: columns, splitHeight: splitHeight), alignment: .center)
+            .frame(minHeight: splitCenteredMinHeight(columns: columns, splitHeight: splitHeight), alignment: columns == .all ? .center : .top)
             .padding(libraryColumnInsets(columns))
         }
     }
