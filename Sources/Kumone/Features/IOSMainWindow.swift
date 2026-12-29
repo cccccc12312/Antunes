@@ -4101,15 +4101,6 @@ struct IOSLibraryView: View {
         }
     }
 
-    /// 横屏分栏内容最小高度：撑满栏高并垂直居中。内容末尾的
-    /// PlayerClearanceSpacer 高度正好抵消底栏 clearance，居中点落在
-    /// 底栏上方可用区的正中；内容更高时照常栏内滚动，最后一项靠
-    /// spacer 滚出底栏。竖屏（.all）不套。
-    private func splitCenteredMinHeight(columns: HomeColumn, splitHeight: CGFloat) -> CGFloat? {
-        guard columns != .all, splitHeight > 0 else { return nil }
-        return splitHeight - libraryColumnInsets(columns).top * 2
-    }
-
     /// 横屏分栏表头统一高度：右栏表头带排序/+按钮比左栏纯文字高，
     /// 不统一则两栏首卡顶部错位。
     private static let splitSectionHeaderHeight: CGFloat = 44
@@ -4169,14 +4160,11 @@ struct IOSLibraryView: View {
     }
 
     @available(iOS 18.0, *)
+    @ViewBuilder
     private func glassLibraryPre26(columns: HomeColumn, splitHeight: CGFloat = 0, solidCard: Bool = false) -> some View {
-        ScrollView {
-            // 横屏分栏固定表头：标题钉住，滑动只滑列表卡片。
-            LazyVStack(alignment: .leading, spacing: columns == .all ? 22 : 10,
-                       pinnedViews: columns == .all ? [] : [.sectionHeaders]) {
-                // 横屏分栏：两栏相同顶部占位+顶部锚点对齐，内容超高时栏内滚动。
-                if columns != .all { Color.clear.frame(height: splitTopSpacerHeight(splitHeight: splitHeight)) }
-                ForEach(sections: librarySections(columns: columns)) { section in
+        // 横屏分栏：表头放在滚动区外真正固定（pinnedViews 在
+        // LazyVStack 外层 frame/padding 下真机不生效），滑动只滑列表卡片。
+        let sectionsContent = ForEach(sections: librarySections(columns: columns)) { section in
                     if !section.content.isEmpty {
                         let baseRowHeight = section.containerValues.libraryRowMinHeight ?? (section.header.isEmpty ? 44 : 54)
                         let rowMinHeight = columns == .all ? baseRowHeight : min(baseRowHeight, 46)
@@ -4211,25 +4199,43 @@ struct IOSLibraryView: View {
                                 cardView
                             }
                         } else {
-                            Section {
-                                cardView
-                            } header: {
-                                // 固定表头底色与页面一致无色块，列表从下面滑过不穿透遮挡；外层锁等高，两栏对齐。
-                                headerView
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .frame(height: Self.splitSectionHeaderHeight)
-                                    .background(Color(uiColor: .systemGroupedBackground))
+                            // 表头在滚动区外固定，列表卡片在区内滚动；
+                            // clearance 进滚动内容，最后一项滚出底栏不被遮挡。
+                            VStack(alignment: .leading, spacing: 10) {
+                                if !section.header.isEmpty {
+                                    headerView
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .frame(height: Self.splitSectionHeaderHeight)
+                                }
+                                ScrollView {
+                                    VStack(spacing: 10) {
+                                        cardView
+                                        PlayerClearanceSpacer()
+                                    }
+                                }
                             }
+                            .frame(maxHeight: .infinity, alignment: .top)
                         }
                     }
                 }
-                // 分栏也把 clearance 放进滚动内容：safeAreaInset 在
-                // GeometryReader+HStack 分栏里不调整 ScrollView 内容边距，
-                // 最后一项会被底栏盖住且滚不出来。
-                PlayerClearanceSpacer()
+        }
+        if columns == .all {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 22) {
+                    sectionsContent
+                    PlayerClearanceSpacer()
+                }
+                .padding(libraryColumnInsets(columns))
             }
-            .frame(minHeight: splitCenteredMinHeight(columns: columns, splitHeight: splitHeight), alignment: columns == .all ? .center : .top)
+        } else {
+            // 两栏相同顶部占位+顶部锚点对齐；表头固定在滚动区外，
+            // 各板块等分栏高、列表区内滚动。
+            VStack(alignment: .leading, spacing: 10) {
+                Color.clear.frame(height: splitTopSpacerHeight(splitHeight: splitHeight))
+                sectionsContent
+            }
             .padding(libraryColumnInsets(columns))
+            .frame(maxHeight: .infinity, alignment: .top)
         }
     }
 
@@ -4259,16 +4265,20 @@ struct IOSLibraryView: View {
         .background { pre26GlassCardBackground }
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         if pinned && hasHeader {
-            // 横屏分栏固定表头：标题钉住，滑动只滑列表卡片；
-            // 底色与页面一致无色块，防列表穿透；外层锁等高。
-            Section {
-                cardView
-            } header: {
+            // 横屏分栏：表头在滚动区外固定，列表卡片区内滚动，
+            // clearance 进滚动内容防底栏遮挡。
+            VStack(alignment: .leading, spacing: 10) {
                 headerView
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .frame(height: Self.splitSectionHeaderHeight)
-                    .background(Color(uiColor: .systemGroupedBackground))
+                ScrollView {
+                    VStack(spacing: 10) {
+                        cardView
+                        PlayerClearanceSpacer()
+                    }
+                }
             }
+            .frame(maxHeight: .infinity, alignment: .top)
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 if hasHeader { headerView }
@@ -4277,12 +4287,10 @@ struct IOSLibraryView: View {
         }
     }
 
+    @ViewBuilder
     private func legacyGlassLibrary(columns: HomeColumn, splitHeight: CGFloat = 0) -> some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: columns == .all ? 22 : 10,
-                       pinnedViews: columns == .all ? [] : [.sectionHeaders]) {
-                // 横屏分栏：两栏相同顶部占位+顶部锚点对齐，内容超高时栏内滚动。
-                if columns != .all { Color.clear.frame(height: splitTopSpacerHeight(splitHeight: splitHeight)) }
+        // 横屏分栏：表头在滚动区外固定（见 legacyGlassSection），滑动只滑列表。
+        let sectionsContent = Group {
                 // 横屏分栏不放头像信息卡，竖屏保留。
                 if columns == .all {
                     legacyGlassSection(showsChevron: false, rowMinHeight: 44, hasHeader: false) {
@@ -4438,13 +4446,24 @@ struct IOSLibraryView: View {
                     }
                 }
 
-                // 分栏也把 clearance 放进滚动内容：safeAreaInset 在
-                // GeometryReader+HStack 分栏里不调整 ScrollView 内容边距，
-                // 最后一项会被底栏盖住且滚不出来。
-                PlayerClearanceSpacer()
+        }
+        if columns == .all {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 22) {
+                    sectionsContent
+                    PlayerClearanceSpacer()
+                }
+                .padding(libraryColumnInsets(columns))
             }
-            .frame(minHeight: splitCenteredMinHeight(columns: columns, splitHeight: splitHeight), alignment: columns == .all ? .center : .top)
+        } else {
+            // 两栏相同顶部占位+顶部锚点对齐；表头固定在滚动区外，
+            // 各板块等分栏高、列表区内滚动。
+            VStack(alignment: .leading, spacing: 10) {
+                Color.clear.frame(height: splitTopSpacerHeight(splitHeight: splitHeight))
+                sectionsContent
+            }
             .padding(libraryColumnInsets(columns))
+            .frame(maxHeight: .infinity, alignment: .top)
         }
     }
 
@@ -4652,15 +4671,11 @@ struct IOSLibraryView: View {
     }
 
     @available(iOS 26.0, *)
+    @ViewBuilder
     private func glassLibrary(columns: HomeColumn, splitHeight: CGFloat = 0) -> some View {
         // One glass surface per section, but no shared List row that can activate multiple links.
-        ScrollView {
-            // 横屏分栏固定表头：标题钉住，滑动只滑列表卡片。
-            LazyVStack(alignment: .leading, spacing: columns == .all ? 22 : 10,
-                       pinnedViews: columns == .all ? [] : [.sectionHeaders]) {
-                // 横屏分栏：两栏相同顶部占位+顶部锚点对齐，内容超高时栏内滚动。
-                if columns != .all { Color.clear.frame(height: splitTopSpacerHeight(splitHeight: splitHeight)) }
-                ForEach(sections: librarySections(columns: columns)) { section in
+        // 横屏分栏：表头放在滚动区外真正固定（pinnedViews 真机不生效），滑动只滑列表卡片。
+        let sectionsContent = ForEach(sections: librarySections(columns: columns)) { section in
                     if !section.content.isEmpty {
                         let baseRowHeight = section.containerValues.libraryRowMinHeight ?? (section.header.isEmpty ? 44 : 54)
                         let rowMinHeight = columns == .all ? baseRowHeight : min(baseRowHeight, 46)
@@ -4688,25 +4703,43 @@ struct IOSLibraryView: View {
                                 cardView
                             }
                         } else {
-                            Section {
-                                cardView
-                            } header: {
-                                // 固定表头底色与页面一致无色块，列表从下面滑过不穿透遮挡；外层锁等高，两栏对齐。
-                                headerView
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .frame(height: Self.splitSectionHeaderHeight)
-                                    .background(Color(uiColor: .systemGroupedBackground))
+                            // 表头在滚动区外固定，列表卡片在区内滚动；
+                            // clearance 进滚动内容，最后一项滚出底栏不被遮挡。
+                            VStack(alignment: .leading, spacing: 10) {
+                                if !section.header.isEmpty {
+                                    headerView
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .frame(height: Self.splitSectionHeaderHeight)
+                                }
+                                ScrollView {
+                                    VStack(spacing: 10) {
+                                        cardView
+                                        PlayerClearanceSpacer()
+                                    }
+                                }
                             }
+                            .frame(maxHeight: .infinity, alignment: .top)
                         }
                     }
                 }
-                // 分栏也把 clearance 放进滚动内容：safeAreaInset 在
-                // GeometryReader+HStack 分栏里不调整 ScrollView 内容边距，
-                // 最后一项会被底栏盖住且滚不出来。
-                PlayerClearanceSpacer()
+        }
+        if columns == .all {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 22) {
+                    sectionsContent
+                    PlayerClearanceSpacer()
+                }
+                .padding(libraryColumnInsets(columns))
             }
-            .frame(minHeight: splitCenteredMinHeight(columns: columns, splitHeight: splitHeight), alignment: columns == .all ? .center : .top)
+        } else {
+            // 两栏相同顶部占位+顶部锚点对齐；表头固定在滚动区外，
+            // 各板块等分栏高、列表区内滚动。
+            VStack(alignment: .leading, spacing: 10) {
+                Color.clear.frame(height: splitTopSpacerHeight(splitHeight: splitHeight))
+                sectionsContent
+            }
             .padding(libraryColumnInsets(columns))
+            .frame(maxHeight: .infinity, alignment: .top)
         }
     }
 
