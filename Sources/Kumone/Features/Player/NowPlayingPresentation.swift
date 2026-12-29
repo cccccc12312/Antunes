@@ -241,7 +241,23 @@ struct IOSNowPlayingPresentation<Content: View>: View {
             // 把手区域接横屏顶部下滑手势（仅横屏挂载，竖屏走 dragIndicator）。
             .overlay(alignment: .top) {
                 if landscape {
-                    if usesCustomDrag {
+                    if usesSystemInteractiveDismissal {
+                        // DeepSeek: 横屏 fullScreenCover+zoom 系统 interactive
+                        // dismissal 不触发，补自绘顶部下滑：跟手 offset，
+                        // 松手直接 dismiss() 让 zoom 接管，不双轨。
+                        ZStack(alignment: .top) {
+                            Color.clear
+                                .frame(maxWidth: .infinity)
+                                .frame(height: max(120, NowPlayingPresentationMetrics.landscapeIndicatorHitHeight * 1.5))
+                                .contentShape(Rectangle())
+                                .gesture(landscapeSystemDismissGesture)
+                            dragIndicatorSurface(landscape: true)
+                                .allowsHitTesting(false)
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("下拉关闭播放页")
+                        .accessibilityAction(named: Text("关闭播放页"), dismiss)
+                    } else if usesCustomDrag {
                         dragIndicatorSurface(landscape: true)
                             .contentShape(Rectangle())
                             .gesture(
@@ -253,8 +269,6 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                             .accessibilityLabel("下拉关闭播放页")
                             .accessibilityAction(named: Text("关闭播放页"), dismiss)
                     } else {
-                        // 系统转场模式与竖屏一致：把手只做视觉提示，
-                        // 不拦截触摸，下滑由系统 interactive dismissal 接管。
                         dragIndicatorSurface(landscape: true)
                             .allowsHitTesting(false)
                             .accessibilityLabel("下拉关闭播放页")
@@ -293,6 +307,36 @@ struct IOSNowPlayingPresentation<Content: View>: View {
                 degradeResetTask = Task { @MainActor in
                     try? await Task.sleep(nanoseconds: 300_000_000)
                     if !Task.isCancelled { motionDegraded = false }
+                }
+            }
+    }
+
+    /// DeepSeek 横屏系统模式自绘下滑：跟手 offset，松手退出直接
+    /// dismiss() 由 zoom 接管；不够则 spring 回弹不瞬跳。
+    private var landscapeSystemDismissGesture: some Gesture {
+        DragGesture(minimumDistance: 4, coordinateSpace: .local)
+            .onChanged { value in
+                guard isPresented else { return }
+                let dy = value.translation.height
+                let dx = value.translation.width
+                guard dy > 0, dy > abs(dx) * 1.15 else { return }
+                dragState.update(dy)
+            }
+            .onEnded { value in
+                guard isPresented else { return }
+                let dy = value.translation.height
+                let dx = value.translation.width
+                let predictedY = value.predictedEndTranslation.height
+                let velocity = predictedY - dy
+                let verticalIntent = dy > max(10, abs(dx) * 1.2)
+                let shouldDismiss = verticalIntent &&
+                    (dy > 120 || velocity > 600 || predictedY > 260)
+                if shouldDismiss {
+                    dismiss()
+                } else {
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                        dragState.offset = 0
+                    }
                 }
             }
     }
@@ -457,7 +501,7 @@ private struct NowPlayingDragEffect: ViewModifier {
     let maxCornerRadius: CGFloat
 
     func body(content: Content) -> some View {
-        let offset = usesCustomDrag ? dragState.offset : 0
+        let offset = (usesCustomDrag || landscape) ? dragState.offset : 0
         if landscape {
             // radius = min(maxCornerRadius, offset) <= offset，底边已下移出屏幕至少 offset，
             // 故仅顶部两角在屏内平滑变圆；静止态 radius == 0 保持完整直角。

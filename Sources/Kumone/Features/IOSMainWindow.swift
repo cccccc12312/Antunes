@@ -88,10 +88,16 @@ private struct BottomBarPlayerMinimize: ViewModifier {
     let expandedWidth: CGFloat
     let minimizedWidth: CGFloat
     func body(content: Content) -> some View {
+        // DeepSeek: 始终按 expandedWidth 布局，视觉收缩全走 scaleEffect，
+        // 不再每帧改 frame 触发整链 layout 递归（掉帧/没动画主因）。
         let p = model.easedProgress
-        content
-            .frame(width: expandedWidth + (minimizedWidth - expandedWidth) * p)
-            .scaleEffect(1 - 0.12 * p, anchor: .center)
+        let widthRatio: CGFloat = expandedWidth > 0
+            ? (expandedWidth + (minimizedWidth - expandedWidth) * p) / expandedWidth
+            : 1
+        let extra = 1 - 0.12 * p
+        return content
+            .frame(width: expandedWidth, alignment: .center)
+            .scaleEffect(x: widthRatio * extra, y: extra, anchor: .center)
             .offset(x: horizontal ? centerShift * p : 0,
                     y: horizontal ? 0 : dropShift * p)
     }
@@ -104,13 +110,16 @@ private struct BottomBarWingsMinimize: ViewModifier {
     @ObservedObject var model: BottomBarMinimizeModel
     let horizontal: Bool
     func body(content: Content) -> some View {
+        // DeepSeek: 去掉 minimizeHidden 身份切换（跨阈值销毁重建玻璃），
+        // compositingGroup 让玻璃跟随 opacity，提前收零无残影。
         let p = model.easedProgress
-        content
+        let fade = max(0, 1 - 2.0 * p)
+        return content
+            .compositingGroup()
             .scaleEffect(x: 1 - 0.7 * p,
                          y: 1 - 0.25 * p, anchor: .center)
             .offset(y: horizontal ? 0 : -24 * p)
-            .opacity(max(0, 1 - 1.6 * p))
-            .minimizeHidden(p > 0.72)
+            .opacity(fade)
             .allowsHitTesting(p < 0.3)
             .accessibilityHidden(p > 0.3)
     }
