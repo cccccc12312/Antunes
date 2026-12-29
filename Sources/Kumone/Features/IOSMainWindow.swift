@@ -70,6 +70,8 @@ private struct IOSPlaybackWindow: View {
     @State private var safariInline: Bool?
     @AppStorage("customGlass") private var customGlass = false
     @State private var customSafariCollapsed = false
+    /// 上滑隐藏顶部导航栏（根页面），下滑恢复。
+    @State private var navBarHidden = false
     @Namespace private var nowPlayingTransition
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.scenePhase) private var scenePhase
@@ -492,6 +494,17 @@ private struct IOSPlaybackWindow: View {
             }
         }
         .coordinateSpace(name: "tabViewport")
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 24)
+                .onEnded { value in
+                    let dy = value.translation.height
+                    guard abs(dy) > 60, abs(dy) > abs(value.translation.width) * 1.5 else { return }
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        navBarHidden = dy < 0
+                    }
+                }
+        )
+        .onChange(of: selectedTab) { _ in navBarHidden = false }
         .onPreferenceChange(MiniPlayerFramePreference.self) { value in
             miniPlayerFrame = value
         }
@@ -1376,6 +1389,8 @@ private struct IOSPlaybackWindow: View {
                     .ignoresSafeArea()
                 }
                 .progressiveTopBarInLandscape()
+                // 上滑隐藏导航栏只作用于根页面，子页面保留返回栏。
+                .toolbarVisibility(navBarHidden && path.wrappedValue.isEmpty ? .hidden : .automatic, for: .navigationBar)
         }
         .publishesWindowHorizontalInsets()
     }
