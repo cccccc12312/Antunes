@@ -51,6 +51,7 @@ struct SwipeHideBottomBar: ViewModifier {
             }
             .frame(height: measuredHeight > 0 ? measuredHeight * (1 - progress) : nil)
             .opacity(1 - progress)
+            .animation(isDragging ? nil : .easeInOut(duration: 0.25), value: progress)
             .clipped()
             .allowsHitTesting(progress < 0.5)
             .accessibilityHidden(progress > 0.5)
@@ -75,7 +76,9 @@ struct SwipeHideBottomBar: ViewModifier {
             .onChange(of: isDragging) { dragging in
                 // 手势被系统取消时 onEnded 不来，GestureState 复位兜底吸附，
                 // 避免 dragStartProgress 残留导致下次拖动跳变。
-                if !dragging, dragStartProgress != nil {
+                guard !dragging else { return }
+                DispatchQueue.main.async {
+                    guard dragStartProgress != nil else { return }
                     dragStartProgress = nil
                     snap(hidden: progress > 0.5)
                 }
@@ -113,9 +116,12 @@ struct SwipeHideBottomBar: ViewModifier {
     }
 
     private func snap(hidden newValue: Bool) {
-        withAnimation(.easeInOut(duration: 0.25)) {
+        // 延后一帧避开 @GestureState 复位事务打断吸附动画（同主底栏）。
+        DispatchQueue.main.async {
+            withAnimation(.easeInOut(duration: 0.25)) {
+                progress = newValue ? 1 : 0
+            }
             hidden = newValue
-            progress = newValue ? 1 : 0
         }
     }
 }
