@@ -92,21 +92,20 @@ private struct IOSPlaybackWindow: View {
         settings.appearance.colorScheme ?? systemColorScheme
     }
 
+    /// Safari 式最小化吸附：拖动中 progress 直接赋值实时跟手（无隐式动画），
+    /// 松手同步 spring 吸附到展开/最小化；clearance 终态延后到视觉动画后
+    /// 再更新，避免同事务改 ScrollView inset 吞掉底栏动画。
     private func applyBottomBarSnap(hidden: Bool) {
-        withAnimation(.easeInOut(duration: 0.25)) {
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
             bottomBarHideProgress = hidden ? 1 : 0
-            bottomBarHidden = hidden
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            if (bottomBarHideProgress > 0.5) == hidden { bottomBarHidden = hidden }
         }
     }
 
-    /// 手势结束后的吸附延后到下一 runloop：@GestureState 同一帧复位
-    /// 产生的无动画 transaction 会打断 withAnimation，真机表现为突变。
     private func snapBottomBar(hidden: Bool, afterGesture: Bool = false) {
-        if afterGesture {
-            DispatchQueue.main.async { applyBottomBarSnap(hidden: hidden) }
-        } else {
-            applyBottomBarSnap(hidden: hidden)
-        }
+        applyBottomBarSnap(hidden: hidden)
     }
 
     @Environment(\.accessibilityReduceMotion) private var reduceTabMotion
@@ -554,17 +553,18 @@ private struct IOSPlaybackWindow: View {
             DragGesture(minimumDistance: 12)
                 .updating($bottomBarDragging) { _, state, _ in state = true }
                 .onChanged { value in
-                    guard !usesSafariBottomBarMode else { return }
+                    guard !usesSafariBottomBarMode, player.miniPlayerTrack != nil else { return }
                     if bottomBarDragStartProgress == nil {
                         bottomBarDragStartProgress = bottomBarHideProgress
                         bottomBarDragStartTranslation = value.translation.height
                     }
                     guard abs(value.translation.height) > abs(value.translation.width) * 1.5 else { return }
-                    // 上滑实时收缩，下滑实时展开，180pt 位移走满程（太短快滑瞬间饱和像突变）；
+                    // 上滑实时收缩，下滑实时展开，120pt 位移走满程；
                     // 用相对起点位移，先横后纵不跳变。
                     let dy = value.translation.height - bottomBarDragStartTranslation
                     let start = bottomBarDragStartProgress ?? bottomBarHideProgress
-                    bottomBarHideProgress = min(1, max(0, start - dy / 180))
+                    var t = Transaction(); t.disablesAnimations = true
+                    withTransaction(t) { bottomBarHideProgress = min(1, max(0, start - dy / 120)) }
                 }
                 .onEnded { value in
                     bottomBarDragStartProgress = nil
@@ -683,11 +683,9 @@ private struct IOSPlaybackWindow: View {
                         .frame(maxWidth: 640)
                         .padding(.horizontal, 18)
                         .padding(.bottom, 6)
-                        .offset(y: bottomBarHideProgress * 240)
-                        .opacity(1 - bottomBarHideProgress)
-                        .allowsHitTesting(bottomBarHideProgress < 0.5)
-                        .accessibilityHidden(bottomBarHideProgress > 0.5)
-                        .animation(.easeOut(duration: 0.18), value: bottomBarHideProgress)
+                        .scaleEffect(1 - 0.18 * bottomBarHideProgress, anchor: .bottom)
+                        .opacity(1 - 0.08 * bottomBarHideProgress)
+                        .animation(nil, value: bottomBarHideProgress)
                         .frame(maxWidth: .infinity)
                         .modifier(IOS26DockColorSync(colorScheme: resolvedColorScheme))
                 }
@@ -835,7 +833,7 @@ private struct IOSPlaybackWindow: View {
             // 底栏同一动画补位一次即可。私聊页 fullClearance=0 不反向生长。
             let clearance = fullClearance <= Theme.Layout.scrollBreathingMargin
                 ? fullClearance
-                : (bottomBarHidden ? Theme.Layout.scrollBreathingMargin : fullClearance)
+                : (bottomBarHidden ? min(fullClearance, 72) : fullClearance)
 
             ZStack {
                 // 最底层永远是当前板块的底色：即使某一帧所有页面都被 opacity 置 0
@@ -898,6 +896,16 @@ private struct IOSPlaybackWindow: View {
                                 }
                             }
                             .transition(.move(edge: .bottom).combined(with: .opacity))
+                            // 控制条居中保留：最小化时缩小成居中小胶囊不消失。
+                            // 横屏从左侧平移到屏幕中心；竖屏下移到原底栏行位置。
+                            .scaleEffect(1 - 0.18 * bottomBarHideProgress, anchor: .center)
+                            .offset(
+                                x: horizontal ? max(0, size.width / 2 - playerWidth / 2 - sideInset) * bottomBarHideProgress : 0,
+                                y: horizontal ? 0 : (barHeight + Theme.Layout.FloatingChrome.barSpacing) * bottomBarHideProgress
+                            )
+                            .opacity(1 - 0.08 * bottomBarHideProgress)
+                            .animation(nil, value: bottomBarHideProgress)
+                            .zIndex(1)
                     }
 
                     if showsBottomBar {
@@ -914,6 +922,14 @@ private struct IOSPlaybackWindow: View {
                             }
                         }
                         .frame(width: equalWidth ? playerWidth : nil, height: barHeight)
+                        // 两翼（歌词胶囊左/tab右）向中间控制条收缩淡出。
+                        .scaleEffect(x: 1 - 0.45 * bottomBarHideProgress,
+                                     y: 1 - 0.08 * bottomBarHideProgress, anchor: .center)
+                        .offset(y: horizontal ? 0 : -24 * bottomBarHideProgress)
+                        .opacity(max(0, 1 - 1.3 * bottomBarHideProgress))
+                        .allowsHitTesting(bottomBarHideProgress < 0.5)
+                        .accessibilityHidden(bottomBarHideProgress > 0.5)
+                        .animation(nil, value: bottomBarHideProgress)
                     }
                 }
                 // 横屏时播放控制器就在底栏左边一格，让它和歌词/板块胶囊进同一个
@@ -925,12 +941,13 @@ private struct IOSPlaybackWindow: View {
                 }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                // 滚动时最小化：底栏实时跟随手指滑出/滑回。
-                .offset(y: bottomBarHideProgress * 240)
-                .opacity(1 - bottomBarHideProgress)
-                .allowsHitTesting(bottomBarHideProgress < 0.5)
-                .accessibilityHidden(bottomBarHideProgress > 0.5)
-                .animation(.easeOut(duration: 0.18), value: bottomBarHideProgress)
+                // 滚动时最小化：收缩成居中小胶囊保留，不完全隐藏。
+                // 常规底栏的部件级变换在上面；双栏/竖排/实体底栏整排轻缩。
+                .scaleEffect((dualBar || verticalTabBar || solidTabBar)
+                             ? 1 - 0.18 * bottomBarHideProgress : 1, anchor: .bottom)
+                .opacity((dualBar || verticalTabBar || solidTabBar)
+                         ? 1 - 0.08 * bottomBarHideProgress : 1)
+                .animation(nil, value: bottomBarHideProgress)
                 .modifier(IOS26DockColorSync(colorScheme: resolvedColorScheme))
                 .animation(
                     isIOS16System

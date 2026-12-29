@@ -262,10 +262,10 @@ struct IOSNowPlayingPresentation<Content: View>: View {
     /// 只观察不消费的下滑探针：检测到下滑退出意图立即降级渲染，
     /// 松手后延时恢复。不拦截系统 interactive dismissal 与歌词滚动。
     private var dismissDegradeProbe: some Gesture {
-        DragGesture(minimumDistance: 16)
+        DragGesture(minimumDistance: 4)
             .onChanged { value in
                 let dy = value.translation.height
-                guard dy > 24, abs(dy) > abs(value.translation.width) * 1.2 else { return }
+                guard dy > 6, abs(dy) > abs(value.translation.width) * 1.2 else { return }
                 degradeResetTask?.cancel()
                 if !motionDegraded { motionDegraded = true }
             }

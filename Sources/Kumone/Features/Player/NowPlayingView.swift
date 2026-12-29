@@ -49,9 +49,11 @@ struct SwipeHideBottomBar: ViewModifier {
                         }
                 }
             }
-            .frame(height: measuredHeight > 0 ? measuredHeight * (1 - progress) : nil)
-            .opacity(1 - progress)
-            .animation(.easeOut(duration: 0.18), value: progress)
+            // 收缩成小胶囊保留（高度留 30%），不完全隐藏。
+            .frame(height: measuredHeight > 0 ? measuredHeight * (1 - 0.7 * progress) : nil)
+            .scaleEffect(1 - 0.18 * progress, anchor: .bottom)
+            .opacity(1 - 0.08 * progress)
+            .animation(nil, value: progress)
             .clipped()
             .allowsHitTesting(progress < 0.5)
             .accessibilityHidden(progress > 0.5)
@@ -105,7 +107,8 @@ struct SwipeHideBottomBar: ViewModifier {
                 guard abs(value.translation.height) > abs(value.translation.width) * 1.5 else { return }
                 let start = dragStartProgress ?? progress
                 // 110pt 位移走满程：上拖收缩，下拖展开，实时跟随。
-                progress = min(1, max(0, start - dy / 110))
+                var t = Transaction(); t.disablesAnimations = true
+                withTransaction(t) { progress = min(1, max(0, start - dy / 110)) }
             }
             .onEnded { value in
                 dragStartProgress = nil
@@ -116,13 +119,11 @@ struct SwipeHideBottomBar: ViewModifier {
     }
 
     private func snap(hidden newValue: Bool) {
-        // 延后一帧避开 @GestureState 复位事务打断吸附动画（同主底栏）。
-        DispatchQueue.main.async {
-            withAnimation(.easeInOut(duration: 0.25)) {
-                progress = newValue ? 1 : 0
-            }
-            hidden = newValue
+        // 松手同步 spring 吸附（拖动段无隐式动画，不再双轨冲突）。
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+            progress = newValue ? 1 : 0
         }
+        hidden = newValue
     }
 }
 
