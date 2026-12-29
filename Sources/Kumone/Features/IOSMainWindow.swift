@@ -3730,10 +3730,11 @@ struct IOSLibraryView: View {
                     if libraryLayoutStyle == "bigCover" {
                         bigCoverLibrary(isLandscape: split, containerWidth: ios16LayoutSize.width)
                     } else if split {
-                        HStack(alignment: .top, spacing: 0) {
-                            libraryList(columns: .left)
-                                .frame(width: Self.libraryColumnWidth(in: ios16LayoutSize))
-                            libraryList(columns: .right)
+                        HStack(alignment: .center, spacing: 0) {
+                            libraryList(columns: .left, splitHeight: ios16LayoutSize.height)
+                                .frame(width: Self.libraryColumnWidth(in: ios16LayoutSize), height: ios16LayoutSize.height)
+                            libraryList(columns: .right, splitHeight: ios16LayoutSize.height)
+                                .frame(height: ios16LayoutSize.height)
                         }
                     } else {
                         libraryList(columns: .all)
@@ -3767,12 +3768,13 @@ struct IOSLibraryView: View {
                         if libraryLayoutStyle == "bigCover" {
                             bigCoverLibrary(isLandscape: split, containerWidth: geo.size.width)
                         } else if split {
-                            // 横屏：左栏用户信息 + 我的音乐，右栏创建/收藏的歌单，
-                            // 两栏各是独立 List，滚动互不影响（与「推荐」页同一套判断）。
-                            HStack(alignment: .top, spacing: 0) {
-                                libraryList(columns: .left)
-                                    .frame(width: Self.libraryColumnWidth(in: geo.size))
-                                libraryList(columns: .right)
+                            // 横屏：左栏我的音乐，右栏创建/收藏的歌单（不放头像信息卡）。
+                            // 两栏位置固定、等高，内容在栏内滚动并垂直居中对齐。
+                            HStack(alignment: .center, spacing: 0) {
+                                libraryList(columns: .left, splitHeight: geo.size.height)
+                                    .frame(width: Self.libraryColumnWidth(in: geo.size), height: geo.size.height)
+                                libraryList(columns: .right, splitHeight: geo.size.height)
+                                    .frame(height: geo.size.height)
                             }
                         } else {
                             libraryList(columns: .all)
@@ -3973,14 +3975,23 @@ struct IOSLibraryView: View {
         }
     }
 
+    /// 横屏分栏内容最小高度：撑满栏高并垂直居中。内容末尾的
+    /// PlayerClearanceSpacer 高度正好抵消底栏 clearance，居中点落在
+    /// 底栏上方可用区的正中；内容更高时照常栏内滚动，最后一项靠
+    /// spacer 滚出底栏。竖屏（.all）不套。
+    private func splitCenteredMinHeight(columns: HomeColumn, splitHeight: CGFloat) -> CGFloat? {
+        guard columns != .all, splitHeight > 0 else { return nil }
+        return splitHeight - libraryColumnInsets(columns).top * 2
+    }
+
     @ViewBuilder
-    private func libraryList(columns: HomeColumn) -> some View {
+    private func libraryList(columns: HomeColumn, splitHeight: CGFloat = 0) -> some View {
         if #available(iOS 26.0, *), libraryGlassOn {
-            glassLibrary(columns: columns)
+            glassLibrary(columns: columns, splitHeight: splitHeight)
         } else if #available(iOS 18.0, *), libraryGlassOn {
-            glassLibraryPre26(columns: columns)
+            glassLibraryPre26(columns: columns, splitHeight: splitHeight)
         } else if libraryGlassOn {
-            legacyGlassLibrary(columns: columns)
+            legacyGlassLibrary(columns: columns, splitHeight: splitHeight)
         } else {
             List {
                 librarySections(columns: columns)
@@ -4006,14 +4017,11 @@ struct IOSLibraryView: View {
     }
 
     @available(iOS 18.0, *)
-    private func glassLibraryPre26(columns: HomeColumn) -> some View {
+    private func glassLibraryPre26(columns: HomeColumn, splitHeight: CGFloat = 0) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: columns == .all ? 22 : 10) {
-                if columns == .right {
-                    // 与左栏账号卡等高占位：右栏标题与左栏「我的音乐」标题、
-                    // 两栏卡片上边缘对齐。
-                    Color.clear.frame(height: 68)
-                }
+                // 横屏分栏：上下弹性占位把列表顶到栏内垂直居中，内容超高时占位收起、栏内滚动。
+                if columns != .all { Spacer(minLength: 0) }
                 ForEach(sections: librarySections(columns: columns)) { section in
                     if !section.content.isEmpty {
                         let baseRowHeight = section.containerValues.libraryRowMinHeight ?? (section.header.isEmpty ? 44 : 54)
@@ -4046,7 +4054,9 @@ struct IOSLibraryView: View {
                 // GeometryReader+HStack 分栏里不调整 ScrollView 内容边距，
                 // 最后一项会被底栏盖住且滚不出来。
                 PlayerClearanceSpacer()
+                if columns != .all { Spacer(minLength: 0) }
             }
+            .frame(minHeight: splitCenteredMinHeight(columns: columns, splitHeight: splitHeight), alignment: .center)
             .padding(libraryColumnInsets(columns))
         }
     }
@@ -4079,10 +4089,13 @@ struct IOSLibraryView: View {
         }
     }
 
-    private func legacyGlassLibrary(columns: HomeColumn) -> some View {
+    private func legacyGlassLibrary(columns: HomeColumn, splitHeight: CGFloat = 0) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: columns == .all ? 22 : 10) {
-                if columns != .right {
+                // 横屏分栏：上下弹性占位把列表顶到栏内垂直居中，内容超高时占位收起、栏内滚动。
+                if columns != .all { Spacer(minLength: 0) }
+                // 横屏分栏不放头像信息卡，竖屏保留。
+                if columns == .all {
                     legacyGlassSection(showsChevron: false, rowMinHeight: 44, hasHeader: false) {
                         EmptyView()
                     } content: {
@@ -4240,7 +4253,9 @@ struct IOSLibraryView: View {
                 // GeometryReader+HStack 分栏里不调整 ScrollView 内容边距，
                 // 最后一项会被底栏盖住且滚不出来。
                 PlayerClearanceSpacer()
+                if columns != .all { Spacer(minLength: 0) }
             }
+            .frame(minHeight: splitCenteredMinHeight(columns: columns, splitHeight: splitHeight), alignment: .center)
             .padding(libraryColumnInsets(columns))
         }
     }
@@ -4449,15 +4464,12 @@ struct IOSLibraryView: View {
     }
 
     @available(iOS 26.0, *)
-    private func glassLibrary(columns: HomeColumn) -> some View {
+    private func glassLibrary(columns: HomeColumn, splitHeight: CGFloat = 0) -> some View {
         // One glass surface per section, but no shared List row that can activate multiple links.
         ScrollView {
             LazyVStack(alignment: .leading, spacing: columns == .all ? 22 : 10) {
-                if columns == .right {
-                    // 与左栏账号卡等高占位：右栏标题与左栏「我的音乐」标题、
-                    // 两栏卡片上边缘对齐。
-                    Color.clear.frame(height: 68)
-                }
+                // 横屏分栏：上下弹性占位把列表顶到栏内垂直居中，内容超高时占位收起、栏内滚动。
+                if columns != .all { Spacer(minLength: 0) }
                 ForEach(sections: librarySections(columns: columns)) { section in
                     if !section.content.isEmpty {
                         let baseRowHeight = section.containerValues.libraryRowMinHeight ?? (section.header.isEmpty ? 44 : 54)
@@ -4490,7 +4502,9 @@ struct IOSLibraryView: View {
                 // GeometryReader+HStack 分栏里不调整 ScrollView 内容边距，
                 // 最后一项会被底栏盖住且滚不出来。
                 PlayerClearanceSpacer()
+                if columns != .all { Spacer(minLength: 0) }
             }
+            .frame(minHeight: splitCenteredMinHeight(columns: columns, splitHeight: splitHeight), alignment: .center)
             .padding(libraryColumnInsets(columns))
         }
     }
@@ -4498,8 +4512,8 @@ struct IOSLibraryView: View {
     @ViewBuilder
     private func librarySections(columns: HomeColumn) -> some View {
         Group {
-            // Profile / Login header
-            if columns != .right { Section {
+            // Profile / Login header（横屏分栏去掉头像信息卡，竖屏保留）
+            if columns == .all { Section {
                 Group {
                 SyncedLoginButtons()
                     // 打开「我的」时补刷一次会员状态：登录那次若失败（网络抖动、
