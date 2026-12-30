@@ -526,6 +526,22 @@ private struct IOSPlaybackWindow: View {
         .onPreferenceChange(MiniPlayerFramePreference.self) { value in
             miniPlayerFrame = value
         }
+        // 界面尺寸在这里统一测量（所有底栏模式共用）：横屏自动全屏靠
+        // interfaceSize 的方向变化边沿触发，Safari 底栏不走
+        // customTabInterface，只在那里测量的话 Safari 模式下尺寸永远
+        // 不更新、自动全屏不生效。从页面读取可用宽度，避免横屏两个
+        // 定宽胶囊撑大测量区域。
+        .background {
+            GeometryReader { geo in
+                Color.clear.preference(key: InterfaceSizeKey.self, value: geo.size)
+            }
+            .allowsHitTesting(false)
+            .ignoresSafeArea(.keyboard)
+        }
+        .onPreferenceChange(InterfaceSizeKey.self) { size in
+            guard size.width > 0, size.height > 0, size != interfaceSize else { return }
+            interfaceSize = size
+        }
     }
 
     /// Attach the bottom mini-player accessory only when something is playing.
@@ -686,19 +702,8 @@ private struct IOSPlaybackWindow: View {
     }
 
     private var customTabInterface: some View {
+        // 尺寸测量在 tabInterface 统一做（Safari 底栏也要用），这里只消费。
         customTabContent(size: interfaceSize)
-            // 从页面读取可用宽度，避免横屏两个定宽胶囊撑大测量区域。
-            .background {
-                GeometryReader { geo in
-                    Color.clear.preference(key: InterfaceSizeKey.self, value: geo.size)
-                }
-                .allowsHitTesting(false)
-                .ignoresSafeArea(.keyboard)
-            }
-            .onPreferenceChange(InterfaceSizeKey.self) { size in
-                guard size.width > 0, size.height > 0, size != interfaceSize else { return }
-                interfaceSize = size
-            }
     }
 
     /// 正在看某段私聊：这一页要独占整块屏幕，底栏和迷你播放条都不出现。
