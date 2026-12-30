@@ -146,15 +146,20 @@ fileprivate enum SettingsCategory: String, CaseIterable, Codable {
             ("当前账号", "个人简介"),
             ("添加账号", "切换账号 退出登录 重新登录"),
             ("导出登录数据", "剪贴板"),
-            ("导入登录数据", "剪贴板")
+            ("导入登录数据", "剪贴板"),
+            ("导出配置备份", "剪贴板 配置 备份 本地歌单"),
+            ("导入配置备份", "剪贴板 配置 备份 本地歌单")
         ]
         case .playback: return [
             ("播放来源", "音源模式 路径优先 官方"),
             ("Wi-Fi 音质", "无损 Hi-Res wifi"),
             ("移动数据音质", "蜂窝"),
             ("下载音质", ""),
+            ("本地优先", "下载 离线文件 播放音质"),
             ("自动续播", "主动暂停时不续播"),
             ("允许与其他应用同时播放", "共同播放 混音播放"),
+            ("提前预加载", "预加载 缓存 队列"),
+            ("仅 Wi-Fi", "移动数据 流量 预加载 Wi-Fi"),
             ("音效", "均衡器 EQ"),
             ("睡眠定时", "定时关闭"),
             ("自动混音", "智能衔接 淡入淡出 mix"),
@@ -166,6 +171,7 @@ fileprivate enum SettingsCategory: String, CaseIterable, Codable {
         case .player: return [
             ("动态封面", "播放器页面"),
             ("Apple Music播放器", "AppleMusic 播放器风格 播放器页面"),
+            ("横屏自动全屏播放", "横屏 全屏 播放器页面 自动"),
             ("副歌定位", "副歌 高潮 定位点 区域 进度条 播放器页面"),
             ("底部常用功能管理", "底部按钮 液态按钮 扁平化 播放器页面"),
             ("播放控制条进度条美化", "播放控制器进度条美化 播放控制器进度 迷你播放器进度 进度填充 填充强度 播放控制条"),
@@ -189,11 +195,13 @@ fileprivate enum SettingsCategory: String, CaseIterable, Codable {
             ("全局字体大小", "缩放")
         ]
         case .sections: return [
-            ("底栏风格", "板块管理 底栏管理 双播放器底栏 竖式底栏 实体底栏 实体材质底栏 非悬浮底栏 Safari底栏 歌词底栏 仅板块底栏"),
+            ("底栏风格", "板块管理 底栏管理 底栏和播放控制条 双播放器底栏 竖式底栏 实体底栏 实体材质底栏 非悬浮底栏 Safari底栏 歌词底栏 仅板块底栏"),
+            ("播放控制条进度条美化", "播放控制器进度条美化 播放控制器进度 迷你播放器进度 进度填充 播放控制条 底栏和播放控制条"),
+            ("播放控制条切歌按钮", "播放控制器切歌按钮 控制器切歌按钮 切歌按钮 上一首 下一首 播放控制条 底栏和播放控制条"),
+            ("播放控制条歌词", "迷你播放器歌词 控制条歌词 播放控制条 底栏和播放控制条"),
             ("底栏图标粗细", ""),
             ("底栏文字", ""),
             ("底栏歌词对齐", ""),
-            ("冷启动板块", "启动页"),
             ("推荐页板块", "分组方式 横屏分组 QQ音乐 网易云 酷狗 汽水 波点"),
             ("我的音乐板块", "最近播放 每日推荐 我的收藏 我的下载 音乐云盘 听歌排行"),
             ("主页歌单展示", "创建的歌单 收藏的歌单 我喜欢的音乐 其他已登录账号"),
@@ -202,10 +210,8 @@ fileprivate enum SettingsCategory: String, CaseIterable, Codable {
         case .general: return [
             ("触控反馈", "振动"),
             ("强制 120 帧", "高刷 120Hz 帧率 流畅"),
-            ("本地优先", "下载 离线文件 播放音质"),
+            ("冷启动板块", "启动页"),
             ("听歌时长上报", "网易云 QQ 汽水 酷狗 官方 时长 同步 打卡"),
-            ("提前预加载", "预加载 缓存 队列"),
-            ("仅 Wi-Fi", "移动数据 流量 预加载 Wi-Fi"),
             ("点击搜索自动弹出键盘", "搜索 键盘 自动聚焦"),
             ("播放时播放器页面屏幕常亮", "常亮 息屏 锁屏"),
             ("CarPlay", "车载 车机"),
@@ -546,6 +552,8 @@ struct SettingsView: View {
     #endif
     @State private var showAddAccount = false
     @State private var switchingAccount: String?
+    @State private var configBackupPreview: ConfigBackupService.Summary?
+    @State private var configBackupText = ""
     private let toasts = ToastCenter.shared
 
     fileprivate enum SettingsPage: Hashable, Codable {
@@ -647,9 +655,11 @@ struct SettingsView: View {
     private var matchesResolveWatchdogRow: Bool { matchesSearch("无源跳歌等待", "无音源", "跳歌", "解析超时", "看门狗") }
     private var matchesConcurrentPlaybackRow: Bool { matchesSearch("允许与其他应用同时播放", "混音播放") }
     private var matchesAutoResumeRow: Bool { matchesSearch("自动续播", "主动暂停时不续播", "续播") }
+    private var matchesPreferLocalRow: Bool { matchesSearch("本地优先", "下载", "离线文件", "播放音质") }
+    private var matchesPreloadRows: Bool { matchesSearch("提前预加载", "预加载", "仅 Wi-Fi", "移动数据", "流量") }
     private var matchesPlaybackSection: Bool {
         matchesSearch("播放与音效", "播放") || matchesPlaybackSourceRow || matchesQualityRows
-            || matchesSoundEffectsRow || matchesSleepTimerRow || matchesAutoMixRow || matchesResolveWatchdogRow || matchesAutoResumeRow || matchesConcurrentPlaybackRow
+            || matchesPreferLocalRow || matchesPreloadRows || matchesSoundEffectsRow || matchesSleepTimerRow || matchesAutoMixRow || matchesResolveWatchdogRow || matchesAutoResumeRow || matchesConcurrentPlaybackRow
     }
 
     private var matchesCustomSourcesSection: Bool { matchesSearch("自定义音源", "音源", "脚本", "导入") }
@@ -679,6 +689,7 @@ struct SettingsView: View {
         #endif
     }
     private var matchesAppleMusicPlayerRow: Bool { matchesSearch("Apple Music播放器", "AppleMusic", "Apple Music") }
+    private var matchesLandscapeAutoRow: Bool { matchesSearch("横屏自动全屏播放", "横屏", "全屏播放") }
     private var matchesChorusPositioningRow: Bool { matchesSearch("副歌定位", "副歌", "高潮", "定位点", "区域", "进度条") }
     private var matchesBottomActionsRow: Bool { matchesSearch("底部常用功能管理", "底部常用功能", "底部按钮", "底部", "默认播放器", "原生布局", "液态按钮", "扁平化") }
     #if os(iOS)
@@ -716,7 +727,7 @@ struct SettingsView: View {
     #endif
 
     private var matchesPlayerSection: Bool {
-        matchesSearch("播放器") || matchesMotionCoverRow || matchesLyricProgressFillRow || matchesMiniPlayerProgressRow || matchesMiniPlayerTrackButtonsRow || matchesMiniPlayerLyricsRow || matchesLockScreenArtworkRow || matchesSystemPlayerLyricsRow || matchesAppleMusicPlayerRow || matchesChorusPositioningRow || matchesBottomActionsRow
+        matchesSearch("播放器") || matchesMotionCoverRow || matchesLyricProgressFillRow || matchesMiniPlayerProgressRow || matchesMiniPlayerTrackButtonsRow || matchesMiniPlayerLyricsRow || matchesLockScreenArtworkRow || matchesSystemPlayerLyricsRow || matchesAppleMusicPlayerRow || matchesLandscapeAutoRow || matchesChorusPositioningRow || matchesBottomActionsRow
     }
     private var matchesCustomGlassRow: Bool {
         #if os(iOS)
@@ -745,7 +756,7 @@ struct SettingsView: View {
     private var matchesStorageSection: Bool { matchesSearch("存储", "存储空间", "缓存", "已下载") }
     private var matchesGeneralSection: Bool { matchesSearch("通用", "在菜单栏显示", "快捷键") }
     private var matchesSyncSection: Bool { matchesSearch("同步", "iCloud", "WebDAV", "局域网", "云同步") }
-    private var matchesAccountSection: Bool { matchesSearch("账号", "当前账号", "添加账号", "切换账号", "退出登录", "导入登录数据", "导出登录数据", "剪贴板", "个人简介") }
+    private var matchesAccountSection: Bool { matchesSearch("账号", "当前账号", "添加账号", "切换账号", "退出登录", "导入登录数据", "导出登录数据", "导出配置备份", "导入配置备份", "剪贴板", "个人简介") }
     private var matchesAboutSection: Bool { matchesSearch("关于", "Antunes", "版本") }
 
     private var hasAnyMatchingSection: Bool {
@@ -965,6 +976,13 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var recommendedSectionRows: some View {
+            #if os(iOS)
+            SectionManagementPreviewCard(
+                area: .recommend,
+                homeFeedGrouping: .resolved(storedHomeFeedGrouping),
+                enabledFeedPlatforms: previewEnabledFeedPlatforms
+            )
+            #endif
             Picker("分组方式", selection: Binding<HomeFeedGrouping>(
                 get: { .resolved(storedHomeFeedGrouping) },
                 set: { storedHomeFeedGrouping = $0.rawValue }
@@ -1310,43 +1328,54 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var playbackSection: some View {
-        Section {
-            if matchesSearch("播放与音效", "播放") || matchesPlaybackSourceRow {
-            LabeledContent {
-                Picker("播放来源", selection: playbackSourceMode) {
-                    ForEach(PlaybackSources.Mode.allCases, id: \.rawValue) { mode in
-                        Text(mode.title)
+        if matchesSearch("播放与音效", "播放") || matchesPlaybackSourceRow {
+            Section {
+                LabeledContent {
+                    Picker("播放来源", selection: playbackSourceMode) {
+                        ForEach(PlaybackSources.Mode.allCases, id: \.rawValue) { mode in
+                            Text(mode.title)
+                                .lineLimit(1)
+                                .tag(mode.rawValue)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("播放来源")
                             .lineLimit(1)
-                            .tag(mode.rawValue)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Button {
+                            playbackSourcesInfoPresented = true
+                        } label: {
+                            Text("!")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(Color.accentColor)
+                                .frame(width: 18, height: 18)
+                                .background(Circle().fill(Color.accentColor.opacity(0.14)))
+                                .padding(.horizontal, 4)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("查看全部播放来源说明")
+                        .accessibilityIdentifier("settingsPlaybackSourcesInfoButton")
                     }
                 }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-            } label: {
-                HStack(spacing: 4) {
-                    Text("播放来源")
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                    Button {
-                        playbackSourcesInfoPresented = true
-                    } label: {
-                        Text("!")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(Color.accentColor)
-                            .frame(width: 18, height: 18)
-                            .background(Circle().fill(Color.accentColor.opacity(0.14)))
-                            .padding(.horizontal, 4)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("查看全部播放来源说明")
-                    .accessibilityIdentifier("settingsPlaybackSourcesInfoButton")
-                }
+                .id("播放来源")
+            } header: {
+                #if os(iOS)
+                Text("播放与音质")
+                #else
+                Text("播放")
+                #endif
+            } footer: {
+                Text("请点开播放来源旁的注意按钮，每个方式分别适用不同的人群，认真阅读并选择适合您的播放方式")
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .id("播放来源")
-            }
+        }
+        Section {
             if matchesSearch("播放与音效", "播放") || matchesQualityRows {
             let platforms = qualityPlatforms
             let options = playbackSources.mode == .custom ? customSources.selectableQualities : AudioQuality.choices(for: platforms)
@@ -1379,33 +1408,38 @@ struct SettingsView: View {
             }
             }
             #if os(iOS)
-            if matchesSearch("播放与音效", "播放") || matchesAutoResumeRow {
-            Toggle("自动续播", isOn: $settings.autoResumeOnLaunch)
-            .id("自动续播")
-            if settings.autoResumeOnLaunch {
-                Toggle("主动暂停时不续播", isOn: $settings.autoResumeSkipsUserPause)
-                Text("上一次退出是主动暂停就不出声；被系统终止或崩溃时才接着上次的进度继续播。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            if matchesSearch("播放与音效", "播放") || matchesPreferLocalRow {
+            Toggle(isOn: $settings.preferLocal) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("本地优先")
+                    Text("开启后优先播放已下载的歌曲，不受播放音质限制。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
+            .id("本地优先")
             }
-            if matchesSearch("播放与音效", "播放") || matchesConcurrentPlaybackRow {
-                Toggle("允许与其他应用同时播放", isOn: Binding(
-                    get: { settings.allowConcurrentPlayback },
-                    set: { settings.setConcurrentPlayback($0) }
-                ))
-                .id("允许与其他应用同时播放")
+            if matchesSearch("播放与音效", "播放") || matchesPreloadRows {
+                Stepper(value: $settings.preloadCount, in: SettingsManager.preloadCountRange) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("提前预加载：\(settings.preloadCount) 首")
+                        Text("默认 1 首（最后 20 秒加载下一首）；≥2 首时提前全量缓存后续曲目，24 小时内未被触发播放自动清除缓存")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .id("提前预加载")
+                Toggle(isOn: $settings.preloadWifiOnly) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("仅 Wi-Fi")
+                        Text("仅在使用 Wi-Fi 时提前预加载，使用数据流量时保持默认 1 首（20 秒）。建议打开此按钮，防止您的移动数据消耗过快。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .id("仅 Wi-Fi")
             }
             #endif
-        } header: {
-            #if os(iOS)
-            Text("播放与音质")
-            #else
-            Text("播放")
-            #endif
-        } footer: {
-            Text("请点开播放来源旁的注意按钮，每个方式分别适用不同的人群，认真阅读并选择适合您的播放方式")
-                .fixedSize(horizontal: false, vertical: true)
         }
         #if os(iOS)
         .task(id: "\(account.activePlatform.rawValue)|\(playbackSources.mode.rawValue)") {
@@ -1463,33 +1497,111 @@ struct SettingsView: View {
             }
             .id("无源跳歌等待")
             }
+            if matchesSearch("播放与音效", "播放") || matchesAutoResumeRow {
+            Toggle("自动续播", isOn: $settings.autoResumeOnLaunch)
+            .id("自动续播")
+            if settings.autoResumeOnLaunch {
+                Toggle("主动暂停时不续播", isOn: $settings.autoResumeSkipsUserPause)
+                Text("上一次退出是主动暂停就不出声；被系统终止或崩溃时才接着上次的进度继续播。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            }
+            if matchesSearch("播放与音效", "播放") || matchesConcurrentPlaybackRow {
+                Toggle("允许与其他应用同时播放", isOn: Binding(
+                    get: { settings.allowConcurrentPlayback },
+                    set: { settings.setConcurrentPlayback($0) }
+                ))
+                .id("允许与其他应用同时播放")
+            }
         }
     }
 
     @ViewBuilder private var navigationSections: some View {
-        Section("显示与启动") {
-            if matchesTabBarLabelsRow {
-            Toggle("底栏文字", isOn: $showsTabBarLabels)
-            .id("底栏文字")
-            }
-            Picker("底栏图标粗细", selection: $bottomBarIconWeight) {
-                Text("细").tag("thin")
-                Text("粗").tag("bold")
-            }
-            .pickerStyle(.menu)
-            .id("底栏图标粗细")
-            if matchesStartTabRow {
-            Picker("冷启动板块", selection: $startTab) {
-                Text("自动（第一个板块）").tag("auto")
-                ForEach(orderedTabs, id: \.self) { tab in
-                    Text(tabTitle(tab)).tag(tab)
-                }
-            }
-            .id("冷启动板块")
-            }
-        }
         Section {
-            DisclosureGroup("底栏管理", isExpanded: groupExpanded("homeTabs")) {
+            DisclosureGroup("底栏和播放控制条", isExpanded: groupExpanded("homeTabs")) {
+                SectionManagementPreviewCard(
+                    area: .dock,
+                    dockStyleRaw: previewDockStyleRaw,
+                    showsTabLabels: showsTabBarLabels,
+                    iconWeight: bottomBarIconWeight,
+                    lyricAlignment: lyricBarAlignment,
+                    enabledTabs: previewEnabledTabs,
+                    miniPlayerProgressEnabled: settings.miniPlayerProgressEnabled,
+                    miniPlayerTrackButtonsEnabled: settings.miniPlayerTrackButtonsEnabled,
+                    miniPlayerLyricsEnabled: settings.miniPlayerLyricsEnabled
+                )
+                Text("播放控制条")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 4)
+                    .moveDisabled(true)
+                Toggle(isOn: $settings.miniPlayerProgressEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("播放控制条进度条美化")
+                        Text("在底部播放控制条中用主题色填充显示当前播放进度")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .moveDisabled(true)
+                .id("播放控制条进度条美化")
+                Toggle(isOn: $settings.lyricProgressFillEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("歌词进度填充")
+                        Text("在歌词胶囊中按当前歌曲播放百分比填充背景")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .moveDisabled(true)
+                .id("歌词进度填充")
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("填充强度")
+                        Spacer()
+                        Text("\(Int((settings.lyricProgressFillOpacity * 100).rounded()))%")
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    Slider(
+                        value: $settings.lyricProgressFillOpacity,
+                        in: SettingsManager.lyricProgressFillOpacityRange,
+                        step: 0.01
+                    )
+                    Text("歌词胶囊与播放控制条进度条共用同一填充强度（5%–80%）")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .moveDisabled(true)
+                .id("填充强度")
+                .disabled(!settings.lyricProgressFillEnabled && !settings.miniPlayerProgressEnabled)
+                Toggle(isOn: $settings.miniPlayerTrackButtonsEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("播放控制条切歌按钮")
+                        Text("关闭后隐藏底部播放控制条的上下切歌按钮，可通过左右滑动歌曲信息切换")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .moveDisabled(true)
+                .id("播放控制条切歌按钮")
+                Toggle(isOn: $settings.miniPlayerLyricsEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("播放控制条歌词")
+                        Text("在底部播放控制条中显示当前歌词，宽度自动适应按钮布局")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .moveDisabled(true)
+                .id("播放控制条歌词")
+
+                Text("底栏")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 10)
+                    .moveDisabled(true)
                 Picker("底栏风格", selection: bottomBarStyle) {
                     Text("仅板块底栏").tag(BottomBarStyle.sections)
                     Text("歌词底栏").tag(BottomBarStyle.lyrics)
@@ -1503,6 +1615,18 @@ struct SettingsView: View {
                 .pickerStyle(.menu)
                 .moveDisabled(true)
                 .id("底栏风格")
+                if bottomBarStyle.wrappedValue != .safari && matchesTabBarLabelsRow {
+                    Toggle("底栏文字", isOn: $showsTabBarLabels)
+                        .moveDisabled(true)
+                        .id("底栏文字")
+                }
+                Picker("底栏图标粗细", selection: $bottomBarIconWeight) {
+                    Text("细").tag("thin")
+                    Text("粗").tag("bold")
+                }
+                .pickerStyle(.menu)
+                .moveDisabled(true)
+                .id("底栏图标粗细")
                 if bottomBarStyle.wrappedValue == .lyrics && matchesBottomBarLyricsRow {
                     Picker("底栏歌词对齐", selection: $lyricBarAlignment) {
                         Text("居左").tag("left")
@@ -1532,9 +1656,20 @@ struct SettingsView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
+        } header: {
+            Text("板块管理")
+        }
 
+        Section {
             recommendedSectionsSection.id("推荐页板块")
+        }
+
+        Section {
             DisclosureGroup("我的音乐板块", isExpanded: groupExpanded("libraryRows")) {
+                SectionManagementPreviewCard(
+                    area: .library,
+                    enabledLibraryRows: previewEnabledLibraryRows
+                )
                 ForEach(orderedLibraryRows, id: \.self) { key in
                     librarySectionRow(key)
                 }
@@ -1543,7 +1678,9 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
             .id("我的音乐板块")
+        }
 
+        Section {
             DisclosureGroup("主页歌单展示", isExpanded: groupExpanded("libraryPlaylists")) {
                 Toggle("展示创建的歌单", isOn: $libraryShowsCreatedPlaylists)
                 Toggle("展示收藏的歌单", isOn: $libraryShowsCollectedPlaylists)
@@ -1567,16 +1704,70 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
             .id("主页歌单展示")
+        }
+
+        Section {
             DisclosureGroup("右上角功能管理", isExpanded: groupExpanded("quickActions")) {
+                SectionManagementPreviewCard(
+                    area: .topRight,
+                    showQuickAccount: showQuickAccount,
+                    showQuickMessages: showQuickMessages,
+                    showQuickSearch: showQuickSearch
+                )
                 Toggle("切换账号", isOn: $showQuickAccount)
                 Toggle("搜索按钮", isOn: $showQuickSearch)
                 Toggle("私信", isOn: $showQuickMessages)
             }
             .id("右上角功能管理")
-        } header: {
-            Text("板块管理")
         } footer: {
             Text("板块管理自由度极高，配合“主页外观”，您能够在此打造专属于您个性化的界面")
+        }
+    }
+
+    private var previewDockStyleRaw: String {
+        switch bottomBarStyle.wrappedValue {
+        case .sections: return "sections"
+        case .lyrics: return "lyrics"
+        case .safari: return "safari"
+        case .vertical: return "vertical"
+        case .dual: return "dual"
+        case .solid: return "solid"
+        }
+    }
+
+    private var previewEnabledTabs: [(key: String, title: String, icon: String)] {
+        let iconMap: [String: String] = [
+            "home": "house",
+            "explore": "square.grid.2x2",
+            "fm": "dot.radiowaves.left.and.right",
+            "search": "magnifyingglass",
+            "library": "person"
+        ]
+        let list = orderedTabs.filter { binding(for: $0).wrappedValue }.map { key in
+            (key: key, title: tabTitle(key), icon: iconMap[key] ?? "circle")
+        }
+        return list.isEmpty ? [(key: "library", title: "我的", icon: "person")] : list
+    }
+
+    private var previewEnabledFeedPlatforms: [HomeFeedBlock] {
+        let enabled = enabledHomeFeedBlocks
+        let list = orderedPlatformFeedRows.filter { enabled.contains($0) }
+        return list.isEmpty ? [.netease] : list
+    }
+
+    private var previewEnabledLibraryRows: [(key: String, title: String, icon: String)] {
+        let iconMap: [String: String] = [
+            "liked": "heart.fill",
+            "localPlaylists": "square.stack.3d.up.fill",
+            "daily": "calendar",
+            "recents": "clock.fill",
+            "collections": "star.fill",
+            "downloads": "arrow.down.circle.fill",
+            "cloud": "cloud.fill",
+            "rank": "chart.bar.fill"
+        ]
+        return orderedLibraryRows.filter { libraryRowBinding(for: $0).wrappedValue }.map { key in
+            (key: key, title: libraryRowTitle(key), icon: iconMap[key] ?? "music.note")
         }
     }
 
@@ -1600,15 +1791,13 @@ struct SettingsView: View {
                 .id("点击搜索自动弹出键盘")
             Toggle("播放时播放器页面屏幕常亮", isOn: $settings.keepPlayerScreenOn)
                 .id("播放时播放器页面屏幕常亮")
-            Toggle(isOn: $settings.preferLocal) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("本地优先")
-                    Text("开启后优先播放已下载的歌曲，不受播放音质限制。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+            Picker("冷启动板块", selection: $startTab) {
+                Text("自动（第一个板块）").tag("auto")
+                ForEach(orderedTabs, id: \.self) { tab in
+                    Text(tabTitle(tab)).tag(tab)
                 }
             }
-            .id("本地优先")
+            .id("冷启动板块")
             Toggle(isOn: $settings.durationReportEnabled) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("听歌时长上报")
@@ -1619,29 +1808,11 @@ struct SettingsView: View {
             }
             .id("听歌时长上报")
             if settings.durationReportEnabled {
-                Toggle("网易云音乐", isOn: $settings.durationReportNetease)
-                Toggle("QQ 音乐", isOn: $settings.durationReportQQ)
-                Toggle("汽水音乐", isOn: $settings.durationReportQishui)
-                Toggle("酷狗音乐", isOn: $settings.durationReportKugou)
+                DurationReportPlatformRow(title: "网易云音乐", platform: .netease, isOn: $settings.durationReportNetease)
+                DurationReportPlatformRow(title: "QQ 音乐", platform: .qq, isOn: $settings.durationReportQQ)
+                DurationReportPlatformRow(title: "汽水音乐", platform: .qishui, isOn: $settings.durationReportQishui)
+                DurationReportPlatformRow(title: "酷狗音乐", platform: .kugou, isOn: $settings.durationReportKugou)
             }
-            Stepper(value: $settings.preloadCount, in: SettingsManager.preloadCountRange) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("提前预加载：\(settings.preloadCount) 首")
-                    Text("默认 1 首（最后 20 秒加载下一首）；≥2 首时提前全量缓存后续曲目，24 小时内未被触发播放自动清除缓存")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .id("提前预加载")
-            Toggle(isOn: $settings.preloadWifiOnly) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("仅 Wi-Fi")
-                    Text("仅在使用 Wi-Fi 时提前预加载，使用数据流量时保持默认 1 首（20 秒）。建议打开此按钮，防止您的移动数据消耗过快。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .id("仅 Wi-Fi")
             carPlaySetting
                 .id("CarPlay")
         }
@@ -1673,7 +1844,7 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var playerSection: some View {
-        let showPlayerPage = matchesSearch("播放器", "播放器页面") || matchesMotionCoverRow || matchesAppleMusicPlayerRow || matchesChorusPositioningRow || matchesBottomActionsRow
+        let showPlayerPage = matchesSearch("播放器", "播放器页面") || matchesMotionCoverRow || matchesAppleMusicPlayerRow || matchesLandscapeAutoRow || matchesChorusPositioningRow || matchesBottomActionsRow
         if showPlayerPage {
             Section("播放器页面") {
                 if matchesSearch("播放器", "播放器页面") || matchesMotionCoverRow {
@@ -1698,6 +1869,17 @@ struct SettingsView: View {
                     }
                     .id("Apple Music播放器")
                 }
+                if matchesSearch("播放器", "播放器页面") || matchesLandscapeAutoRow {
+                    Toggle(isOn: $settings.landscapeAutoNowPlaying) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("横屏自动全屏播放")
+                            Text("转横屏时自动打开全屏播放页，转回竖屏自动关闭")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .id("横屏自动全屏播放")
+                }
                 if matchesSearch("播放器", "播放器页面") || matchesChorusPositioningRow {
                     Picker("副歌定位", selection: $settings.chorusDisplayMode) {
                         ForEach(ChorusDisplayMode.allCases) { mode in
@@ -1713,78 +1895,6 @@ struct SettingsView: View {
                 }
             }
         }
-        #if os(iOS)
-        let showControlBar = matchesSearch("播放器", "播放控制条") || matchesLyricProgressFillRow || matchesMiniPlayerProgressRow || matchesMiniPlayerTrackButtonsRow || matchesMiniPlayerLyricsRow
-        if showControlBar {
-            Section("播放控制条") {
-                if matchesSearch("播放器", "播放控制条") || matchesMiniPlayerProgressRow {
-                    Toggle(isOn: $settings.miniPlayerProgressEnabled) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("播放控制条进度条美化")
-                            Text("在底部播放控制条中用主题色填充显示当前播放进度")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .id("播放控制条进度条美化")
-                }
-                if matchesSearch("播放器", "播放控制条") || matchesLyricProgressFillRow {
-                    Toggle(isOn: $settings.lyricProgressFillEnabled) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("歌词进度填充")
-                            Text("在歌词胶囊中按当前歌曲播放百分比填充背景")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .id("歌词进度填充")
-                }
-                if matchesSearch("播放器", "播放控制条") || matchesLyricProgressFillRow || matchesMiniPlayerProgressRow {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("填充强度")
-                            Spacer()
-                            Text("\(Int((settings.lyricProgressFillOpacity * 100).rounded()))%")
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                        }
-                        Slider(
-                            value: $settings.lyricProgressFillOpacity,
-                            in: SettingsManager.lyricProgressFillOpacityRange,
-                            step: 0.01
-                        )
-                        Text("歌词胶囊与播放控制条进度条共用同一填充强度（5%–80%）")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .id("填充强度")
-                    .disabled(!settings.lyricProgressFillEnabled && !settings.miniPlayerProgressEnabled)
-                }
-                if matchesSearch("播放器", "播放控制条") || matchesMiniPlayerTrackButtonsRow {
-                    Toggle(isOn: $settings.miniPlayerTrackButtonsEnabled) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("播放控制条切歌按钮")
-                            Text("关闭后隐藏底部播放控制条的上下切歌按钮，可通过左右滑动歌曲信息切换")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .id("播放控制条切歌按钮")
-                }
-                if matchesSearch("播放器", "播放控制条") || matchesMiniPlayerLyricsRow {
-                    Toggle(isOn: $settings.miniPlayerLyricsEnabled) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("播放控制条歌词")
-                            Text("在底部播放控制条中显示当前歌词，宽度自动适应按钮布局")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .id("播放控制条歌词")
-                }
-            }
-        }
-        #endif
         let showSystemPlayer = matchesSearch("播放器", "系统播放器") || matchesLockScreenArtworkRow || matchesSystemPlayerLyricsRow
         if showSystemPlayer {
             Section("系统播放器") {
@@ -2252,6 +2362,70 @@ struct SettingsView: View {
             }
             .disabled(switchingAccount != nil)
             .id("导入登录数据")
+
+            // 配置备份：纯配置 + 本地聚合歌单，不含登录凭证，见 ConfigBackupService。
+            Button {
+                do {
+                    Platform.copyToPasteboard(string: try ConfigBackupService.exportText())
+                    toasts.show("配置备份已复制到剪贴板")
+                } catch {
+                    toasts.show(error.localizedDescription)
+                }
+            } label: {
+                Label("导出配置备份到剪贴板", systemImage: "square.and.arrow.up.on.square")
+            }
+            .disabled(switchingAccount != nil)
+            .id("导出配置备份")
+
+            Button {
+                let text = Platform.pasteboardString ?? ""
+                if let summary = ConfigBackupService.preview(text) {
+                    configBackupText = text
+                    configBackupPreview = summary
+                } else {
+                    toasts.show(ConfigBackupService.Failure.invalid.localizedDescription)
+                }
+            } label: {
+                Label("从剪贴板导入配置备份", systemImage: "square.and.arrow.down.on.square")
+            }
+            .disabled(switchingAccount != nil)
+            .id("导入配置备份")
+            .confirmationDialog(
+                "导入配置备份？",
+                isPresented: Binding(
+                    get: { configBackupPreview != nil },
+                    set: { if !$0 { configBackupPreview = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("导入并覆盖当前配置", role: .destructive) {
+                    do {
+                        let count = try ConfigBackupService.importText(configBackupText)
+                        toasts.show("已导入 \(count) 项配置，请重启 App 生效")
+                    } catch {
+                        toasts.show(error.localizedDescription)
+                    }
+                    configBackupPreview = nil
+                }
+                Button("取消", role: .cancel) { configBackupPreview = nil }
+            } message: {
+                if let summary = configBackupPreview {
+                    Text("备份于 \(summary.exportedAt.formatted(date: .abbreviated, time: .shortened))（App \(summary.appVersion)），含 \(summary.valueCount) 项配置、\(summary.equalizerPresetCount) 个均衡器方案、\(summary.playlistCount) 个本地聚合歌单。导入前会自动保存当前配置，可回滚。")
+                }
+            }
+
+            Button {
+                do {
+                    let count = try ConfigBackupService.rollbackPreImport()
+                    toasts.show("已回滚 \(count) 项配置，请重启 App 生效")
+                } catch {
+                    toasts.show(error.localizedDescription)
+                }
+            } label: {
+                Label("回滚到导入前配置", systemImage: "arrow.uturn.backward")
+            }
+            .disabled(switchingAccount != nil)
+            .id("回滚配置备份")
         }
     }
 
@@ -2410,8 +2584,8 @@ private struct PlaybackSourcesInfoSheet: View {
     }
 }
 
-/// 自定义主题色：预设色板 + 系统 ColorPicker 自选，选中即覆盖平台色
-/// （含黑白单色，优先级见 Theme）；「恢复平台色」清掉后回到原逻辑。
+/// 自定义主题色：开关控制启用/停用（关时回到平台色/黑白，已选颜色保留），
+/// 预设色板 + 系统 ColorPicker 自选，选色自动打开开关；「恢复平台色」清掉颜色。
 /// 改色走 settings.customThemeColorHex 的 @Published，根视图观察
 /// SettingsManager，界面即时换色。
 private struct CustomThemeColorRow: View {
@@ -2430,7 +2604,10 @@ private struct CustomThemeColorRow: View {
     private var pickerBinding: Binding<Color> {
         Binding(
             get: { LyricColor.color(hex: settings.customThemeColorHex) ?? Theme.accent },
-            set: { settings.customThemeColorHex = LyricColor.hex($0) }
+            set: {
+                settings.customThemeColorHex = LyricColor.hex($0)
+                settings.customThemeColorEnabled = true
+            }
         )
     }
 
@@ -2439,7 +2616,9 @@ private struct CustomThemeColorRow: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("自定义主题色")
-                    Text(isCustom ? "已启用，覆盖平台主题色" : "选一个颜色覆盖平台主题色")
+                    Text(settings.customThemeColorEnabled && isCustom
+                         ? "已启用，覆盖平台主题色"
+                         : (isCustom ? "已停用，颜色保留，打开开关恢复" : "选一个颜色覆盖平台主题色"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -2451,6 +2630,9 @@ private struct CustomThemeColorRow: View {
                 ColorPicker("自定义主题色", selection: pickerBinding, supportsOpacity: false)
                     .labelsHidden()
                     .accessibilityLabel("自选主题色")
+                Toggle("启用自定义主题色", isOn: $settings.customThemeColorEnabled)
+                    .labelsHidden()
+                    .accessibilityLabel("启用自定义主题色")
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 6),
                       spacing: 10) {
@@ -2459,6 +2641,7 @@ private struct CustomThemeColorRow: View {
                     Button {
                         AppTouchFeedback.perform()
                         settings.customThemeColorHex = preset.hex
+                        settings.customThemeColorEnabled = true
                     } label: {
                         Circle()
                             .fill(LyricColor.color(hex: preset.hex) ?? .clear)
@@ -2489,6 +2672,7 @@ private struct CustomThemeColorRow: View {
                 Button("恢复平台色") {
                     AppTouchFeedback.perform()
                     settings.customThemeColorHex = ""
+                    settings.customThemeColorEnabled = false
                 }
                 .disabled(!isCustom)
             }
@@ -2742,3 +2926,33 @@ private struct IOS16NativeSlider: UIViewRepresentable {
     }
 }
 #endif
+
+private struct DurationReportPlatformRow: View {
+    let title: LocalizedStringKey
+    let platform: DurationReporter.Platform
+    @Binding var isOn: Bool
+    @State private var summary: String = ""
+
+    var body: some View {
+        Toggle(isOn: $isOn) {
+            HStack(spacing: 8) {
+                Text(title)
+                    .layoutPriority(1)
+                Spacer(minLength: 8)
+                Text(summary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+            }
+        }
+        .onAppear { refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: DurationReporter.statsDidChangeNotification)) { _ in
+            refresh()
+        }
+    }
+
+    private func refresh() {
+        summary = DurationReporter.shared.reportedTimeSummary(for: platform)
+    }
+}

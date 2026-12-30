@@ -840,7 +840,8 @@ final class QishuiPassportWeb {
                 if (container != null) {
                     container.addView(wv, 0, new ViewGroup.LayoutParams(900, 600));
                 }
-                wv.loadUrl("https://api.qishui.com/");
+                String shell = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"></head><body></body></html>";
+                wv.loadDataWithBaseURL("https://api.qishui.com/", shell, "text/html", "utf-8", null);
             } catch (Exception e) {
                 pageLoaded.completeExceptionally(e);
             }

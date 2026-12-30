@@ -421,17 +421,19 @@ enum CustomSourceResolver {
                             selected: ResolvedStream? = nil, createIfMissing: Bool = true,
                             allowsMetered: Bool = true) async throws -> CustomSourceAudioFiles.Clip? {
         guard !track.isCloud, track.platformSong?.kugouCloud == nil else { return nil }
-        let (origin, scripts) = await MainActor.run {
+        let (origin, scripts, cacheEnabled) = await MainActor.run {
             (track.platformSong?.source.rawValue ?? (QQMusicAuth.shared.trackMeta(for: track.id) == nil ? "netease" : "qq"),
-             CustomSourceStore.shared.enabledSources.map { "\($0.id):\($0.importedAt.timeIntervalSinceReferenceDate)" })
+             CustomSourceStore.shared.enabledSources.map { "\($0.id):\($0.importedAt.timeIntervalSinceReferenceDate)" },
+             SettingsManager.shared.enableAudioCache)
         }
         guard !scripts.isEmpty else { return nil }
         let tier = quality == .higher ? AudioQuality.exhigh : quality
         let key = CustomSourceAudioFiles.Key(scope: accountScope, platform: origin, trackID: track.id, quality: tier, scripts: scripts)
         guard createIfMissing || selected != nil else {
-            return try await CustomSourceAudioFiles.shared.acquire(key, fetch: nil)
+            guard cacheEnabled else { return nil }
+            return try await CustomSourceAudioFiles.shared.acquire(key, allowDiskCache: true, fetch: nil)
         }
-        return try await CustomSourceAudioFiles.shared.acquire(key, replace: selected != nil) { directory in
+        return try await CustomSourceAudioFiles.shared.acquire(key, replace: selected != nil, allowDiskCache: cacheEnabled) { directory in
             func requireScope() async throws {
                 try Task.checkCancellation()
                 let isCurrent = await MainActor.run {

@@ -25,6 +25,7 @@ struct IOSLegacyPlayerMoreMenuButton: UIViewRepresentable {
         let onAddToPlaylist: () -> Void
         let onSoundEffects: (() -> Void)?
         let onAirPlay: (() -> Void)?
+        var onDLNA: (() -> Void)? = nil
         let onEditRepeatCount: () -> Void
         let onOpenLogin: () -> Void
         let symbolSize: CGFloat
@@ -126,6 +127,17 @@ struct IOSLegacyPlayerMoreMenuButton: UIViewRepresentable {
                 bottomGroup.append(buildPlaybackModeMenu(player: player, onEditRepeatCount: c.onEditRepeatCount))
             }
             bottomGroup.append(buildSleepTimerMenu(player: player))
+            if let onDLNA = c.onDLNA {
+                let connected = DLNACastService.shared.connectedDevice
+                let dlnaTitle = connected.map { "DLNA（\($0.name)）" } ?? "DLNA"
+                bottomGroup.append(UIAction(
+                    title: dlnaTitle,
+                    image: UIImage(systemName: "hifispeaker.2"),
+                    state: connected != nil ? .on : .off
+                ) { _ in
+                    onDLNA()
+                })
+            }
             sections.append(UIMenu(options: .displayInline, children: bottomGroup))
 
             return sections

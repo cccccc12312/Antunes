@@ -17,6 +17,7 @@ protocol LyricEditing: ObservableObject {
     var lyricsFlowEnabled: Bool { get set }
     var lyricsFlowFrom: String { get set }
     var lyricsFlowTo: String { get set }
+    var showLyricsTimeLine: Bool { get set }
     var usesWhitePlayerLyrics: Bool { get }
     var lyricInk: Color? { get }
     var flowFromColor: Color { get }
@@ -51,6 +52,13 @@ final class AppleLyricStyle: LyricEditing {
     }
     @Published var lyricsFlowTo: String = UserDefaults.standard.object(forKey: "appleMusic.lyricsFlowTo") as? String ?? SettingsManager.defaultFlowTo {
         didSet { UserDefaults.standard.set(lyricsFlowTo, forKey: "appleMusic.lyricsFlowTo") }
+    }
+    var showLyricsTimeLine: Bool {
+        get { SettingsManager.shared.showLyricsTimeLine }
+        set {
+            objectWillChange.send()
+            SettingsManager.shared.showLyricsTimeLine = newValue
+        }
     }
     var usesWhitePlayerLyrics: Bool { !playerCustomInk }
     var lyricInk: Color? { LyricColor.color(hex: lyricsColor) }
@@ -152,6 +160,9 @@ private struct LyricEditor<Style: LyricEditing>: View {
                             }
                         }
                         .pickerStyle(.segmented)
+                    }
+                    Section("显示") {
+                        Toggle("歌词对应时间", isOn: $settings.showLyricsTimeLine)
                     }
                     Section("字体") {
                         HStack {
@@ -318,5 +329,50 @@ private struct LyricEditor<Style: LyricEditing>: View {
             if let type = UTType(identifier) { types.append(type) }
         }
         return types
+    }
+}
+
+/// 滑动歌词时显示的基准线：左侧播放跳转按钮 + 中间细线 + 右侧当前行时间戳（如 00:37）。
+struct LyricsScrubTimeGuide: View {
+    let time: TimeInterval
+    var tint: Color = .white
+    let onPlay: () -> Void
+
+    private var formattedTime: String {
+        let clamped = max(0, Int(time.rounded(.down)))
+        let minutes = clamped / 60
+        let seconds = clamped % 60
+        return String(format: "%02d:%02d", minutes, seconds)
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button(action: onPlay) {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(tint.opacity(0.9))
+                    .frame(width: 28, height: 32, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("跳转到 \(formattedTime) 播放")
+
+            Rectangle()
+                .fill(
+                    LinearGradient(
+                        colors: [tint.opacity(0.28), tint.opacity(0.12), tint.opacity(0.28)],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
+                .frame(height: 0.75)
+                .allowsHitTesting(false)
+
+            Text(formattedTime)
+                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                .foregroundStyle(tint.opacity(0.75))
+                .allowsHitTesting(false)
+        }
+        .frame(height: 32)
     }
 }

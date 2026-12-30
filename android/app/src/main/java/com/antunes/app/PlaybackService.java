@@ -240,7 +240,41 @@ public class PlaybackService extends Service {
         level = getSharedPreferences(stateName(slot), MODE_PRIVATE).getFloat("deckVolume",1f);
         initialize();
     }
-    float gain() { return (ducked ? .2f : 1f) * level; }
+    float gain() { return DlnaCastService.get().isCasting() ? 0f : (ducked ? .2f : 1f) * level; }
+    void refreshDlnaMute() { applyVolume(); }
+    void pushCurrentToDlna() {
+        ActivePlaybackStream s = activeStream;
+        if (s == null || !DlnaCastService.get().isCasting()) return;
+        JSONObject track = queue.optJSONObject(index);
+        String title = track == null ? "" : track.optString("name", "");
+        String album = "";
+        String artUrl = "";
+        String artist = "";
+        if (track != null) {
+            JSONObject al = track.optJSONObject("album");
+            if (al != null) {
+                album = al.optString("name", "");
+                artUrl = al.optString("picUrl", "");
+            }
+            JSONArray ars = track.optJSONArray("artists");
+            if (ars != null) {
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < ars.length(); i++) {
+                    JSONObject a = ars.optJSONObject(i);
+                    if (a == null) continue;
+                    String n = a.optString("name", "");
+                    if (!n.isEmpty()) {
+                        if (sb.length() > 0) sb.append(" / ");
+                        sb.append(n);
+                    }
+                }
+                artist = sb.toString();
+            }
+        }
+        long pos = player != null ? Math.max(0, player.getCurrentPosition()) : Math.max(0, lastPositionMs);
+        boolean autoPlay = !pausedByUser;
+        DlnaCastService.get().onStreamChanged(s.url, s.local, s.mime, title, artist, album, artUrl, s.trackId, autoPlay, pos);
+    }
     void setLevel(float value) {
         level = Math.min(1f,Math.max(0f,value));
         getSharedPreferences(stateName(slot),MODE_PRIVATE).edit().putFloat("deckVolume",level).apply();
@@ -1469,6 +1503,7 @@ public class PlaybackService extends Service {
                     ? new ActivePlaybackStream(lastPlayedTrackId, url, isLocal, mimeType, referer, cookie,
                             servedQuality, servedPlatform, pendingPreparedPreview, isCustom)
                     : null;
+            pushCurrentToDlna();
             pendingPreparedPreview = false;
             releasePlayer();
             ExoPlayer exo=makeDeck(url,isLocal,mimeType,referer,cookie,cacheKey,alternate);
@@ -1852,6 +1887,7 @@ public class PlaybackService extends Service {
         if(!acquirePlaybackFocus()){error="其他应用正在使用音频";changed();return;}
         applyVolume();   // 用户点播放就说明要听，若之前被压低过，这里一并恢复
         player.setPlayWhenReady(true);
+        DlnaCastService.get().onPlayingChanged(true);
         error="";
         updateSnapshot();
         showNotification();
@@ -1892,6 +1928,7 @@ public class PlaybackService extends Service {
         cancelMix();
         if (radio != null) radioPaused = true;
         if (player != null) player.setPlayWhenReady(false);
+        DlnaCastService.get().onPlayingChanged(false);
         updateSnapshot();
         // 用户主动暂停要立刻落盘：定时落盘只在播放中跑，否则强停后读到的还是「正在播」，
         // 冷启动就会误续播。这里一并把暂停时刻的进度写进去。
@@ -1907,6 +1944,7 @@ public class PlaybackService extends Service {
             long dur = player.getDuration();
             long target = dur > 0 ? Math.max(0, Math.min(pos, dur)) : Math.max(0, pos);
             player.seekTo(target);
+            DlnaCastService.get().onSeeked(target);
             retryMix=0;
             updateMix(target);
             lastPositionMs = target;

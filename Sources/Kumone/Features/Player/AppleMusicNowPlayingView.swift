@@ -88,6 +88,7 @@ struct AppleMusicNowPlayingView: View {
     @State private var showAddToPlaylist = false
     @State private var showLyricSize = false
     @State private var showSoundEffects = false
+    @State private var showAudioOutput = false
     @State private var commentsTrackSheet: Track?
     @State private var playlistSheetTrack: Track?
 
@@ -153,6 +154,9 @@ struct AppleMusicNowPlayingView: View {
         }
         .sheet(isPresented: $showLyricSize) {
             LyricSizeSheet(appleMusic: true)
+        }
+        .sheet(isPresented: $showAudioOutput) {
+            AudioOutputSheet()
         }
         .sheet(item: $commentsTrackSheet) { track in
             SongCommentsView(track: track)
@@ -823,6 +827,7 @@ struct AppleMusicNowPlayingView: View {
                 onAddToPlaylist: { showAddToPlaylist = true },
                 onSoundEffects: { showSoundEffects = true },
                 onAirPlay: nil,
+                onDLNA: { showAudioOutput = true },
                 onEditRepeatCount: editRepeatCount,
                 onOpenLogin: openLogin,
                 symbolSize: 20,
@@ -915,6 +920,15 @@ struct AppleMusicNowPlayingView: View {
                 Label(currentPlayModeTitle, systemImage: currentPlayModeIcon)
             }
             SleepTimerMenu(player: player)
+            Button {
+                showAudioOutput = true
+            } label: {
+                if let device = DLNACastService.shared.connectedDevice {
+                    Label("DLNA（\(device.name)）", systemImage: "hifispeaker.2.fill")
+                } else {
+                    Label("DLNA", systemImage: "hifispeaker.2")
+                }
+            }
         } label: {
             Image(systemName: "ellipsis")
                 .font(.title3.weight(.semibold))

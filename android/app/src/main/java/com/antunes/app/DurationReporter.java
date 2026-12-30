@@ -2021,7 +2021,37 @@ final class DurationReporter {
         if (seconds <= 0) return;
         int cur = dailyReportedSeconds(platform);
         statePrefs.edit().putString("dailyDate." + platform, dailyDateKey())
-                .putInt("dailySec." + platform, cur + seconds).apply();
+                .putInt("dailySec." + platform, cur + seconds)
+                .putLong("lastReportedAt." + platform, System.currentTimeMillis()).apply();
+    }
+
+    static JSONObject reportedSummaries(Context ctx) {
+        JSONObject out = new JSONObject();
+        SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences("duration_reporter", Context.MODE_PRIVATE);
+        SimpleDateFormat dayFmt = new SimpleDateFormat("yyyy-M-d", Locale.US);
+        dayFmt.setTimeZone(TimeZone.getTimeZone("Asia/Shanghai"));
+        String today = dayFmt.format(new Date());
+        SimpleDateFormat clockFmt = new SimpleDateFormat("HH:mm", Locale.US);
+        SimpleDateFormat dateFmt = new SimpleDateFormat("MM/dd HH:mm", Locale.US);
+        String[] platforms = {"netease", "qq", "qishui", "kugou"};
+        for (String p : platforms) {
+            int sec = today.equals(sp.getString("dailyDate." + p, "")) ? sp.getInt("dailySec." + p, 0) : 0;
+            long lastMs = sp.getLong("lastReportedAt." + p, 0L);
+            String text;
+            if (sec > 0) {
+                int h = sec / 3600, m = (sec % 3600) / 60, s = sec % 60;
+                String dur = h > 0 ? (m > 0 ? h + "小时" + m + "分" : h + "小时")
+                        : (m > 0 ? (s > 0 ? m + "分" + s + "秒" : m + "分") : s + "秒");
+                text = lastMs > 0 ? (dur + " · " + clockFmt.format(new Date(lastMs))) : dur;
+            } else if (lastMs > 0) {
+                Date d = new Date(lastMs);
+                text = today.equals(dayFmt.format(d)) ? clockFmt.format(d) : dateFmt.format(d);
+            } else {
+                text = "未上报";
+            }
+            try { out.put(p, text); } catch (Exception ignored) {}
+        }
+        return out;
     }
 
     private interface Supplier { String get(); }

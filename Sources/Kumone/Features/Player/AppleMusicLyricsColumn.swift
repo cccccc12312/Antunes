@@ -375,8 +375,39 @@ struct AppleMusicLyricsColumn: View {
                 .lyricsScrollTracking(isUserScrolling: $isUserScrolling) {
                     follow(cursor.activeIndex, proxy: proxy, height: viewport.size.height, animated: true, isBrowsingReturn: true)
                 }
+                .overlay(alignment: .top) {
+                    if SettingsManager.shared.showLyricsTimeLine, isUserScrolling,
+                       let focused = focusedLyricLine(in: lyrics, viewportHeight: viewport.size.height) {
+                        LyricsScrubTimeGuide(time: focused.time, tint: .white) {
+                            player.seek(to: focused.time)
+                            if !player.isPlaying { player.togglePlayPause() }
+                            isUserScrolling = false
+                        }
+                        .padding(.horizontal, flushPanelEdges ? 0 : 12)
+                        .offset(y: max(0, viewport.size.height * anchor.y - 16))
+                        .transition(.opacity)
+                    }
+                }
+                .animation(.easeInOut(duration: 0.18), value: isUserScrolling)
             }
         }
+    }
+
+    private func focusedLyricLine(in lyrics: ParsedLyrics, viewportHeight: CGFloat) -> LyricLine? {
+        guard let offset = scrollGeometry.offset else { return nil }
+        let targetY = viewportHeight * anchor.y
+        var bestIndex: Int?
+        var bestDistance = CGFloat.greatestFiniteMagnitude
+        for (index, frame) in scrollGeometry.frames {
+            let centerY = frame.midY + offset
+            let dist = abs(centerY - targetY)
+            if dist < bestDistance {
+                bestDistance = dist
+                bestIndex = index
+            }
+        }
+        guard let bestIndex, lyrics.lines.indices.contains(bestIndex) else { return nil }
+        return lyrics.lines[bestIndex]
     }
 
     private func lyricsViewportMask(height: CGFloat) -> some View {

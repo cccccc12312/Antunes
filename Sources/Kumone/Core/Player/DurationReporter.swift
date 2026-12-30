@@ -12,12 +12,64 @@ import Security
 @MainActor
 final class DurationReporter {
     static let shared = DurationReporter()
+    static let statsDidChangeNotification = Notification.Name("antunes.durationReporter.statsDidChange")
 
     enum Platform: String, Codable, CaseIterable, Sendable {
         case netease
         case qq
         case qishui
         case kugou
+    }
+
+    /// 返回给设置页展示的平台今日上报时长与最近上报时间摘要。
+    func reportedTimeSummary(for platform: Platform) -> String {
+        let seconds = DurationReporterStorage.dailyReportedSeconds(for: platform)
+        let lastDate = DurationReporterStorage.lastReportedAt(for: platform)
+        if seconds > 0 {
+            let durationText = Self.formatDuration(seconds)
+            if let lastDate {
+                return "\(durationText) · \(Self.formatClock(lastDate))"
+            }
+            return durationText
+        }
+        if let lastDate {
+            return Self.formatPastDate(lastDate)
+        }
+        return String(localized: "未上报")
+    }
+
+    private static func formatDuration(_ totalSeconds: Int) -> String {
+        let hours = totalSeconds / 3600
+        let minutes = (totalSeconds % 3600) / 60
+        let secs = totalSeconds % 60
+        if hours > 0 {
+            return minutes > 0 ? "\(hours)小时\(minutes)分" : "\(hours)小时"
+        }
+        if minutes > 0 {
+            return secs > 0 ? "\(minutes)分\(secs)秒" : "\(minutes)分"
+        }
+        return "\(secs)秒"
+    }
+
+    private static func formatClock(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        return formatter.string(from: date)
+    }
+
+    private static func formatPastDate(_ date: Date) -> String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(date) {
+            return formatClock(date)
+        }
+        if calendar.isDateInYesterday(date) {
+            return "昨日 \(formatClock(date))"
+        }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM/dd HH:mm"
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        return formatter.string(from: date)
     }
 
     struct TrackSnapshot: Equatable, Sendable {
@@ -515,9 +567,19 @@ private enum DurationReporterStorage {
         let defaults = UserDefaults.standard
         let dateKey = "antunes.dr.dailyDate.\(platform.rawValue)"
         let secKey = "antunes.dr.dailySeconds.\(platform.rawValue)"
+        let lastKey = "antunes.dr.lastReportedAt.\(platform.rawValue)"
         let current = dailyReportedSeconds(for: platform)
         defaults.set(dailyDateKey(), forKey: dateKey)
         defaults.set(current + seconds, forKey: secKey)
+        defaults.set(Date().timeIntervalSince1970, forKey: lastKey)
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: DurationReporter.statsDidChangeNotification, object: nil)
+        }
+    }
+
+    static func lastReportedAt(for platform: DurationReporter.Platform) -> Date? {
+        let ts = UserDefaults.standard.double(forKey: "antunes.dr.lastReportedAt.\(platform.rawValue)")
+        return ts > 0 ? Date(timeIntervalSince1970: ts) : nil
     }
 
     static func persistedValue(forKey key: String, generator: () -> String) -> String {

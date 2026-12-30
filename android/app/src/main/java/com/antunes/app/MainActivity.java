@@ -1015,6 +1015,27 @@ public class MainActivity extends Activity {
                         }
                         break;
                     }
+                    case "durationReportStats":
+                        result = DurationReporter.reportedSummaries(MainActivity.this);
+                        break;
+                    case "dlnaState":
+                        result = DlnaCastService.get().snapshot(MainActivity.this);
+                        break;
+                    case "dlnaScan":
+                        result = DlnaCastService.get().scanSync(MainActivity.this);
+                        break;
+                    case "dlnaConnect":
+                        result = DlnaCastService.get().connect(MainActivity.this, a.optString("id", ""));
+                        break;
+                    case "dlnaDisconnect":
+                        result = DlnaCastService.get().disconnect(MainActivity.this);
+                        break;
+                    case "dlnaAddManual":
+                        result = DlnaCastService.get().addManualSync(MainActivity.this, a.optString("ip", ""));
+                        break;
+                    case "dlnaRemoveManual":
+                        result = DlnaCastService.get().removeManual(MainActivity.this, a.optString("id", ""));
+                        break;
                     case "preloadCount":{
                         int count=Math.max(1,Math.min(10,a.optInt("value",1)));
                         getSharedPreferences("player",MODE_PRIVATE).edit().putInt("preload_count",count).apply();

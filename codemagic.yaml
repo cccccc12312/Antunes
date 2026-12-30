@@ -10,7 +10,11 @@ workflows:
         script: |
           set -euo pipefail
           cd "$CM_BUILD_DIR"
-          VERSION="5.6.2"
+          BASE="$(sed -n 's/^[[:space:]]*MARKETING_VERSION[[:space:]]*=[[:space:]]*\([0-9][0-9.]*\).*/\1/p' ios/Config/Shared.xcconfig | head -n 1)"
+          test -n "$BASE"
+          PATCH="$({ git ls-remote --tags https://github.com/shiren23333/Antunes.git "refs/tags/v$BASE.*"; git ls-remote --tags https://github.com/cccccc12312/Antunes.git "refs/tags/v$BASE.*"; } | sed -n "s|.*refs/tags/v$BASE\.\([0-9][0-9]*\)$|\1|p" | sort -n | tail -n 1)"
+          PATCH="$(( ${PATCH:-0} + 1 ))"
+          VERSION="$BASE.$PATCH"
           BUILD="$((1100 + BUILD_NUMBER))"
           echo "Version: $VERSION  Build: $BUILD  Commit: $CM_COMMIT"
           xcodebuild \

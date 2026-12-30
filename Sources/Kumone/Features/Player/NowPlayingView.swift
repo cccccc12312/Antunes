@@ -1859,6 +1859,19 @@ private struct IOSImmersiveLyricsColumn: View {
                             proxy.scrollTo(activeIndex, anchor: .center)
                         }
                     }
+                    .overlay(alignment: .top) {
+                        if settings.showLyricsTimeLine, isUserScrolling,
+                           let focused = focusedLyricLine(in: lyrics, viewportHeight: viewport.size.height) {
+                            LyricsScrubTimeGuide(time: focused.time, tint: annotationInk) {
+                                player.seek(to: focused.time)
+                                if !player.isPlaying { player.togglePlayPause() }
+                                isUserScrolling = false
+                            }
+                            .offset(y: max(0, viewport.size.height / 2 - 16))
+                            .transition(.opacity)
+                        }
+                    }
+                    .animation(.easeInOut(duration: 0.18), value: isUserScrolling)
                     }
                     
                 }
@@ -1887,6 +1900,22 @@ private struct IOSImmersiveLyricsColumn: View {
         .environment(\.dynamicTypeSize, .large)
     }
 
+
+    private func focusedLyricLine(in lyrics: ParsedLyrics, viewportHeight: CGFloat) -> LyricLine? {
+        guard !rowTops.isEmpty else { return nil }
+        let centerY = viewportTop + viewportHeight / 2
+        var bestLine: LyricLine?
+        var bestDistance = CGFloat.greatestFiniteMagnitude
+        for line in lyrics.lines {
+            guard let top = rowTops[line.id] else { continue }
+            let dist = abs((top + 14) - centerY)
+            if dist < bestDistance {
+                bestDistance = dist
+                bestLine = line
+            }
+        }
+        return bestLine
+    }
 
     /// Jump straight to the line the song is on. Used when the view appears,
     /// where waiting for the next line change would leave the lyrics parked at
@@ -2019,6 +2048,9 @@ private struct CompactTrackHeader: View {
     @State private var showAddToPlaylist = false
     @State private var commentsTrack: Track?
     @State private var showLyricSize = false
+    #if os(iOS)
+    @State private var showAudioOutput = false
+    #endif
     @State private var showBottomActionsSettings = false
 
     let showsExpandedArtwork: Bool
@@ -2122,6 +2154,7 @@ private struct CompactTrackHeader: View {
                             onAddToPlaylist: { showAddToPlaylist = true },
                             onSoundEffects: onOpenSoundEffects,
                             onAirPlay: nil,
+                            onDLNA: { showAudioOutput = true },
                             onEditRepeatCount: editRepeatCount,
                             onOpenLogin: openLogin,
                             symbolSize: 21,
@@ -2145,6 +2178,11 @@ private struct CompactTrackHeader: View {
         .sheet(isPresented: $showLyricSize) {
             LyricSizeSheet()
         }
+        #if os(iOS)
+        .sheet(isPresented: $showAudioOutput) {
+            AudioOutputSheet()
+        }
+        #endif
         .sheet(isPresented: $showBottomActionsSettings) {
             NavigationStack {
                 PlayerBottomActionsSettingsView()
@@ -2265,6 +2303,15 @@ private struct CompactTrackHeader: View {
                         }
 
                         SleepTimerMenu(player: player)
+                        Button {
+                            showAudioOutput = true
+                        } label: {
+                            if let device = DLNACastService.shared.connectedDevice {
+                                Label("DLNA（\(device.name)）", systemImage: "hifispeaker.2.fill")
+                            } else {
+                                Label("DLNA", systemImage: "hifispeaker.2")
+                            }
+                        }
                         #endif
 
                     } label: {
@@ -3364,6 +3411,9 @@ private struct MinimalTrackInfoRow: View {
     @State private var showAddToPlaylist = false
     @State private var commentsTrack: Track?
     @State private var showLyricSize = false
+    #if os(iOS)
+    @State private var showAudioOutput = false
+    #endif
     @State private var showBottomActionsSettings = false
     @State private var airPlayRequest = 0
     let onOpenDestination: (Destination) -> Void
@@ -3414,6 +3464,11 @@ private struct MinimalTrackInfoRow: View {
         .sheet(isPresented: $showLyricSize) {
             LyricSizeSheet()
         }
+        #if os(iOS)
+        .sheet(isPresented: $showAudioOutput) {
+            AudioOutputSheet()
+        }
+        #endif
         .sheet(isPresented: $showBottomActionsSettings) {
             NavigationStack {
                 PlayerBottomActionsSettingsView()
@@ -3497,6 +3552,7 @@ private struct MinimalTrackInfoRow: View {
                 onAddToPlaylist: { showAddToPlaylist = true },
                 onSoundEffects: nil,
                 onAirPlay: { airPlayRequest += 1 },
+                onDLNA: { showAudioOutput = true },
                 onEditRepeatCount: editRepeatCount,
                 onOpenLogin: openLogin,
                 symbolSize: 22,
@@ -3585,6 +3641,15 @@ private struct MinimalTrackInfoRow: View {
 
             #if os(iOS)
             SleepTimerMenu(player: player)
+            Button {
+                showAudioOutput = true
+            } label: {
+                if let device = DLNACastService.shared.connectedDevice {
+                    Label("DLNA（\(device.name)）", systemImage: "hifispeaker.2.fill")
+                } else {
+                    Label("DLNA", systemImage: "hifispeaker.2")
+                }
+            }
             #endif
 
         } label: {

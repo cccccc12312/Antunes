@@ -90,7 +90,13 @@ final class PlayerService: ObservableObject {
         var format: OfflineAudioFormat? = nil
         var isCustomSource: Bool = false
     }
-    private(set) var playbackStream: PlaybackStream?
+    private(set) var playbackStream: PlaybackStream? {
+        didSet {
+            #if os(iOS)
+            DLNACastService.shared.onPlaybackStreamChanged(playbackStream, track: currentTrack, isPlaying: isPlaying, position: progress)
+            #endif
+        }
+    }
 
     /// 只有正在播的这一首才算数；换了歌自然失效。
     func playbackStream(for trackID: Int) -> PlaybackStream? {
@@ -109,6 +115,11 @@ final class PlayerService: ObservableObject {
     @Published private(set) var isPlaying = false {
         didSet {
             DurationReporter.shared.onPlayingChanged(isPlaying, track: currentTrack, sourceID: source.sourceID, progress: progress)
+            #if os(iOS)
+            if isPlaying != oldValue {
+                DLNACastService.shared.onPlayingChanged(isPlaying)
+            }
+            #endif
         }
     }
     @Published private(set) var isBuffering = false
@@ -322,10 +333,19 @@ final class PlayerService: ObservableObject {
     private var fadeTask: Task<Void, Never>?
     private var isFadingOut = false
 
+    /// DLNA 投送期间手机端静音续播（不修改用户保存的音量值，歌词与进度照常推进）。
+    private(set) var isDLNAMuted = false
+
+    func setDLNAMuted(_ muted: Bool) {
+        isDLNAMuted = muted
+        applyOutputVolume(volume)
+    }
+
     /// 当前输出音量（用户音量 × 淡入淡出系数）。两套播放器各自设置。
     private func applyOutputVolume(_ value: Float) {
-        engine.volume = value
-        flacPlayer?.setVolume(value)
+        let effective: Float = isDLNAMuted ? 0 : value
+        engine.volume = effective
+        flacPlayer?.setVolume(effective)
     }
 
     /// 新歌起播：从 0 淡到用户音量，避免「砰」地一声直接满音量。
@@ -625,7 +645,7 @@ final class PlayerService: ObservableObject {
         engine.actionAtItemEnd = .pause
         engine.allowsExternalPlayback = false
         engine.isMuted = false
-        engine.volume = volume
+        engine.volume = isDLNAMuted ? 0 : volume
         attachPlaybackClock()
         ensureAudioSessionActive()
         if wasPlaying, let track = currentTrack {
@@ -858,6 +878,9 @@ final class PlayerService: ObservableObject {
 
     func seek(to seconds: TimeInterval, completion: (@MainActor () -> Void)? = nil) {
         lyricsCursor.seekRevision &+= 1
+        #if os(iOS)
+        DLNACastService.shared.onSeeked(to: seconds)
+        #endif
         cancelMix()
         if duration <= 0 || duration - seconds > 0.3 {
             fadeTask?.cancel()
@@ -2095,18 +2118,20 @@ final class PlayerService: ObservableObject {
             let failedOnce = forceCustomDownloadOnce
             forceCustomDownloadOnce = false
             if !failedOnce {
-                // 同曲同档位已落盘：直接播本地整曲，零网络。
-                if let clip = try? await CustomSourceResolver.sharedAudio(track: track, quality: quality,
+                let cacheEnabled = SettingsManager.shared.enableAudioCache
+                // 同曲同档位已落盘：直接播本地整曲，零网络（关闭歌曲缓存时跳过）。
+                if cacheEnabled,
+                   let clip = try? await CustomSourceResolver.sharedAudio(track: track, quality: quality,
                                                                         accountScope: scope, createIfMissing: false),
                    generation == resolveGeneration, mode == settings.mode,
                    scope == (offlineAccountScope ?? AccountStore.guestScope) {
                     await installCustomAudio(clip, track: track, generation: generation, resumeAt: resumeAt)
                     return true
                 }
-                // 没落盘就命中即播：先流播出声，整曲落盘留给下次命中本地文件。
+                // 没落盘就命中即播：先流播出声；仅在开启歌曲缓存时整曲落盘。
                 if await tryCustomSourceLayer(for: track, generation: generation, requested: requested,
                                               exactTier: nil, mode: mode, resumeAt: resumeAt) {
-                    if let stream = directCustomStream {
+                    if cacheEnabled, let stream = directCustomStream {
                         let tier = quality == .higher ? .exhigh : quality
                         Task { _ = try? await CustomSourceResolver.sharedAudio(track: track, quality: tier,
                                                                               accountScope: scope, selected: stream) }
@@ -2856,7 +2881,11 @@ final class PlayerService: ObservableObject {
             matchCurrentUSBRate()
             #endif
             engine.isMuted = false
-            if engine.volume < 0.01 && volume > 0 { engine.volume = volume }
+            if isDLNAMuted {
+                engine.volume = 0
+            } else if engine.volume < 0.01 && volume > 0 {
+                engine.volume = volume
+            }
             engine.play()
             scrobbleStartIfNeeded()
         } else {
@@ -4474,7 +4503,8 @@ private extension PlayerService {
             if let item = engine.currentItem {
                 observeItem(item, track: track, generation: generation, remoteURL: deck.url?.isFileURL == false ? deck.url : nil, durationMS: nil)
             }
-            if abs(engine.volume - volume) > 0.001 { engine.volume = volume }
+            let targetVol: Float = isDLNAMuted ? 0 : volume
+            if abs(engine.volume - targetVol) > 0.001 { engine.volume = targetVol }
             if engine.timeControlStatus != .playing {
                 engine.playImmediately(atRate: 1)
             } else if abs(engine.rate - 1) > 0.001 {

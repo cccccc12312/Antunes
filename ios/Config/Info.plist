@@ -32,6 +32,8 @@
     <true/>
     <key>NSPhotoLibraryAddUsageDescription</key>
     <string>用于把分享的评论卡片保存到相册。</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>用于发现并连接同一 Wi-Fi 下的 DLNA 音箱进行音频投送。</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsArbitraryLoads</key>

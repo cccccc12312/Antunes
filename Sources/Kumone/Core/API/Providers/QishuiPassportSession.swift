@@ -174,8 +174,10 @@ final class QishuiPassportSession: NSObject, WKNavigationDelegate {
         guard !closed else { throw CancellationError() }
         if let initialization { try await initialization.value; return }
         let task = Task { @MainActor [self] in
-            // The origin is the official API itself. A non-200 root document is
-            // acceptable; all authentication XHRs remain same-origin.
+            // Load a minimal UTF-8 shell document anchored at https://api.qishui.com/.
+            // Loading the bare 404 root without a charset header causes WebKit on zh-CN
+            // systems to default document.characterSet to GBK/GB18030, which turns
+            // UTF-8 verification scripts (such as SMS verification UI) into mojibake.
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 navigation = continuation
                 navigationTimeout = Task { @MainActor [weak self] in
@@ -183,7 +185,8 @@ final class QishuiPassportSession: NSObject, WKNavigationDelegate {
                     self?.web.stopLoading()
                     self?.finishNavigation(.failure(QishuiPassportError.initialization))
                 }
-                web.load(URLRequest(url: URL(string: "https://api.qishui.com/")!))
+                let shell = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"></head><body></body></html>"
+                web.loadHTMLString(shell, baseURL: URL(string: "https://api.qishui.com/")!)
             }
             try Task.checkCancellation()
             do {
@@ -356,6 +359,9 @@ final class QishuiPassportSession: NSObject, WKNavigationDelegate {
     }
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         if navigationAction.targetFrame?.isMainFrame == false, let url = navigationAction.request.url, url.absoluteString == "about:blank" || Self.isOfficialVerificationURL(url) {
+            decisionHandler(.allow); return
+        }
+        if let url = navigationAction.request.url, url.absoluteString == "about:blank", navigationAction.navigationType == .other {
             decisionHandler(.allow); return
         }
         guard let url = navigationAction.request.url, url.scheme == "https", url.host == "api.qishui.com" else {
@@ -561,6 +567,18 @@ final class QishuiPassportSession: NSObject, WKNavigationDelegate {
         style.id = 'coda-verify-style';
         style.textContent = 'html,body{margin:0;padding:0;width:100%;height:100%;}';
         document.head.appendChild(style);
+    }
+    // Ensure dynamically injected verification sub-scripts always decode as UTF-8.
+    if (!window.__antunesUTF8ScriptPatched) {
+        window.__antunesUTF8ScriptPatched = true;
+        const origCreateElement = Document.prototype.createElement;
+        Document.prototype.createElement = function(tagName, options) {
+            const el = origCreateElement.call(this, tagName, options);
+            if (typeof tagName === 'string' && tagName.toLowerCase() === 'script' && !el.charset) {
+                el.charset = 'utf-8';
+            }
+            return el;
+        };
     }
     const resource = new URL(decision.url);
     const allowed = [

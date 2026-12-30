@@ -4,6 +4,7 @@
 #if os(iOS)
 import CarPlay
 import Combine
+import SwiftUI
 import UIKit
 
 /// The scene declaration survives re-signing even when the audio capability does not.
@@ -49,6 +50,7 @@ public final class CarPlayConnector: NSObject {
     // MARK: - State
 
     private weak var carWindow: UIWindow?
+    private var nowPlayingOverlayHost: UIHostingController<CarPlayNowPlayingView>?
     private weak var connectedController: CPInterfaceController?
     private weak var interfaceController: CPInterfaceController?
     private var tabBar: CPTabBarTemplate?
@@ -219,6 +221,7 @@ public final class CarPlayConnector: NSObject {
     }
 
     private func clearSession() {
+        dismissCustomNowPlayingOverlay()
         NowPlayingManager.shared.setCarLyricsWindow(nil, active: false)
         if controlsInstalled {
             let now = CPNowPlayingTemplate.shared
@@ -302,7 +305,206 @@ public final class CarPlayConnector: NSObject {
         let queue = CPNowPlayingImageButton(image: nowPlayingGlyph("list.bullet", active: false)) { [weak self] _ in
             self?.showQueue()
         }
-        CPNowPlayingTemplate.shared.updateNowPlayingButtons([favorite, mode, queue])
+        let more = CPNowPlayingImageButton(image: nowPlayingGlyph("ellipsis", active: false)) { [weak self] _ in
+            self?.showMoreActionsMenu()
+        }
+        more.isEnabled = player.currentTrack != nil
+        let carLayout = CPNowPlayingImageButton(image: nowPlayingGlyph("rectangle.split.2x1", active: nowPlayingOverlayHost != nil)) { [weak self] _ in
+            self?.toggleCustomNowPlayingOverlay()
+        }
+        CPNowPlayingTemplate.shared.updateNowPlayingButtons([favorite, mode, queue, more, carLayout])
+    }
+
+    // MARK: - Custom CarPlay Split Now Playing Overlay
+
+    private func toggleCustomNowPlayingOverlay() {
+        if nowPlayingOverlayHost != nil {
+            dismissCustomNowPlayingOverlay()
+        } else {
+            presentCustomNowPlayingOverlay()
+        }
+    }
+
+    private func presentCustomNowPlayingOverlay() {
+        guard let window = carWindow else { return }
+        dismissCustomNowPlayingOverlay()
+        let view = CarPlayNowPlayingView(
+            onDismiss: { [weak self] in
+                self?.dismissCustomNowPlayingOverlay()
+            },
+            onOpenQueue: { [weak self] in
+                self?.dismissCustomNowPlayingOverlay()
+                self?.showQueue()
+            },
+            onOpenMoreMenu: { [weak self] in
+                self?.dismissCustomNowPlayingOverlay()
+                self?.showMoreActionsMenu()
+            }
+        )
+        let host = UIHostingController(rootView: view)
+        host.view.backgroundColor = .clear
+        host.view.frame = window.bounds
+        host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        window.addSubview(host.view)
+        window.bringSubviewToFront(host.view)
+        nowPlayingOverlayHost = host
+        refreshNowPlayingButtons()
+    }
+
+    private func dismissCustomNowPlayingOverlay() {
+        nowPlayingOverlayHost?.view.removeFromSuperview()
+        nowPlayingOverlayHost = nil
+        refreshNowPlayingButtons()
+    }
+
+    /// 与移动端右上角操作列表一致的车机操作菜单：播放来源、歌词来源、播放模式、睡眠定时、DLNA、专辑/歌手。
+    private func showMoreActionsMenu() {
+        guard let controller = interfaceController, let track = PlayerService.shared.currentTrack else { return }
+        let player = PlayerService.shared
+        var sections: [CPListSection] = []
+
+        // 1. 播放来源
+        let sourceItem = CPListItem(text: "播放来源", detailText: PlaybackSources.shared.mode.title)
+        sourceItem.handler = { [weak self] _, completion in
+            self?.pushPlaybackSourcePicker()
+            completion()
+        }
+
+        // 2. 歌词来源
+        let lyricSourceItem = CPListItem(text: "歌词来源", detailText: player.lyricsSource(for: track).title)
+        lyricSourceItem.handler = { [weak self] _, completion in
+            self?.pushLyricsSourcePicker(track: track)
+            completion()
+        }
+
+        // 3. 播放模式
+        let modeText = player.repeatMode == .one ? "单曲循环" : (player.shuffleEnabled ? "随机播放" : "列表循环")
+        let modeItem = CPListItem(text: "播放模式", detailText: modeText)
+        modeItem.handler = { [weak self] _, completion in
+            player.cyclePlaybackMode()
+            self?.interfaceController?.popTemplate(animated: true, completion: nil)
+            completion()
+        }
+
+        // 4. 睡眠定时
+        let sleepDetail: String
+        switch player.sleepTimer.state {
+        case .inactive: sleepDetail = "未开启"
+        case .countdown(let deadline): sleepDetail = "剩余 \(Formatters.duration(max(0, deadline.timeIntervalSinceNow)))"
+        case .endOfCurrentTrack: sleepDetail = "本曲结束"
+        }
+        let sleepItem = CPListItem(text: "睡眠定时", detailText: sleepDetail)
+        sleepItem.handler = { [weak self] _, completion in
+            self?.pushSleepTimerPicker()
+            completion()
+        }
+
+        // 5. DLNA
+        let dlnaDetail = DLNACastService.shared.connectedDevice?.name ?? "本机输出"
+        let dlnaItem = CPListItem(text: "DLNA", detailText: dlnaDetail)
+        dlnaItem.handler = { [weak self] _, completion in
+            self?.pushDLNAPicker()
+            completion()
+        }
+
+        // 6. 专辑 / 歌手
+        let albumItem = CPListItem(text: "查看专辑 / 歌手", detailText: track.album.name.isEmpty ? track.artistNames : track.album.name)
+        albumItem.handler = { [weak self] _, completion in
+            self?.showAlbumOrArtistOfCurrentTrack()
+            completion()
+        }
+
+        sections.append(CPListSection(items: [sourceItem, lyricSourceItem, modeItem, sleepItem, dlnaItem, albumItem]))
+        let menuTemplate = CPListTemplate(title: "更多操作", sections: sections)
+        controller.pushTemplate(menuTemplate, animated: true, completion: nil)
+    }
+
+    private func pushPlaybackSourcePicker() {
+        guard let controller = interfaceController else { return }
+        let current = PlaybackSources.shared.mode
+        let items = PlaybackSources.Mode.allCases.map { mode -> CPListItem in
+            let item = CPListItem(text: mode.title, detailText: mode == current ? "当前使用" : nil)
+            item.handler = { [weak self] _, completion in
+                PlaybackSources.shared.setMode(mode)
+                PlayerService.shared.reloadCurrentTrackForSourceChange()
+                self?.interfaceController?.popTemplate(animated: true, completion: nil)
+                completion()
+            }
+            return item
+        }
+        controller.pushTemplate(CPListTemplate(title: "播放来源", sections: [CPListSection(items: items)]), animated: true, completion: nil)
+    }
+
+    private func pushLyricsSourcePicker(track: Track) {
+        guard let controller = interfaceController else { return }
+        let player = PlayerService.shared
+        let active = player.lyricsSource(for: track)
+        let items = player.availableLyricsSources(for: track).map { source -> CPListItem in
+            let item = CPListItem(text: source.title, detailText: source == active ? "当前使用" : nil)
+            item.handler = { [weak self] _, completion in
+                player.selectLyricsSource(source, for: track)
+                self?.interfaceController?.popTemplate(animated: true, completion: nil)
+                completion()
+            }
+            return item
+        }
+        controller.pushTemplate(CPListTemplate(title: "歌词来源", sections: [CPListSection(items: items)]), animated: true, completion: nil)
+    }
+
+    private func pushSleepTimerPicker() {
+        guard let controller = interfaceController else { return }
+        let timer = PlayerService.shared.sleepTimer
+        var items: [CPListItem] = [15, 30, 45, 60, 90].map { minutes in
+            let item = CPListItem(text: "\(minutes) 分钟", detailText: nil)
+            item.handler = { [weak self] _, completion in
+                timer.schedule(afterMinutes: minutes)
+                self?.interfaceController?.popTemplate(animated: true, completion: nil)
+                completion()
+            }
+            return item
+        }
+        let endItem = CPListItem(text: "当前歌曲结束后停止", detailText: nil)
+        endItem.handler = { [weak self] _, completion in
+            timer.scheduleAtEndOfCurrentTrack()
+            self?.interfaceController?.popTemplate(animated: true, completion: nil)
+            completion()
+        }
+        items.append(endItem)
+        if timer.state.isActive {
+            let cancelItem = CPListItem(text: "取消睡眠定时", detailText: nil)
+            cancelItem.handler = { [weak self] _, completion in
+                timer.cancel()
+                self?.interfaceController?.popTemplate(animated: true, completion: nil)
+                completion()
+            }
+            items.append(cancelItem)
+        }
+        controller.pushTemplate(CPListTemplate(title: "睡眠定时", sections: [CPListSection(items: items)]), animated: true, completion: nil)
+    }
+
+    private func pushDLNAPicker() {
+        guard let controller = interfaceController else { return }
+        let dlna = DLNACastService.shared
+        dlna.startScan()
+        var items: [CPListItem] = []
+        let localItem = CPListItem(text: "系统输出 / 本机", detailText: dlna.isCasting ? nil : "当前使用")
+        localItem.handler = { [weak self] _, completion in
+            dlna.disconnect()
+            self?.interfaceController?.popTemplate(animated: true, completion: nil)
+            completion()
+        }
+        items.append(localItem)
+        for dev in dlna.devices {
+            let connected = dlna.connectedDevice?.id == dev.id
+            let item = CPListItem(text: dev.name, detailText: connected ? "已连接 · 再点切回本机" : dev.host)
+            item.handler = { [weak self] _, completion in
+                dlna.toggleDevice(dev)
+                self?.interfaceController?.popTemplate(animated: true, completion: nil)
+                completion()
+            }
+            items.append(item)
+        }
+        controller.pushTemplate(CPListTemplate(title: "DLNA 音频输出", sections: [CPListSection(items: items)]), animated: true, completion: nil)
     }
 
     private func nowPlayingGlyph(_ systemName: String, active: Bool) -> UIImage {

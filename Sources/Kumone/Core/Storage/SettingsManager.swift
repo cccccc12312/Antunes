@@ -371,6 +371,7 @@ final class SettingsManager: ObservableObject {
         static let showSearch = "settings.showSearch"
         static let searchAutoKeyboard = "settings.searchAutoKeyboard"
         static let keepPlayerScreenOn = "settings.keepPlayerScreenOn"
+        static let landscapeAutoNowPlaying = "settings.landscapeAutoNowPlaying"
         static let preferLocal = "settings.preferLocal"
         static let durationReportEnabled = "settings.durationReportEnabled"
         static let durationReportNetease = "settings.durationReportNetease"
@@ -403,6 +404,7 @@ final class SettingsManager: ObservableObject {
         static let playerBottomLiquidButtons = "player.bottomLiquidButtons"
         static let openAlbumOnArtworkClick = "settings.openAlbumOnArtworkClick"
         static let showTranslation = "settings.showLyricsTranslation"
+        static let showLyricsTimeLine = "settings.showLyricsTimeLine"
         static let showRomaji = "settings.showLyricsRomaji"  // migrated to `annotation`
         static let annotation = "settings.lyricsAnnotation"
         static let verbatimLyrics = "settings.verbatimLyrics"
@@ -624,6 +626,11 @@ final class SettingsManager: ObservableObject {
         didSet { UserDefaults.standard.set(keepPlayerScreenOn, forKey: Keys.keepPlayerScreenOn) }
     }
 
+    /// 横屏自动打开全屏播放页、转回竖屏自动关闭（默认关）。
+    @Published var landscapeAutoNowPlaying: Bool {
+        didSet { UserDefaults.standard.set(landscapeAutoNowPlaying, forKey: Keys.landscapeAutoNowPlaying) }
+    }
+
     #if os(iOS)
     /// 强制 120 帧（ProMotion 设备前台锁高刷，默认关闭；后台/锁屏自动暂停不耗电）。
     @Published var force120Hz: Bool {
@@ -767,6 +774,10 @@ final class SettingsManager: ObservableObject {
     }
     @Published var lyricsFlowTo: String {
         didSet { UserDefaults.standard.set(lyricsFlowTo, forKey: Keys.lyricsFlowTo) }
+    }
+    /// 滑动歌词时在基准线上显示对应时间与快速跳转播放按钮（默认关闭）。
+    @Published var showLyricsTimeLine: Bool {
+        didSet { UserDefaults.standard.set(showLyricsTimeLine, forKey: Keys.showLyricsTimeLine) }
     }
 
     static let defaultFlowFrom = "#FF8A5B"
@@ -936,8 +947,8 @@ final class SettingsManager: ObservableObject {
         didSet { UserDefaults.standard.set(platformColors, forKey: "settings.platformColors") }
     }
 
-    /// 自定义主题色（`#RRGGBB`），空串 = 未启用、跟随平台色/黑白单色。
-    /// 非空时覆盖平台色与黑白单色，优先级见 Theme.customAccentComponents。
+    /// 自定义主题色（`#RRGGBB`），空串 = 未选颜色。开关开且非空时
+    /// 覆盖平台色与黑白单色，优先级见 Theme.customAccentComponents。
     /// Theme 直接读同一个 UserDefaults key（Theme.customAccentStorageKey），
     /// 本属性只负责 @Published 触发界面刷新与落盘。
     @Published var customThemeColorHex = UserDefaults.standard.string(forKey: Theme.customAccentStorageKey) ?? "" {
@@ -948,6 +959,12 @@ final class SettingsManager: ObservableObject {
                 UserDefaults.standard.set(customThemeColorHex, forKey: Theme.customAccentStorageKey)
             }
         }
+    }
+
+    /// 自定义主题色开关：关时回到平台色/黑白逻辑，已选颜色保留。
+    /// 旧存档默认：已选过自定义色则开，否则关（见 Theme.customAccentEnabled）。
+    @Published var customThemeColorEnabled = Theme.customAccentEnabled {
+        didSet { UserDefaults.standard.set(customThemeColorEnabled, forKey: Theme.customAccentEnabledStorageKey) }
     }
 
     @Published var autoResumeOnLaunch: Bool {
@@ -1418,6 +1435,7 @@ final class SettingsManager: ObservableObject {
         showSearch = vSearch
         searchAutoKeyboard = defaults.object(forKey: Keys.searchAutoKeyboard) as? Bool ?? false
         keepPlayerScreenOn = defaults.bool(forKey: Keys.keepPlayerScreenOn)
+        landscapeAutoNowPlaying = defaults.bool(forKey: Keys.landscapeAutoNowPlaying)
         preferLocal = defaults.bool(forKey: Keys.preferLocal)
         // 上报改为主动开启。仅迁移从未手动设置的安装，回滚时只撤销未手选的默认值。
         let reportMigration = "settings.durationReportOptInV1"
@@ -1679,6 +1697,7 @@ final class SettingsManager: ObservableObject {
         lyricsFlowEnabled = defaults.bool(forKey: Keys.lyricsFlow)
         lyricsFlowFrom = defaults.string(forKey: Keys.lyricsFlowFrom) ?? Self.defaultFlowFrom
         lyricsFlowTo = defaults.string(forKey: Keys.lyricsFlowTo) ?? Self.defaultFlowTo
+        showLyricsTimeLine = defaults.object(forKey: Keys.showLyricsTimeLine) as? Bool ?? false
         showDesktopLyrics = defaults.object(forKey: Keys.desktopLyrics) as? Bool ?? false
         // 自动续播默认关；「主动暂停就不续」默认开——这条是新功能的默认语义，
         // 用户打开自动续播时不必再想一遍「我上次是暂停还是被杀掉」。

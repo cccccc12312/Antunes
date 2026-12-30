@@ -58,13 +58,15 @@ actor CustomSourceAudioFiles {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
-    private func remember(_ clip: Clip, for key: Key) {
+    private func remember(_ clip: Clip, for key: Key, retainInLRU: Bool = true) {
         issued.removeAll { $0.clip == nil }
         let ref = Reference(clip)
         issued.append(ref)
         living[key] = ref
-        recent[key] = clip
-        touch(key)
+        if retainInLRU {
+            recent[key] = clip
+            touch(key)
+        }
     }
 
     private func baseName(_ key: Key) -> String {
@@ -101,15 +103,15 @@ actor CustomSourceAudioFiles {
         try JSONEncoder().encode(meta).write(to: directory.appendingPathComponent(base + ".json"))
     }
 
-    func acquire(_ key: Key, replace: Bool = false,
+    func acquire(_ key: Key, replace: Bool = false, allowDiskCache: Bool = true,
                  fetch: (@Sendable (URL) async throws -> Clip)?) async throws -> Clip? {
         if !replace {
-            if let (id, task) = pending[key] { return try await complete(key, id: id, task: task) }
+            if let (id, task) = pending[key] { return try await complete(key, id: id, allowDiskCache: allowDiskCache, task: task) }
             if let clip = living[key]?.clip, FileManager.default.fileExists(atPath: clip.url.path) {
-                if recent[key] != nil { touch(key) }
+                if allowDiskCache, recent[key] != nil { touch(key) }
                 return clip
             }
-            if let clip = storedClip(key) { return clip }
+            if allowDiskCache, let clip = storedClip(key) { return clip }
         }
         guard let fetch else { return nil }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -119,25 +121,27 @@ actor CustomSourceAudioFiles {
         defer { transfers -= 1 }
         let task = Task { try await fetch(folder) }
         pending[key] = (id, task)
-        return try await complete(key, id: id, task: task)
+        return try await complete(key, id: id, allowDiskCache: allowDiskCache, task: task)
     }
 
-    private func complete(_ key: Key, id: UUID, task: Task<Clip, Error>) async throws -> Clip {
+    private func complete(_ key: Key, id: UUID, allowDiskCache: Bool, task: Task<Clip, Error>) async throws -> Clip {
         let result = await task.result
         if pending[key]?.0 == id {
             pending[key] = nil
             if case .success(let clip) = result {
                 living = living.filter { $0.value.clip != nil }
-                remember(clip, for: key)
-                try? persist(clip, as: key, into: directory)
-                while order.count > 1 && (order.count > 6 || recent.values.reduce(Int64(0), { $0 + $1.descriptor.byteCount }) > 600 * 1024 * 1024) {
-                    let evicted = order.removeFirst()
-                    if let clip = recent[evicted], clip.persists {
-                        let base = baseName(evicted)
-                        try? FileManager.default.removeItem(at: clip.url)
-                        try? FileManager.default.removeItem(at: directory.appendingPathComponent(base + ".json"))
+                remember(clip, for: key, retainInLRU: allowDiskCache)
+                if allowDiskCache {
+                    try? persist(clip, as: key, into: directory)
+                    while order.count > 1 && (order.count > 6 || recent.values.reduce(Int64(0), { $0 + $1.descriptor.byteCount }) > 600 * 1024 * 1024) {
+                        let evicted = order.removeFirst()
+                        if let clip = recent[evicted], clip.persists {
+                            let base = baseName(evicted)
+                            try? FileManager.default.removeItem(at: clip.url)
+                            try? FileManager.default.removeItem(at: directory.appendingPathComponent(base + ".json"))
+                        }
+                        recent[evicted] = nil
                     }
-                    recent[evicted] = nil
                 }
             }
         }

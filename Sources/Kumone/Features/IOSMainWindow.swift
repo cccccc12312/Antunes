@@ -135,9 +135,40 @@ private struct IOSPlaybackWindow: View {
     /// 拖动 seek 松手的时刻。紧跟着的那次抬手可能被点按手势认成
     /// 「点歌词条收起板块」，用它把那一下吞掉（与迷你条横滑同款处理）。
     @State private var lyricScrubEndedAt: Date?
+    /// 上一次界面是否横屏（横屏自动全屏只在方向变化边沿触发，
+    /// 横屏里手动关掉全屏不会立刻又被打开）。
+    @State private var wasLandscape = false
+    /// 当前全屏播放页是不是横屏自动打开的（只有它才在转回竖屏时自动关，
+    /// 手动打开的不受影响）。
+    @State private var nowPlayingAutoOpened = false
 
     var body: some View {
         gatedBody
+            .onChange(of: interfaceSize) { size in
+                let landscape = size.width > size.height && size.width >= 500
+                defer { wasLandscape = landscape }
+                guard settings.landscapeAutoNowPlaying, landscape != wasLandscape else { return }
+                if landscape {
+                    // 任意页面都可触发（子页面/设置页同理），无曲目不打开。
+                    guard player.currentTrack != nil, !player.showNowPlaying else { return }
+                    nowPlayingAutoOpened = true
+                    player.showNowPlaying = true
+                } else if nowPlayingAutoOpened {
+                    nowPlayingAutoOpened = false
+                    player.showNowPlaying = false
+                }
+            }
+            .onChange(of: player.showNowPlaying) { shown in
+                // 横屏里手动关掉：清标记，等下一次方向变化再触发。
+                if !shown { nowPlayingAutoOpened = false }
+            }
+            .onChange(of: settings.landscapeAutoNowPlaying) { on in
+                // 已在横屏时打开开关立即触发，不等下一次旋转。
+                guard on, wasLandscape, player.currentTrack != nil,
+                      !player.showNowPlaying else { return }
+                nowPlayingAutoOpened = true
+                player.showNowPlaying = true
+            }
             .onChange(of: dualBar) { DualPlayback.shared.configure($0) }
             .onChange(of: ObjectIdentifier(player)) { _ in
                 artworkStore.follow(player)
@@ -585,7 +616,7 @@ private struct IOSPlaybackWindow: View {
     private var customSafariDock: some View {
         let items = visibleTabItems
         let inline = customSafariCollapsed && player.miniPlayerTrack != nil
-        return VStack(spacing: 8) {
+        return VStack(spacing: customGlass ? 12 : 8) {
             if player.miniPlayerTrack != nil {
                 HStack(spacing: 8) {
                     if inline, let current = items.first(where: { $0.tab == activeTab }) {
@@ -599,8 +630,21 @@ private struct IOSPlaybackWindow: View {
                     }
                     KumoneSafariMiniPlayer(presentation: inline ? .inlineAccessory : .bottomAccessory)
                         .frame(height: 48)
-                        .background { AnyuGlassSurface(shape: Capsule()) }
+                        .background {
+                            ZStack {
+                                AnyuGlassSurface(shape: Capsule())
+                                Color.black.opacity(0.001).clipShape(Capsule())
+                            }
+                        }
+                        .contentShape(Capsule())
                         .nowPlayingTransitionSource(in: nowPlayingTransition)
+                        .background {
+                            // 自建玻璃外围边缘安全缓冲带：拦截边缘误触，避免同时点进播放器或穿透到底层列表。
+                            Color.black.opacity(0.001)
+                                .padding(-6)
+                                .contentShape(Capsule())
+                                .onTapGesture {}
+                        }
                     if inline, items.count > 1, let last = items.last {
                         Button {
                             selectedTab = last.tab
@@ -694,13 +738,13 @@ private struct IOSPlaybackWindow: View {
             let landscapeBreathing: CGFloat = 8
             let clearance: CGFloat = {
                 if isReadingConversation { return 0 }
-                if dualBar { return isLandscape && size.width >= 600 ? 64 : 132 }
+                if dualBar { return isLandscape && size.width >= 600 ? 84 : 147 } // 横屏单排56+底距20+呼吸8；竖屏双排119+20+8
                 if solidTabBar {
                     guard hasTrack || showsBottomNavigation else {
                         return Theme.Layout.scrollBreathingMargin
                     }
                     if isLandscape {
-                        return SolidBottomDock.landscapeHeight + landscapeBreathing
+                        return SolidBottomDock.landscapeHeight + landscapeBottomInset + landscapeBreathing
                     }
                     let tabsH: CGFloat = showsBottomNavigation ? (showsTabBarLabels ? 52 : 48) : 0
                     let miniH: CGFloat = hasTrack ? (SolidBottomDock.miniHeight + (showsBottomNavigation ? 12 : 16)) : 0
@@ -710,7 +754,9 @@ private struct IOSPlaybackWindow: View {
                     return Theme.Layout.scrollBreathingMargin
                 }
                 if isLandscape {
-                    return chromeHeight + landscapeBreathing
+                    // 横屏底栏距屏幕底 landscapeBottomInset(20)，clearance
+                    // 必须把这段算进去，否则内容最后一行被底栏压住 12pt。
+                    return chromeHeight + landscapeBottomInset + landscapeBreathing
                 }
                 return chromeHeight + (verticalTabBar ? 0 : bottomOffset) + Theme.Layout.FloatingChrome.extraPadding
             }()
@@ -766,6 +812,7 @@ private struct IOSPlaybackWindow: View {
                                          morphNamespace: horizontal ? barGlass : nil)
                             .nowPlayingTransitionSource(in: nowPlayingTransition)
                             .frame(width: horizontal ? playerWidth : nil)
+                            .padding(.bottom, customGlass && !horizontal && showsBottomBar ? 4 : 0)
                             // 把播放条中线报给详情页，横屏封面据此决定高度。
                             .background {
                                 GeometryReader { proxy in
@@ -2283,8 +2330,6 @@ private struct MiniPlayerAccessoryModifier: ViewModifier {
 
     private var accessory: some View {
         IOSMiniPlayerAccessory(transitionNamespace: transitionNamespace, inline: $inline)
-            .environment(\.colorScheme, colorScheme)
-            .modifier(IOS26DockColorSync(colorScheme: colorScheme))
     }
 }
 
@@ -2697,6 +2742,7 @@ struct IOSMiniPlayerBar: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.ios26DockLockedColorScheme) private var dockScheme
     @Environment(\.openDestination) private var openDestination
+    @AppStorage("customGlass") private var customGlass = false
 
     private var primaryForeground: Color {
         guard let dockScheme else { return .primary }
@@ -2722,12 +2768,21 @@ struct IOSMiniPlayerBar: View {
         playerBarSurface
             .background {
                 // 胶囊里封面和控制按钮之外的留白，也算「轻点一次进入」，
-                // 免得点了条子却没反应。
-                Color.clear
-                    .contentShape(Rectangle())
+                // 免得点了条子却没反应；自建玻璃下使用极低不透明度底板防止触摸穿透到底层内容。
+                (customGlass && presentation.drawsBackground ? Color.black.opacity(0.001) : Color.clear)
+                    .contentShape(presentation == .legacyOverlay ? AnyShape(Capsule()) : AnyShape(Rectangle()))
                     .gesture(LongPressGesture(minimumDuration: 0.4).exclusively(before: TapGesture().onEnded { showNowPlaying() }))
             }
             .simultaneousGesture(expandGesture)
+            .background {
+                if customGlass && presentation == .legacyOverlay {
+                    // 自建玻璃播放控制条边缘安全保护带：拦截胶囊外围 6pt 误触，防止同时进入播放器与点到底下内容。
+                    Color.black.opacity(0.001)
+                        .padding(-6)
+                        .contentShape(Capsule())
+                        .onTapGesture {}
+                }
+            }
             .sheet(isPresented: $showPlaybackQueue) {
                 IOSPlaybackQueueView()
                     .modifier(OfflinePlaybackAlert(player: player, onDownloads: {
@@ -2751,7 +2806,7 @@ struct IOSMiniPlayerBar: View {
                     ZStack {
                         base
                         Theme.accent.opacity(colorScheme == .dark ? 0.14 : 0.08)
-                        MiniPlayerProgressFill(clock: player.clock, duration: player.duration, trackID: player.miniPlayerTrack?.id)
+                        MiniPlayerProgressFill(clock: player.clock, duration: player.duration, trackID: player.miniPlayerTrack?.id, cornerRadius: 12)
                     }
                 }
                 .clipShape(shape)
@@ -3007,6 +3062,7 @@ private struct MiniPlayerProgressFill: View {
     @ObservedObject var clock: PlaybackClock
     let duration: TimeInterval
     let trackID: Int?
+    var cornerRadius: CGFloat? = nil
     @ObservedObject private var settings = SettingsManager.shared
 
     var body: some View {
@@ -3017,7 +3073,10 @@ private struct MiniPlayerProgressFill: View {
                 .fill(Theme.accent.opacity(settings.lyricProgressFillOpacity))
                 .animation(.linear(duration: 0.28), value: fraction)
                 .id(trackID)
-                .clipShape(Capsule())
+                .clipShape(
+                    cornerRadius.map { AnyShape(RoundedRectangle(cornerRadius: $0, style: .continuous)) }
+                        ?? AnyShape(Capsule())
+                )
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
@@ -3715,10 +3774,11 @@ struct IOSLibraryView: View {
                     if libraryLayoutStyle == "bigCover" {
                         bigCoverLibrary(isLandscape: split, containerWidth: ios16LayoutSize.width)
                     } else if split {
-                        HStack(alignment: .top, spacing: 0) {
-                            libraryList(columns: .left)
-                                .frame(width: Self.libraryColumnWidth(in: ios16LayoutSize))
-                            libraryList(columns: .right)
+                        HStack(alignment: .center, spacing: 0) {
+                            libraryList(columns: .left, splitHeight: ios16LayoutSize.height)
+                                .frame(width: Self.libraryColumnWidth(in: ios16LayoutSize), height: ios16LayoutSize.height)
+                            libraryList(columns: .right, splitHeight: ios16LayoutSize.height)
+                                .frame(height: ios16LayoutSize.height)
                         }
                     } else {
                         libraryList(columns: .all)
@@ -3752,12 +3812,13 @@ struct IOSLibraryView: View {
                         if libraryLayoutStyle == "bigCover" {
                             bigCoverLibrary(isLandscape: split, containerWidth: geo.size.width)
                         } else if split {
-                            // 横屏：左栏用户信息 + 我的音乐，右栏创建/收藏的歌单，
-                            // 两栏各是独立 List，滚动互不影响（与「推荐」页同一套判断）。
-                            HStack(alignment: .top, spacing: 0) {
-                                libraryList(columns: .left)
-                                    .frame(width: Self.libraryColumnWidth(in: geo.size))
-                                libraryList(columns: .right)
+                            // 横屏：左栏我的音乐，右栏创建/收藏的歌单（不放头像信息卡）。
+                            // 两栏位置固定、等高，内容在栏内滚动并垂直居中对齐。
+                            HStack(alignment: .center, spacing: 0) {
+                                libraryList(columns: .left, splitHeight: geo.size.height)
+                                    .frame(width: Self.libraryColumnWidth(in: geo.size), height: geo.size.height)
+                                libraryList(columns: .right, splitHeight: geo.size.height)
+                                    .frame(height: geo.size.height)
                             }
                         } else {
                             libraryList(columns: .all)
@@ -3945,36 +4006,64 @@ struct IOSLibraryView: View {
 
     /// 左栏宽度 = 底栏播放器胶囊的右边缘，和安卓端 `--player-edge` 同一条公式。
     static func libraryColumnWidth(in size: CGSize) -> CGFloat {
-        12 + min(336, max(218, (size.width - 24) * 0.38))
+        12 + min(300, max(218, (size.width - 24) * 0.34))
+    }
+
+    /// 横屏分栏时安全区已让出灵动岛一侧，两栏再各留 20pt 会中间缝过宽、
+    /// 内容被挤。分栏改外侧 12 / 内侧 8，单栏保持 20。
+    private func libraryColumnInsets(_ columns: HomeColumn) -> EdgeInsets {
+        switch columns {
+        case .all: return EdgeInsets(top: 8, leading: 20, bottom: 0, trailing: 20)
+        case .left: return EdgeInsets(top: 4, leading: 12, bottom: 0, trailing: 8)
+        case .right: return EdgeInsets(top: 4, leading: 8, bottom: 0, trailing: 12)
+        }
+    }
+
+    /// 横屏分栏表头统一高度：右栏表头带排序/+按钮比左栏纯文字高，
+    /// 不统一则两栏首卡顶部错位。
+    private static let splitSectionHeaderHeight: CGFloat = 44
+
+    /// 横屏分栏两栏相同的顶部占位：内容顶部锚点对齐（不再各自垂直
+    /// 居中，内容高度不同必然顶部错位），等高栏内同一起始位置。
+    /// 只留 6pt 呼吸边距让整体上移，表头固定后靠安全区+表头本身
+    /// 与顶部标题区隔开，不会被遮挡。
+    private func splitTopSpacerHeight(splitHeight: CGFloat) -> CGFloat {
+        splitHeight > 0 ? 6 : 0
     }
 
     @ViewBuilder
-    private func libraryList(columns: HomeColumn) -> some View {
+    private func libraryList(columns: HomeColumn, splitHeight: CGFloat = 0) -> some View {
         if #available(iOS 26.0, *), libraryGlassOn {
-            glassLibrary(columns: columns)
+            glassLibrary(columns: columns, splitHeight: splitHeight)
         } else if #available(iOS 18.0, *), libraryGlassOn {
-            glassLibraryPre26(columns: columns)
+            glassLibraryPre26(columns: columns, splitHeight: splitHeight)
+        } else if #available(iOS 18.0, *), columns != .all {
+            // 非玻璃横屏分栏：List 表头无法固定，改走同一套固定表头
+            // 渲染（实色卡片），滑动只滑列表、标题固定。
+            glassLibraryPre26(columns: columns, splitHeight: splitHeight, solidCard: true)
         } else if libraryGlassOn {
-            legacyGlassLibrary(columns: columns)
+            legacyGlassLibrary(columns: columns, splitHeight: splitHeight)
         } else {
             List {
-                librarySections(columns: columns)
-                if columns == .all {
+                // 非玻璃 List 横屏分栏同样垂直居中：顶部弹性占位行，
+                // 内容超高时占位收起、栏内滚动（与玻璃版一致）。
+                if columns != .all, splitHeight > 0 {
                     Section {
-                        PlayerClearanceSpacer()
+                        Color.clear
+                            .frame(height: splitTopSpacerHeight(splitHeight: splitHeight))
                             .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
                     }
+                }
+                librarySections(columns: columns)
+                Section {
+                    PlayerClearanceSpacer()
+                        .listRowBackground(Color.clear)
                 }
             }
             .environment(\.defaultMinListRowHeight, 54)
             .scrollContentBackground(.automatic)
             .modifier(LibraryRowSpacing(enabled: false))
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if columns != .all {
-                    PlayerClearanceSpacer()
-                        .allowsHitTesting(false)
-                }
-            }
         }
     }
 
@@ -3989,48 +4078,81 @@ struct IOSLibraryView: View {
     }
 
     @available(iOS 18.0, *)
-    private func glassLibraryPre26(columns: HomeColumn) -> some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 22) {
-                ForEach(sections: librarySections(columns: columns)) { section in
+    @ViewBuilder
+    private func glassLibraryPre26(columns: HomeColumn, splitHeight: CGFloat = 0, solidCard: Bool = false) -> some View {
+        // 横屏分栏：表头放在滚动区外真正固定（pinnedViews 在
+        // LazyVStack 外层 frame/padding 下真机不生效），滑动只滑列表卡片。
+        let sectionsContent = ForEach(sections: librarySections(columns: columns)) { section in
                     if !section.content.isEmpty {
-                        let rowMinHeight = section.containerValues.libraryRowMinHeight ?? (section.header.isEmpty ? 44 : 54)
-                        VStack(alignment: .leading, spacing: 8) {
-                            if !section.header.isEmpty {
-                                HStack {
-                                    ForEach(section.header) { $0 }
-                                }
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 16)
-                                .accessibilityAddTraits(.isHeader)
+                        let baseRowHeight = section.containerValues.libraryRowMinHeight ?? (section.header.isEmpty ? 44 : 54)
+                        let rowMinHeight = columns == .all ? baseRowHeight : min(baseRowHeight, 46)
+                        let headerView = HStack {
+                            ForEach(section.header) { $0 }
+                        }
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 16)
+                        .frame(height: columns == .all || section.header.isEmpty ? nil : Self.splitSectionHeaderHeight, alignment: .center)
+                        .accessibilityAddTraits(.isHeader)
+                        let cardView = VStack(spacing: 0) {
+                            ForEach(section.content) { row in
+                                row.frame(maxWidth: .infinity, minHeight: rowMinHeight, alignment: .leading)
+                                    .padding(.horizontal, 16)
                             }
-
-                            VStack(spacing: 0) {
-                                ForEach(section.content) { row in
-                                    row.frame(maxWidth: .infinity, minHeight: rowMinHeight, alignment: .leading)
-                                        .padding(.horizontal, 16)
+                        }
+                        .padding(.vertical, section.header.isEmpty ? 8 : 0)
+                        .buttonStyle(LibraryGlassRowButtonStyle(showsChevron: !section.header.isEmpty, minHeight: rowMinHeight))
+                        .background {
+                            if solidCard {
+                                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                                    .fill(Color(uiColor: .secondarySystemGroupedBackground))
+                            } else {
+                                pre26GlassCardBackground
+                            }
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                        if columns == .all {
+                            VStack(alignment: .leading, spacing: 8) {
+                                if !section.header.isEmpty { headerView }
+                                cardView
+                            }
+                        } else {
+                            // 表头在滚动区外固定，列表卡片在区内滚动；
+                            // clearance 进滚动内容，最后一项滚出底栏不被遮挡。
+                            VStack(alignment: .leading, spacing: 10) {
+                                if !section.header.isEmpty {
+                                    headerView
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .frame(height: Self.splitSectionHeaderHeight)
+                                }
+                                ScrollView {
+                                    VStack(spacing: 10) {
+                                        cardView
+                                        PlayerClearanceSpacer()
+                                    }
                                 }
                             }
-                            .padding(.vertical, section.header.isEmpty ? 8 : 0)
-                            .buttonStyle(LibraryGlassRowButtonStyle(showsChevron: !section.header.isEmpty, minHeight: rowMinHeight))
-                            .background { pre26GlassCardBackground }
-                            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                            .frame(maxHeight: .infinity, alignment: .top)
                         }
                     }
                 }
-                if columns == .all {
+        if columns == .all {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 22) {
+                    sectionsContent
                     PlayerClearanceSpacer()
                 }
+                .padding(libraryColumnInsets(columns))
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 8)
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if columns != .all {
-                PlayerClearanceSpacer()
-                    .allowsHitTesting(false)
+        } else {
+            // 两栏相同顶部占位+顶部锚点对齐；表头固定在滚动区外，
+            // 各板块等分栏高、列表区内滚动。
+            VStack(alignment: .leading, spacing: 10) {
+                Color.clear.frame(height: splitTopSpacerHeight(splitHeight: splitHeight))
+                sectionsContent
             }
+            .padding(libraryColumnInsets(columns))
+            .frame(maxHeight: .infinity, alignment: .top)
         }
     }
 
@@ -4041,31 +4163,53 @@ struct IOSLibraryView: View {
         showsChevron: Bool = true,
         rowMinHeight: CGFloat = 54,
         hasHeader: Bool = true,
+        headerHeight: CGFloat? = nil,
+        pinned: Bool = false,
         @ViewBuilder header: () -> Header,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if hasHeader {
-                header()
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 16)
-                    .accessibilityAddTraits(.isHeader)
+        let headerView = header()
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 16)
+            .frame(height: headerHeight, alignment: .center)
+            .accessibilityAddTraits(.isHeader)
+        let cardView = VStack(spacing: 0) {
+            content()
+        }
+        .padding(.vertical, hasHeader ? 0 : 8)
+        .buttonStyle(LibraryGlassRowButtonStyle(showsChevron: showsChevron, minHeight: rowMinHeight))
+        .background { pre26GlassCardBackground }
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        if pinned && hasHeader {
+            // 横屏分栏：表头在滚动区外固定，列表卡片区内滚动，
+            // clearance 进滚动内容防底栏遮挡。
+            VStack(alignment: .leading, spacing: 10) {
+                headerView
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: Self.splitSectionHeaderHeight)
+                ScrollView {
+                    VStack(spacing: 10) {
+                        cardView
+                        PlayerClearanceSpacer()
+                    }
+                }
             }
-            VStack(spacing: 0) {
-                content()
+            .frame(maxHeight: .infinity, alignment: .top)
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                if hasHeader { headerView }
+                cardView
             }
-            .padding(.vertical, hasHeader ? 0 : 8)
-            .buttonStyle(LibraryGlassRowButtonStyle(showsChevron: showsChevron, minHeight: rowMinHeight))
-            .background { pre26GlassCardBackground }
-            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         }
     }
 
-    private func legacyGlassLibrary(columns: HomeColumn) -> some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 22) {
-                if columns != .right {
+    @ViewBuilder
+    private func legacyGlassLibrary(columns: HomeColumn, splitHeight: CGFloat = 0) -> some View {
+        // 横屏分栏：表头在滚动区外固定（见 legacyGlassSection），滑动只滑列表。
+        let sectionsContent = Group {
+                // 横屏分栏不放头像信息卡，竖屏保留。
+                if columns == .all {
                     legacyGlassSection(showsChevron: false, rowMinHeight: 44, hasHeader: false) {
                         EmptyView()
                     } content: {
@@ -4078,7 +4222,7 @@ struct IOSLibraryView: View {
                 if !account.hasAuthCookie && !qqAuth.isLoggedIn && !extraAuth.isLoggedIn {
                     let guestRows = libraryRowOrder.filter { $0 == "localPlaylists" || $0 == "downloads" }
                     if columns != .right, !guestRows.isEmpty {
-                        legacyGlassSection(rowMinHeight: 46) {
+                        legacyGlassSection(rowMinHeight: 46, headerHeight: columns == .all ? nil : Self.splitSectionHeaderHeight, pinned: columns != .all) {
                             Text("我的音乐")
                         } content: {
                             ForEach(guestRows, id: \.self) { key in
@@ -4091,7 +4235,7 @@ struct IOSLibraryView: View {
                     }
 
                     if columns != .left, libraryShowsCreatedPlaylists, !movedLocalRows.isEmpty {
-                        legacyGlassSection(rowMinHeight: 54) {
+                        legacyGlassSection(rowMinHeight: 54, headerHeight: columns == .all ? nil : Self.splitSectionHeaderHeight, pinned: columns != .all) {
                             HStack {
                                 Text("创建的歌单")
                                 Spacer()
@@ -4113,7 +4257,7 @@ struct IOSLibraryView: View {
                 if !account.hasAuthCookie && qqAuth.isLoggedIn {
                     let visibleQQRows = libraryRowOrder.filter(isQQLibraryRowVisible)
                     if columns != .right, !visibleQQRows.isEmpty {
-                        legacyGlassSection(rowMinHeight: 46) {
+                        legacyGlassSection(rowMinHeight: 46, headerHeight: columns == .all ? nil : Self.splitSectionHeaderHeight, pinned: columns != .all) {
                             Text("我的音乐")
                         } content: {
                             ForEach(visibleQQRows, id: \.self) { key in
@@ -4130,7 +4274,7 @@ struct IOSLibraryView: View {
                         + qqAuth.createdPlaylists
                     if columns != .left, libraryShowsCreatedPlaylists,
                        !qqCreatedLists.isEmpty || !movedLocalRows.isEmpty || (hasOtherAccountRows && !otherAccountRowsInNeteaseSection) {
-                        legacyGlassSection(rowMinHeight: 54) {
+                        legacyGlassSection(rowMinHeight: 54, headerHeight: columns == .all ? nil : Self.splitSectionHeaderHeight, pinned: columns != .all) {
                             HStack {
                                 Text("创建的歌单")
                                 Spacer()
@@ -4154,7 +4298,7 @@ struct IOSLibraryView: View {
                     }
 
                     if columns != .left, libraryShowsCollectedPlaylists, !qqAuth.collectedPlaylists.isEmpty {
-                        legacyGlassSection(rowMinHeight: 54) {
+                        legacyGlassSection(rowMinHeight: 54, headerHeight: columns == .all ? nil : Self.splitSectionHeaderHeight, pinned: columns != .all) {
                             Text("收藏的歌单")
                         } content: {
                             ForEach(qqAuth.collectedPlaylists) { playlist in
@@ -4169,7 +4313,7 @@ struct IOSLibraryView: View {
                 if account.hasAuthCookie || extraAuth.isLoggedIn {
                     let visibleMusicRows = libraryRowOrder.filter(isLibraryRowVisible)
                     if columns != .right, !visibleMusicRows.isEmpty {
-                        legacyGlassSection(rowMinHeight: 46) {
+                        legacyGlassSection(rowMinHeight: 46, headerHeight: columns == .all ? nil : Self.splitSectionHeaderHeight, pinned: columns != .all) {
                             Text("我的音乐")
                         } content: {
                             ForEach(visibleMusicRows, id: \.self) { key in
@@ -4183,7 +4327,7 @@ struct IOSLibraryView: View {
 
                     if columns != .left, libraryShowsCreatedPlaylists,
                        !account.createdPlaylists.isEmpty || extraAuth.isLoggedIn || hasOtherAccountRows || !movedLocalRows.isEmpty {
-                        legacyGlassSection(rowMinHeight: 54) {
+                        legacyGlassSection(rowMinHeight: 54, headerHeight: columns == .all ? nil : Self.splitSectionHeaderHeight, pinned: columns != .all) {
                             HStack {
                                 Text("创建的歌单")
                                 Spacer()
@@ -4207,7 +4351,7 @@ struct IOSLibraryView: View {
                     }
 
                     if columns != .left, libraryShowsCollectedPlaylists, !account.subscribedPlaylists.isEmpty {
-                        legacyGlassSection(rowMinHeight: 54) {
+                        legacyGlassSection(rowMinHeight: 54, headerHeight: columns == .all ? nil : Self.splitSectionHeaderHeight, pinned: columns != .all) {
                             Text("收藏的歌单")
                         } content: {
                             ForEach(account.subscribedPlaylists) { playlist in
@@ -4219,18 +4363,24 @@ struct IOSLibraryView: View {
                     }
                 }
 
-                if columns == .all {
+        }
+        if columns == .all {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 22) {
+                    sectionsContent
                     PlayerClearanceSpacer()
                 }
+                .padding(libraryColumnInsets(columns))
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 8)
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if columns != .all {
-                PlayerClearanceSpacer()
-                    .allowsHitTesting(false)
+        } else {
+            // 两栏相同顶部占位+顶部锚点对齐；表头固定在滚动区外，
+            // 各板块等分栏高、列表区内滚动。
+            VStack(alignment: .leading, spacing: 10) {
+                Color.clear.frame(height: splitTopSpacerHeight(splitHeight: splitHeight))
+                sectionsContent
             }
+            .padding(libraryColumnInsets(columns))
+            .frame(maxHeight: .infinity, alignment: .top)
         }
     }
 
@@ -4438,57 +4588,82 @@ struct IOSLibraryView: View {
     }
 
     @available(iOS 26.0, *)
-    private func glassLibrary(columns: HomeColumn) -> some View {
+    @ViewBuilder
+    private func glassLibrary(columns: HomeColumn, splitHeight: CGFloat = 0) -> some View {
         // One glass surface per section, but no shared List row that can activate multiple links.
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 22) {
-                ForEach(sections: librarySections(columns: columns)) { section in
+        // 横屏分栏：表头放在滚动区外真正固定（pinnedViews 真机不生效），滑动只滑列表卡片。
+        let sectionsContent = ForEach(sections: librarySections(columns: columns)) { section in
                     if !section.content.isEmpty {
-                        let rowMinHeight = section.containerValues.libraryRowMinHeight ?? (section.header.isEmpty ? 44 : 54)
-                        VStack(alignment: .leading, spacing: 8) {
-                            if !section.header.isEmpty {
-                                HStack {
-                                    ForEach(section.header) { $0 }
-                                }
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 16)
-                                .accessibilityAddTraits(.isHeader)
+                        let baseRowHeight = section.containerValues.libraryRowMinHeight ?? (section.header.isEmpty ? 44 : 54)
+                        let rowMinHeight = columns == .all ? baseRowHeight : min(baseRowHeight, 46)
+                        let headerView = HStack {
+                            ForEach(section.header) { $0 }
+                        }
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 16)
+                        .frame(height: columns == .all || section.header.isEmpty ? nil : Self.splitSectionHeaderHeight, alignment: .center)
+                        .accessibilityAddTraits(.isHeader)
+                        let cardView = VStack(spacing: 0) {
+                            ForEach(section.content) { row in
+                                row.frame(maxWidth: .infinity, minHeight: rowMinHeight, alignment: .leading)
+                                    .padding(.horizontal, 16)
                             }
-
-                            VStack(spacing: 0) {
-                                ForEach(section.content) { row in
-                                    row.frame(maxWidth: .infinity, minHeight: rowMinHeight, alignment: .leading)
-                                        .padding(.horizontal, 16)
+                        }
+                        .padding(.vertical, section.header.isEmpty ? 8 : 0)
+                        .buttonStyle(LibraryGlassRowButtonStyle(showsChevron: !section.header.isEmpty, minHeight: rowMinHeight))
+                        .navigationLinkIndicatorVisibility(.hidden)
+                        .appGlassEffect(.clear, in: RoundedRectangle(cornerRadius: 24))
+                        if columns == .all {
+                            VStack(alignment: .leading, spacing: 8) {
+                                if !section.header.isEmpty { headerView }
+                                cardView
+                            }
+                        } else {
+                            // 表头在滚动区外固定，列表卡片在区内滚动；
+                            // clearance 进滚动内容，最后一项滚出底栏不被遮挡。
+                            VStack(alignment: .leading, spacing: 10) {
+                                if !section.header.isEmpty {
+                                    headerView
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .frame(height: Self.splitSectionHeaderHeight)
+                                }
+                                ScrollView {
+                                    VStack(spacing: 10) {
+                                        cardView
+                                        PlayerClearanceSpacer()
+                                    }
                                 }
                             }
-                            .padding(.vertical, section.header.isEmpty ? 8 : 0)
-                            .buttonStyle(LibraryGlassRowButtonStyle(showsChevron: !section.header.isEmpty, minHeight: rowMinHeight))
-                            .navigationLinkIndicatorVisibility(.hidden)
-                            .appGlassEffect(.clear, in: RoundedRectangle(cornerRadius: 24))
+                            .frame(maxHeight: .infinity, alignment: .top)
                         }
                     }
                 }
-                if columns == .all {
+        if columns == .all {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 22) {
+                    sectionsContent
                     PlayerClearanceSpacer()
                 }
+                .padding(libraryColumnInsets(columns))
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 8)
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if columns != .all {
-                PlayerClearanceSpacer()
-                    .allowsHitTesting(false)
+        } else {
+            // 两栏相同顶部占位+顶部锚点对齐；表头固定在滚动区外，
+            // 各板块等分栏高、列表区内滚动。
+            VStack(alignment: .leading, spacing: 10) {
+                Color.clear.frame(height: splitTopSpacerHeight(splitHeight: splitHeight))
+                sectionsContent
             }
+            .padding(libraryColumnInsets(columns))
+            .frame(maxHeight: .infinity, alignment: .top)
         }
     }
 
     @ViewBuilder
     private func librarySections(columns: HomeColumn) -> some View {
         Group {
-            // Profile / Login header
-            if columns != .right { Section {
+            // Profile / Login header（横屏分栏去掉头像信息卡，竖屏保留）
+            if columns == .all { Section {
                 Group {
                 SyncedLoginButtons()
                     // 打开「我的」时补刷一次会员状态：登录那次若失败（网络抖动、
@@ -5070,7 +5245,7 @@ struct IOSLibraryView: View {
             : max(104, floor((effectiveWidth - 32 - 24) / 2.5))
 
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 22) {
+            LazyVStack(alignment: .leading, spacing: isLandscape ? 14 : 22) {
                 // 顶部一体卡片：用户信息 + 圆形快捷入口共用一整块材质/大玻璃
                 bigCoverHeaderCard(quickEntries: quickEntries, isLandscape: isLandscape, cardWidth: max(280, effectiveWidth - 32))
                     .padding(.horizontal, 16)
