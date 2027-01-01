@@ -2429,11 +2429,12 @@ final class QQMusicAuth: ObservableObject {
         return (albums, artists)
     }
 
-    func fetchComments(songID: Int, pagenum: Int = 0, pagesize: Int = 30) async -> SongCommentsPage {
+    func fetchComments(songID: Int, pagenum: Int = 0, pagesize: Int = 30, hotOnly: Bool = false) async -> SongCommentsPage {
         let header = effectiveCookieHeader
         let page = max(0, pagenum)
         let size = max(1, min(50, pagesize))
-        let url = "https://c.y.qq.com/base/fcgi-bin/fcg_global_comment_h5.fcg?format=json&cid=205360772&reqtype=2&biztype=1&topid=\(songID)&cmd=8&needmusiccrit=0&pagenum=\(page)&pagesize=\(size)"
+        let cmd = hotOnly ? 6 : 8
+        let url = "https://c.y.qq.com/base/fcgi-bin/fcg_global_comment_h5.fcg?format=json&cid=205360772&reqtype=2&biztype=1&topid=\(songID)&cmd=\(cmd)&needmusiccrit=0&pagenum=\(page)&pagesize=\(size)"
         guard let root = await Self.httpGetJSON(url, cookieHeader: header, referer: "https://y.qq.com/") else {
             return SongCommentsPage()
         }
@@ -2458,12 +2459,17 @@ final class QQMusicAuth: ObservableObject {
                 )
             }
         }
-        let hot = page == 0 ? parse((root["hot_comment"] as? [String: Any])?["commentlist"] as? [[String: Any]]) : []
         let comObj = root["comment"] as? [String: Any]
-        let latest = parse(comObj?["commentlist"] as? [[String: Any]])
-        let total = comObj?["commenttotal"] as? Int ?? latest.count
-        let more = !latest.isEmpty && (page + 1) * size < total
-        return SongCommentsPage(hot: hot, latest: latest, total: total, more: more)
+        let list = parse(comObj?["commentlist"] as? [[String: Any]])
+        if hotOnly {
+            let total = comObj?["commenttotal"] as? Int ?? list.count
+            let more = !list.isEmpty && (page + 1) * size < total
+            return SongCommentsPage(hot: list, latest: [], total: total, more: more)
+        }
+        let hot = page == 0 ? parse((root["hot_comment"] as? [String: Any])?["commentlist"] as? [[String: Any]]) : []
+        let total = comObj?["commenttotal"] as? Int ?? list.count
+        let more = !list.isEmpty && (page + 1) * size < total
+        return SongCommentsPage(hot: hot, latest: list, total: total, more: more)
     }
 
     // MARK: - Cookie Parsing & Helpers

@@ -298,20 +298,24 @@ struct SongCommentsList: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        if !showsTabs {
-                            sectionTitle("热门评论")
-                            ForEach(content.hot) { comment in
-                                row(comment)
-                            }
-                        } else if selectedTab == .hot {
-                            ForEach(content.hot) { comment in
-                                row(comment)
-                            }
-                        } else {
-                            ForEach(content.latest) { comment in
+                        if !showsTabs || selectedTab == .hot {
+                            if !showsTabs { sectionTitle("热门评论") }
+                            let hotTriggerIndex = max(0, content.hot.count - 3)
+                            ForEach(Array(content.hot.enumerated()), id: \.element.id) { idx, comment in
                                 row(comment)
                                     .onAppear {
-                                        if comment.id == content.latest.last?.id {
+                                        if idx >= hotTriggerIndex {
+                                            Task { await content.loadMoreHot() }
+                                        }
+                                    }
+                            }
+                            hotFooter
+                        } else {
+                            let latestTriggerIndex = max(0, content.latest.count - 3)
+                            ForEach(Array(content.latest.enumerated()), id: \.element.id) { idx, comment in
+                                row(comment)
+                                    .onAppear {
+                                        if idx >= latestTriggerIndex {
                                             Task { await content.loadMore() }
                                         }
                                     }
@@ -345,6 +349,34 @@ struct SongCommentsList: View {
             onShare: { share(comment) },
             openMenu: usesGlassMenu ? { menuComment = comment } : nil
         )
+    }
+
+    @ViewBuilder
+    private var hotFooter: some View {
+        Group {
+            if content.isLoadingMoreHot {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(.secondary)
+            } else if let error = content.loadMoreHotError {
+                VStack(spacing: 6) {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    Button("重试") {
+                        Task { await content.loadMoreHot() }
+                    }
+                    .controlSize(.small)
+                }
+            } else if !content.hasMoreHot, !content.hot.isEmpty {
+                Text("没有更多评论了")
+                    .font(.footnote)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 14)
     }
 
     @ViewBuilder

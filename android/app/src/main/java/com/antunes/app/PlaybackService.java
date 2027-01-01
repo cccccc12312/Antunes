@@ -220,6 +220,7 @@ public class PlaybackService extends Service {
 
     @Override public void onDestroy() {
         destroyed = true;
+        LyriconBridge.destroyIfInitialized();
         ui.removeCallbacksAndMessages(null);
         if (second != null) second.dispose();
         first.dispose();
@@ -413,6 +414,7 @@ public class PlaybackService extends Service {
         final long accountEpoch;
         final SimilarStyleRadio style;
         final RadioBuffer<JSONObject> buffer = new RadioBuffer<>(track -> track.optLong("id", 0));
+        final List<JSONObject> history = new ArrayList<>();
         long startedAt = System.currentTimeMillis() / 1000L;
         int requests;
         String cursor = "";
@@ -1674,6 +1676,14 @@ public class PlaybackService extends Service {
                 while (station.played.length() > 24) station.played.remove(0);
             } catch (JSONException ignored) {}
         }
+        if (!reject && currentTrack != null) {
+            long curId = currentTrack.optLong("id", 0);
+            JSONObject last = station.history.isEmpty() ? null : station.history.get(station.history.size() - 1);
+            if (last == null || last.optLong("id", 0) != curId) {
+                station.history.add(currentTrack);
+                while (station.history.size() > 50) station.history.remove(0);
+            }
+        }
         if (reject && !station.buffer.playingInsertion()) {
             if (station.style!=null && currentTrack!=null) station.style.rejectSeedIfCurrent(currentTrack);
             station.buffer.rejectCurrent();
@@ -1826,12 +1836,24 @@ public class PlaybackService extends Service {
         load();
     }
 
+    private void previousRadio() {
+        RadioStation station = radio;
+        if (station == null || radioWaiting) return;
+        if (station.history.isEmpty()) { seek(0); return; }
+        JSONObject prev = station.history.remove(station.history.size() - 1);
+        JSONObject currentTrack = queue.optJSONObject(index);
+        if (currentTrack != null && currentTrack.optLong("id", 0) != prev.optLong("id", 0)) {
+            station.buffer.inserted.add(0, currentTrack);
+        }
+        playRadioTrack(prev);
+    }
+
     void next(int direction, boolean ended) {
         if(ended&&direction>0&&promoteMix())return;
         cancelMix();
         if (radio != null) {
-            if (direction < 0 && radio.style != null) { seek(0); return; }
-            nextRadio(direction < 0);
+            if (direction < 0) { previousRadio(); return; }
+            nextRadio(false);
             return;
         }
         if(queue.length()==0)return;
@@ -1945,6 +1967,7 @@ public class PlaybackService extends Service {
             long target = dur > 0 ? Math.max(0, Math.min(pos, dur)) : Math.max(0, pos);
             player.seekTo(target);
             DlnaCastService.get().onSeeked(target);
+            LyriconBridge.get(host).seekTo(target);
             retryMix=0;
             updateMix(target);
             lastPositionMs = target;
@@ -2054,6 +2077,7 @@ public class PlaybackService extends Service {
         boolean isPersonalFM = station != null && station.style == null;
         try { s.put("queue",visible).put("index",index).put("radioInserted",station != null && station.buffer.playingInsertion())
             .put("fm",isPersonalFM).put("liveRadio",isPersonalFM).put("styleRadio",isStyleRadio)
+            .put("radioPrev", (station != null && !station.history.isEmpty()) ? station.history.get(station.history.size() - 1) : JSONObject.NULL)
             .put("radioPlatform",isPersonalFM ? radio.platform : "").put("radioScene",isPersonalFM ? radio.sceneMode : "")
             .put("playing",isPlaying()).put("loading",loading).put("error",error).put("mode",mode).put("repeatPassesLeft",repeatPassesLeft).put("sleepAt",sleepAt).put("position",currentPositionMs()).put("duration",currentDurationMs()).put("quality",servedQuality).put("platform",servedPlatform).put("sourcePlatform",servedSourcePlatform).put("borrowed",borrowedPlatform).put("local",playedLocal); } catch(Exception ignored){}
         return s;
@@ -2294,9 +2318,15 @@ public class PlaybackService extends Service {
         if (carBrowser != null && t != null) actions |= PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM;
         PlaybackState.Builder stateBuilder = new PlaybackState.Builder().setActions(actions);
         publishCarQueue(stateBuilder, t);
-        session.setPlaybackState(stateBuilder
+        PlaybackState pbState = stateBuilder
             .setState(playing?PlaybackState.STATE_PLAYING:PlaybackState.STATE_PAUSED,
-                position,playing?1f:0f,SystemClock.elapsedRealtime()).build());
+                position,playing?1f:0f,SystemClock.elapsedRealtime()).build();
+        session.setPlaybackState(pbState);
+        if (t == null) {
+            LyriconBridge.get(host).clear();
+        } else {
+            LyriconBridge.get(host).updatePlayback(pbState, playing, position);
+        }
         // Controllers querying a newly active session must see metadata and actions together.
         if (session.isActive() != (t != null)) session.setActive(t != null);
     }

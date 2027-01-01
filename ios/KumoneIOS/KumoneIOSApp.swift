@@ -10,6 +10,19 @@ struct KumoneIOSApp: App {
         // iOS 这边之前漏了这一步：导入的歌词字体只在 macOS 入口注册过，
         // 冷启动后字体没登记回进程，歌词就静默回落成系统字体。
         LyricFont.registerSelection()
+        // 启动时异步清理 6 小时前的残留临时文件，避免临时目录长期膨胀。
+        Task.detached(priority: .utility) {
+            let fm = FileManager.default
+            let tmp = fm.temporaryDirectory
+            let cutoff = Date().addingTimeInterval(-6 * 3600)
+            guard let items = try? fm.contentsOfDirectory(
+                at: tmp, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]
+            ) else { return }
+            for url in items {
+                let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                if mtime < cutoff { try? fm.removeItem(at: url) }
+            }
+        }
         #if ANTUNES_SIDELOAD
         CarPlayAccess.shared.configure(audioEntitlement: InstalledCarPlayPermission.read())
         #else
@@ -53,6 +66,18 @@ extension CarPlaySceneDelegate {
         didDisconnect interfaceController: CPInterfaceController
     ) {
         CarPlayConnector.shared.didDisconnect(interfaceController: interfaceController)
+    }
+
+    func sceneWillEnterForeground(_ scene: UIScene) {
+        CarPlayConnector.shared.sceneWillEnterForeground()
+    }
+
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        CarPlayConnector.shared.sceneDidBecomeActive()
+    }
+
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        CarPlayConnector.shared.sceneDidEnterBackground()
     }
 }
 

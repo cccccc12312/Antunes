@@ -394,14 +394,14 @@ Android 和 iOS 启动时查询本仓库最新正式 Release。仅发现更高�
 - Android 由系统安装器确认覆盖安装。iOS 可下载 IPA 后分享给签名工具，也可直接将远程链接交给 TrollStore。应用内下载会核对文件长度及可用的 SHA-256 摘要，交给 TrollStore 的链接由它自行下载。
 - iOS 侧载使用同一个 IPA。普通证书重签时，请让签名工具按描述文件匹配权限，保留未授权的 CarPlay 权限可能导致安装失败。TrollStore 安装后也以系统实际授予的权限为准。可在「设置 → 播放器 → CarPlay」查看状态。
 
-## 本分支：5.7
+## 本分支：5.8
 
-Antunes 5.7 发布分支，也是仓库默认分支。分支里放两样东西：
+Antunes 5.8 发布分支，也是仓库默认分支。分支里放两样东西：
 
 - **源码**：`Sources/`（iOS 与共享逻辑，Swift）、`android/`（Android 壳与同一份 `app.js` / `app.css` 界面）、`ios/`（Xcode 工程与配置）、`Scripts/package.sh`（一条命令出双端安装包）。按本文件「构建」一节即可重新出包。
-- **安装包**：`dist/Antunes-5.7.ipa`（iOS，构建号 74）、`dist/Antunes-5.7.apk`（Android，versionCode 57），与 Release 附件一致。
+- **安装包**：`dist/Antunes-5.8.ipa`（iOS，构建号 75）、`dist/Antunes-5.8.apk`（Android，versionCode 59），与 Release 附件一致。
 
-本版本新增双端 DLNA 音频投送、歌词对应时间、板块管理实时模拟预览、听歌时长上报时间展示与车机双栏播放页；同时重整设置页结构，合并 iOS 歌曲缓存，优化自建玻璃播放控制条防误触与 Safari 底栏配色，并修复汽水音乐登录验证码乱码与实体底栏进度条圆角问题。完整的新增与优化说明见 [Release 5.7](https://github.com/Anyu1014/Antunes/releases/tag/5.7)。
+本版本新增 Android 词幕状态栏歌词、双端评论无限加载与电台滑动切歌、歌手页切换平台、歌单批量删除、CarPlay 平台切换与汽水听歌模式、歌词转为简体、实验性音乐触感、Cover Flow 交互、听歌时长手动刷新与补报，以及关于页赞助入口；同时统一逐字歌词擦亮效果、优化默认播放器操作栏隐藏与迷你播放条滑动切歌、合并歌词与评论缓存，并修复车机收藏与黑屏、播放控制条点击失效、流光歌词颜色、听歌时长上报，以及 Android 12 及以下 / HarmonyOS 4.x 网易云扫码登录与封面取色兼容性问题。完整的新增、优化与修复说明见 [Release 5.8](https://github.com/Anyu1014/Antunes/releases/tag/5.8)。
 
 ## 本分支：4.5
 

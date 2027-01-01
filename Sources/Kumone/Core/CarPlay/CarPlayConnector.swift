@@ -64,6 +64,10 @@ public final class CarPlayConnector: NSObject {
     private var cancellables: Set<AnyCancellable> = []
     private var loadTask: Task<Void, Never>?
     private var loadGeneration = 0
+    private var recommendPlatform: MusicPlatform?
+    private var curatedPlatform: MusicPlatform?
+    private var recommendLoadTask: Task<Void, Never>?
+    private var curatedLoadTask: Task<Void, Never>?
 
     // MARK: - Now Playing buttons
     private var controlsInstalled = false
@@ -83,7 +87,35 @@ public final class CarPlayConnector: NSObject {
     }
 
     func playbackTargetChanged() {
-        if interfaceController != nil { applyPreference(true) }
+        guard interfaceController != nil else { return }
+        refreshNowPlayingButtons()
+        updateQueue()
+        updateFMTab()
+    }
+
+    /// 车机场景回到前台或重新激活（例如刚在别的音乐 App 播放完再切回本 App）：
+    /// 清理可能残留的自定义叠加层，刷新控制按钮，并兜底恢复根模板，避免黑屏/灰屏。
+    public func sceneWillEnterForeground() {
+        guard let controller = interfaceController else { return }
+        dismissCustomNowPlayingOverlay()
+        if controller.rootTemplate == nil, let tabBar {
+            controller.setRootTemplate(tabBar, animated: false, completion: nil)
+        }
+        refreshNowPlayingButtons()
+    }
+
+    public func sceneDidBecomeActive() {
+        guard let controller = interfaceController else { return }
+        if controller.rootTemplate == nil, let tabBar {
+            controller.setRootTemplate(tabBar, animated: false, completion: nil)
+        }
+        refreshNowPlayingButtons()
+        updateQueue()
+        updateFMTab()
+    }
+
+    public func sceneDidEnterBackground() {
+        dismissCustomNowPlayingOverlay()
     }
 
     func applyPreference(_ enabled: Bool) {
@@ -108,15 +140,25 @@ public final class CarPlayConnector: NSObject {
         // Force PlayerService to initialize (sets up the audio session and remote commands).
         _ = PlayerService.shared
 
-        // Login / logout → rebuild every tab from scratch.
-        AccountStore.shared.$profile
-            .removeDuplicates(by: { $0?.userId == $1?.userId })
-            .dropFirst()
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                self?.rebuildAllTabs()
-            }
-            .store(in: &cancellables)
+        // 账号/平台切换（合并网易云、QQ、汽水、酷狗、波点并防抖），原地刷新四个标签页，
+        // 避免频繁 setRootTemplate 导致 CarPlay 模板树失活黑屏。
+        let qq = QQMusicAuth.shared
+        let extra = ExtraPlatformAuthStore.shared
+        Publishers.MergeMany([
+            AccountStore.shared.$profile
+                .removeDuplicates(by: { $0?.userId == $1?.userId })
+                .dropFirst()
+                .map { _ in () }
+                .eraseToAnyPublisher(),
+            qq.$uin.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            extra.$activePlatform.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            extra.$activeAccountID.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher()
+        ])
+        .debounce(for: .milliseconds(150), scheduler: DispatchQueue.main)
+        .sink { [weak self] _ in
+            self?.rebuildAllTabs()
+        }
+        .store(in: &cancellables)
 
         // userPlaylists changes → only refresh the Library tab. (Also fires on logout when the list gets emptied.)
         AccountStore.shared.$userPlaylists
@@ -127,7 +169,6 @@ public final class CarPlayConnector: NSObject {
             }
             .store(in: &cancellables)
 
-        let qq = QQMusicAuth.shared
         Publishers.MergeMany([
             LocalPlaylistStore.shared.$allPlaylists.map { _ in () }.eraseToAnyPublisher(),
             DownloadManager.shared.$offlineTracks.map { _ in () }.eraseToAnyPublisher(),
@@ -138,9 +179,6 @@ public final class CarPlayConnector: NSObject {
         .receive(on: DispatchQueue.main)
         .sink { [weak self] _ in self?.updateLibraryTab() }
         .store(in: &cancellables)
-        qq.$uin.removeDuplicates().dropFirst().receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.rebuildAllTabs() }
-            .store(in: &cancellables)
 
         // @Published 在赋值前发出通知，回到主队列后再读取最新图标状态。
         let player = PlayerService.shared
@@ -151,6 +189,7 @@ public final class CarPlayConnector: NSObject {
             player.$isFMMode.map { _ in () }.eraseToAnyPublisher(),
             player.$styleRadio.map { _ in () }.eraseToAnyPublisher(),
             AccountStore.shared.$likedTrackIDs.map { _ in () }.eraseToAnyPublisher(),
+            AccountStore.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
             qq.$likedTrackIDs.map { _ in () }.eraseToAnyPublisher()
         ])
         .receive(on: DispatchQueue.main)
@@ -235,6 +274,12 @@ public final class CarPlayConnector: NSObject {
         loadGeneration += 1
         loadTask?.cancel()
         loadTask = nil
+        recommendLoadTask?.cancel()
+        recommendLoadTask = nil
+        curatedLoadTask?.cancel()
+        curatedLoadTask = nil
+        recommendPlatform = nil
+        curatedPlatform = nil
         interfaceController = nil
         content = CarPlayContentStore()
         tabBar = nil
@@ -269,9 +314,347 @@ public final class CarPlayConnector: NSObject {
         self.curatedTab = curated
         self.fmTab = fm
         self.libraryTab = library
+        updatePlatformSwitchButtons()
 
         // CPNowPlayingTemplate is auto-presented by CarPlay whenever audio plays; it can't be added as a CPTabBarTemplate tab.
         return CPTabBarTemplate(templates: [recommend, curated, fm, library])
+    }
+
+    // MARK: - Platform switcher (Recommend & Curated)
+
+    private func discoveryPlatforms() -> [MusicPlatform] {
+        let configured = HomeFeedBlock.currentEnabledPlatforms(active: AccountStore.shared.activePlatform)
+        if configured.count > 1 { return configured }
+        // 若用户未勾选多平台推荐，仍保留全部 5 个平台便于车机随时切换（当前平台排在首位）。
+        var all = MusicPlatform.allCases
+        let active = AccountStore.shared.activePlatform
+        if let idx = all.firstIndex(of: active) {
+            all.remove(at: idx)
+            all.insert(active, at: 0)
+        }
+        return all
+    }
+
+    private var activeRecommendPlatform: MusicPlatform {
+        let list = discoveryPlatforms()
+        if let chosen = recommendPlatform, list.contains(chosen) { return chosen }
+        return AccountStore.shared.activePlatform
+    }
+
+    private var activeCuratedPlatform: MusicPlatform {
+        let list = discoveryPlatforms()
+        if let chosen = curatedPlatform, list.contains(chosen) { return chosen }
+        return AccountStore.shared.activePlatform
+    }
+
+    private func updatePlatformSwitchButtons() {
+        let recPlatform = activeRecommendPlatform
+        recommendTab?.trailingNavigationBarButtons = [
+            CPBarButton(title: recPlatform.shortBadge) { [weak self] _ in
+                self?.pushPlatformPicker(forRecommend: true)
+            }
+        ]
+        let curPlatform = activeCuratedPlatform
+        curatedTab?.trailingNavigationBarButtons = [
+            CPBarButton(title: curPlatform.shortBadge) { [weak self] _ in
+                self?.pushPlatformPicker(forRecommend: false)
+            }
+        ]
+    }
+
+    private func pushPlatformPicker(forRecommend: Bool) {
+        guard let controller = interfaceController else { return }
+        let current = forRecommend ? activeRecommendPlatform : activeCuratedPlatform
+        let items = discoveryPlatforms().map { platform -> CPListItem in
+            let item = CPListItem(text: platform.displayName, detailText: platform == current ? "当前平台" : nil)
+            item.handler = { [weak self] _, completion in
+                guard let self else { completion(); return }
+                if forRecommend {
+                    self.recommendPlatform = platform
+                    self.updatePlatformSwitchButtons()
+                    self.loadRecommendTab(for: platform)
+                } else {
+                    self.curatedPlatform = platform
+                    self.updatePlatformSwitchButtons()
+                    self.loadCuratedTab(for: platform)
+                }
+                self.interfaceController?.popTemplate(animated: true, completion: nil)
+                completion()
+            }
+            return item
+        }
+        let title = forRecommend ? "推荐 · 切换平台" : "精选 · 切换平台"
+        controller.pushTemplate(CPListTemplate(title: title, sections: [CPListSection(items: items)]), animated: true, completion: nil)
+    }
+
+    private func loadRecommendTab(for platform: MusicPlatform) {
+        recommendLoadTask?.cancel()
+        recommendTab?.emptyViewTitleVariants = [String(localized: "正在加载推荐…")]
+        recommendTab?.updateSections([])
+        let generation = loadGeneration
+        recommendLoadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            switch platform {
+            case .netease:
+                let next = content.copyForReload()
+                let loggedIn = AccountStore.shared.hasAuthCookie
+                async let r: Void = next.fetchRecommendPlaylists(loggedIn: loggedIn)
+                async let t: Void = next.fetchToplists()
+                async let rd: Void = next.fetchRadarPlaylists(loggedIn: loggedIn)
+                async let al: Void = next.fetchNewAlbums()
+                async let ar: Void = next.fetchTopArtists()
+                _ = await (r, t, rd, al, ar)
+                guard !Task.isCancelled, generation == loadGeneration, activeRecommendPlatform == .netease else { return }
+                content = next
+                updateRecommendTab()
+
+            case .qq:
+                let qq = QQMusicAuth.shared
+                if let cached = qq.cachedHomeData(), !cached.playlists.isEmpty {
+                    updateQQRecommend(playlists: cached.playlists)
+                }
+                let home = await qq.fetchHomeData()
+                guard !Task.isCancelled, generation == loadGeneration, activeRecommendPlatform == .qq else { return }
+                updateQQRecommend(playlists: home.playlists)
+
+            case .qishui:
+                // 先展示本地预设听歌模式，避免网络返回前白等
+                updateQishuiRecommend(scenes: QishuiListeningScene.preferences, toplists: [], radios: [])
+                let result = await ProviderPlatformOverride.runHome(as: .qishui) {
+                    async let scenes = try? ExtraPlatformRouter.shared.qishuiListeningScenes()
+                    async let charts = try? ExtraPlatformRouter.shared.toplists()
+                    async let radios = try? ExtraPlatformRouter.shared.qishuiDiscoveryRadios()
+                    return await (scenes ?? [], charts ?? [], radios ?? [])
+                }
+                guard !Task.isCancelled, generation == loadGeneration, activeRecommendPlatform == .qishui else { return }
+                let scenes = result.0.isEmpty ? QishuiListeningScene.preferences : result.0
+                updateQishuiRecommend(scenes: scenes, toplists: result.1, radios: result.2)
+
+            case .kugou:
+                let data = try? await ProviderPlatformOverride.runHome(as: .kugou) {
+                    try await ExtraPlatformRouter.shared.kugouHomeDiscovery()
+                }
+                guard !Task.isCancelled, generation == loadGeneration, activeRecommendPlatform == .kugou else { return }
+                updateKugouRecommend(data)
+
+            case .bodian:
+                let data = try? await ProviderPlatformOverride.runHome(as: .bodian) {
+                    try await ExtraPlatformRouter.shared.bodianHomeDiscovery()
+                }
+                guard !Task.isCancelled, generation == loadGeneration, activeRecommendPlatform == .bodian else { return }
+                updateBodianRecommend(data)
+            }
+        }
+    }
+
+    private func loadCuratedTab(for platform: MusicPlatform) {
+        curatedLoadTask?.cancel()
+        curatedTab?.emptyViewTitleVariants = [String(localized: "正在加载精选…")]
+        curatedTab?.updateSections([])
+        let generation = loadGeneration
+        curatedLoadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            switch platform {
+            case .netease:
+                let next = content.copyForReload()
+                async let c: Void = next.fetchCuratedPlaylists()
+                async let o: Void = next.fetchOfficialPlaylists()
+                async let ch: Void = next.fetchChinesePlaylists()
+                async let t: Void = next.fetchToplists()
+                _ = await (c, o, ch, t)
+                guard !Task.isCancelled, generation == loadGeneration, activeCuratedPlatform == .netease else { return }
+                content = next
+                updateCuratedTab()
+
+            case .qq:
+                let qq = QQMusicAuth.shared
+                if let cached = qq.cachedHomeData(), !cached.charts.isEmpty {
+                    updateQQCurated(charts: cached.charts)
+                }
+                let home = await qq.fetchHomeData()
+                guard !Task.isCancelled, generation == loadGeneration, activeCuratedPlatform == .qq else { return }
+                updateQQCurated(charts: home.charts)
+
+            case .qishui:
+                let result = await ProviderPlatformOverride.runHome(as: .qishui) {
+                    async let playlists = try? ExtraPlatformRouter.shared.qishuiDiscoveryPlaylists(excluding: [])
+                    async let charts = try? ExtraPlatformRouter.shared.toplists()
+                    return await (playlists?.playlists ?? [], charts ?? [])
+                }
+                guard !Task.isCancelled, generation == loadGeneration, activeCuratedPlatform == .qishui else { return }
+                updateExtraCurated(playlists: result.0, toplists: result.1, platform: .qishui)
+
+            case .kugou:
+                let result = await ProviderPlatformOverride.runHome(as: .kugou) {
+                    async let playlists = try? ExtraPlatformRouter.shared.kugouExplorePlaylists(sort: .recommended)
+                    async let charts = try? ExtraPlatformRouter.shared.toplists()
+                    return await (playlists ?? [], charts ?? [])
+                }
+                guard !Task.isCancelled, generation == loadGeneration, activeCuratedPlatform == .kugou else { return }
+                updateExtraCurated(playlists: result.0, toplists: result.1, platform: .kugou)
+
+            case .bodian:
+                let result = await ProviderPlatformOverride.runHome(as: .bodian) {
+                    async let playlists = try? ExtraPlatformRouter.shared.bodianExplorePlaylists(category: "推荐")
+                    async let charts = try? ExtraPlatformRouter.shared.toplists()
+                    return await (playlists?.playlists ?? [], charts ?? [])
+                }
+                guard !Task.isCancelled, generation == loadGeneration, activeCuratedPlatform == .bodian else { return }
+                updateExtraCurated(playlists: result.0, toplists: result.1, platform: .bodian)
+            }
+        }
+    }
+
+    private func updateQishuiRecommend(scenes: [QishuiListeningScene], toplists: [ToplistItem], radios: [PlaylistSummary]) {
+        guard let recommendTab else { return }
+        var sections: [CPListSection] = []
+        if !scenes.isEmpty {
+            let modeItems = scenes.prefix(40).map { scene -> CPListItem in
+                let item = CPListItem(text: scene.title, detailText: nil)
+                item.accessoryType = .none
+                item.setImage(UIImage(systemName: "waveform.circle.fill"))
+                item.handler = { _, completion in
+                    PlayerService.shared.startFM(platform: .qishui, scene: scene)
+                    completion()
+                }
+                return item
+            }
+            sections.append(CPListSection(items: modeItems, header: String(localized: "听歌模式"), sectionIndexTitle: nil))
+        }
+        if !toplists.isEmpty {
+            let chartItems = toplists.prefix(20).map { chart -> CPListItem in
+                let item = CPListItem(text: chart.name, detailText: chart.updateFrequency)
+                item.accessoryType = .none
+                item.handler = { [weak self] _, completion in
+                    self?.pushExtraPlaylist(id: chart.id, title: chart.name, platform: .qishui)
+                    completion()
+                }
+                CarPlayTemplateFactory.fillArtwork(item, from: chart.coverImgUrl)
+                return item
+            }
+            sections.append(CPListSection(items: chartItems, header: String(localized: "排行榜"), sectionIndexTitle: nil))
+        }
+        if !radios.isEmpty {
+            let radioItems = radios.prefix(20).map { radio -> CPListItem in
+                let item = CPListItem(text: radio.name, detailText: nil)
+                item.accessoryType = .none
+                item.handler = { [weak self] _, completion in
+                    self?.pushExtraPlaylist(id: radio.id, title: radio.name, platform: .qishui)
+                    completion()
+                }
+                CarPlayTemplateFactory.fillArtwork(item, from: radio.coverURL)
+                return item
+            }
+            sections.append(CPListSection(items: radioItems, header: String(localized: "推荐电台"), sectionIndexTitle: nil))
+        }
+        recommendTab.emptyViewTitleVariants = [String(localized: "暂无推荐")]
+        recommendTab.updateSections(sections)
+    }
+
+    private func updateKugouRecommend(_ data: ExtraPlatformRouter.KugouHomeData?) {
+        guard let recommendTab else { return }
+        var sections: [CPListSection] = []
+        if let data {
+            if !data.playlists.isEmpty {
+                let items = data.playlists.prefix(24).map { pl -> CPListItem in
+                    let item = CPListItem(text: pl.name, detailText: nil)
+                    item.handler = { [weak self] _, done in
+                        self?.pushExtraPlaylist(id: pl.id, title: pl.name, platform: .kugou)
+                        done()
+                    }
+                    CarPlayTemplateFactory.fillArtwork(item, from: pl.coverURL)
+                    return item
+                }
+                sections.append(CPListSection(items: items, header: String(localized: "推荐歌单"), sectionIndexTitle: nil))
+            }
+            if !data.toplists.isEmpty {
+                let items = data.toplists.prefix(15).map { chart -> CPListItem in
+                    let item = CPListItem(text: chart.name, detailText: chart.updateFrequency)
+                    item.handler = { [weak self] _, done in
+                        self?.pushExtraPlaylist(id: chart.id, title: chart.name, platform: .kugou)
+                        done()
+                    }
+                    CarPlayTemplateFactory.fillArtwork(item, from: chart.coverImgUrl)
+                    return item
+                }
+                sections.append(CPListSection(items: items, header: String(localized: "排行榜"), sectionIndexTitle: nil))
+            }
+        }
+        recommendTab.emptyViewTitleVariants = [String(localized: "暂无推荐")]
+        recommendTab.updateSections(sections)
+    }
+
+    private func updateBodianRecommend(_ data: ExtraPlatformRouter.BodianHomeData?) {
+        guard let recommendTab else { return }
+        var sections: [CPListSection] = []
+        if let data {
+            let lists = data.personalPlaylists + data.treasurePlaylists + data.themePlaylists
+            if !lists.isEmpty {
+                let items = lists.prefix(24).map { pl -> CPListItem in
+                    let item = CPListItem(text: pl.name, detailText: nil)
+                    item.handler = { [weak self] _, done in
+                        self?.pushExtraPlaylist(id: pl.id, title: pl.name, platform: .bodian)
+                        done()
+                    }
+                    CarPlayTemplateFactory.fillArtwork(item, from: pl.coverURL)
+                    return item
+                }
+                sections.append(CPListSection(items: items, header: String(localized: "推荐歌单"), sectionIndexTitle: nil))
+            }
+            if !data.toplists.isEmpty {
+                let items = data.toplists.prefix(15).map { chart -> CPListItem in
+                    let item = CPListItem(text: chart.name, detailText: chart.updateFrequency)
+                    item.handler = { [weak self] _, done in
+                        self?.pushExtraPlaylist(id: chart.id, title: chart.name, platform: .bodian)
+                        done()
+                    }
+                    CarPlayTemplateFactory.fillArtwork(item, from: chart.coverImgUrl)
+                    return item
+                }
+                sections.append(CPListSection(items: items, header: String(localized: "排行榜"), sectionIndexTitle: nil))
+            }
+        }
+        recommendTab.emptyViewTitleVariants = [String(localized: "暂无推荐")]
+        recommendTab.updateSections(sections)
+    }
+
+    private func updateExtraCurated(playlists: [PlaylistSummary], toplists: [ToplistItem], platform: MusicPlatform) {
+        guard let curatedTab else { return }
+        var sections: [CPListSection] = []
+        if !playlists.isEmpty {
+            let items = playlists.prefix(30).map { pl -> CPListItem in
+                let item = CPListItem(text: pl.name, detailText: nil)
+                item.handler = { [weak self] _, done in
+                    self?.pushExtraPlaylist(id: pl.id, title: pl.name, platform: platform)
+                    done()
+                }
+                CarPlayTemplateFactory.fillArtwork(item, from: pl.coverURL)
+                return item
+            }
+            sections.append(CPListSection(items: items, header: String(localized: "精选歌单"), sectionIndexTitle: nil))
+        }
+        if !toplists.isEmpty {
+            let items = toplists.prefix(20).map { chart -> CPListItem in
+                let item = CPListItem(text: chart.name, detailText: chart.updateFrequency)
+                item.handler = { [weak self] _, done in
+                    self?.pushExtraPlaylist(id: chart.id, title: chart.name, platform: platform)
+                    done()
+                }
+                CarPlayTemplateFactory.fillArtwork(item, from: chart.coverImgUrl)
+                return item
+            }
+            sections.append(CPListSection(items: items, header: String(localized: "排行榜"), sectionIndexTitle: nil))
+        }
+        curatedTab.emptyViewTitleVariants = [String(localized: "暂无精选歌单")]
+        curatedTab.updateSections(sections)
+    }
+
+    private func pushExtraPlaylist(id: Int, title: String, platform: MusicPlatform) {
+        pushTracks(title: title, load: {
+            try? await ProviderPlatformOverride.run(as: platform) {
+                try await ExtraPlatformRouter.shared.playlistDetail(id: id, sourcePlatform: platform).playlist.tracks ?? []
+            }
+        }, context: .playlist(id: id, name: title))
     }
 
     // MARK: - Now Playing button configuration
@@ -508,11 +891,24 @@ public final class CarPlayConnector: NSObject {
     }
 
     private func nowPlayingGlyph(_ systemName: String, active: Bool) -> UIImage {
-        let config = UIImage.SymbolConfiguration(pointSize: 18, weight: active ? .bold : .regular)
+        let config = UIImage.SymbolConfiguration(pointSize: 26, weight: active ? .bold : .semibold, scale: .large)
         let tint: UIColor = active ? .systemRed : .white
-        return UIImage(systemName: systemName, withConfiguration: config)?
+        let traits = carWindow?.traitCollection
+        let symbol = (traits.flatMap { UIImage(systemName: systemName, compatibleWith: $0)?.applyingSymbolConfiguration(config) }
+            ?? UIImage(systemName: systemName, withConfiguration: config))?
             .withTintColor(tint, renderingMode: .alwaysOriginal)
-            ?? UIImage()
+        guard let symbol else { return UIImage() }
+        let canvas = CGSize(width: 28, height: 28)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = carWindow?.screen.scale ?? UIScreen.main.scale
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: canvas, format: format)
+        return renderer.image { _ in
+            let ratio = min(canvas.width / max(1, symbol.size.width), canvas.height / max(1, symbol.size.height))
+            let drawSize = CGSize(width: symbol.size.width * ratio, height: symbol.size.height * ratio)
+            let origin = CGPoint(x: (canvas.width - drawSize.width) / 2, y: (canvas.height - drawSize.height) / 2)
+            symbol.draw(in: CGRect(origin: origin, size: drawSize))
+        }.withRenderingMode(.alwaysOriginal)
     }
 
     // MARK: - Now Playing navigation
@@ -637,27 +1033,23 @@ public final class CarPlayConnector: NSObject {
                 guard !Task.isCancelled, generation == loadGeneration, qq.uin == uin else { return }
                 updateLibraryTab()
                 updateFMTab()
-                if let cached = qq.cachedHomeData() {
-                    updateQQHome(playlists: cached.playlists, charts: cached.charts)
-                }
-                guard !DownloadManager.shared.network.isKnown || DownloadManager.shared.network.connected else { return }
-                let home = await qq.fetchHomeData()
-                guard !Task.isCancelled, generation == loadGeneration, qq.uin == uin else { return }
-                updateQQHome(playlists: home.playlists, charts: home.charts)
-                return
+            } else if AccountStore.shared.activePlatform == .netease {
+                let nextContent = content.copyForReload()
+                let loggedIn = AccountStore.shared.isLoggedIn
+                await loadAllTabs(into: nextContent, loggedIn: loggedIn)
+                guard !Task.isCancelled,
+                      generation == loadGeneration,
+                      interfaceController != nil else { return }
+                content = nextContent
+                updateFMTab()
+                updateLibraryTab()
+            } else {
+                updateFMTab()
+                updateLibraryTab()
             }
-            let nextContent = content.copyForReload()
-            let loggedIn = AccountStore.shared.isLoggedIn
-            await loadAllTabs(into: nextContent, loggedIn: loggedIn)
-            guard !Task.isCancelled,
-                  generation == loadGeneration,
-                  interfaceController != nil else { return }
-
-            content = nextContent
-            updateRecommendTab()
-            updateCuratedTab()
-            updateFMTab()
-            updateLibraryTab()
+            updatePlatformSwitchButtons()
+            loadRecommendTab(for: activeRecommendPlatform)
+            loadCuratedTab(for: activeCuratedPlatform)
         }
     }
 
@@ -894,26 +1286,36 @@ public final class CarPlayConnector: NSObject {
         }
     }
 
-    private func updateQQHome(playlists: [QQMusicAuth.PlaylistSummary], charts: [QQMusicAuth.PlaylistSummary]) {
-        func sections(_ lists: [QQMusicAuth.PlaylistSummary], charts: Bool) -> [CPListSection] {
-            let items = lists.prefix(40).map { list in
-                let item = CPListItem(text: list.name, detailText: nil)
-                CarPlayTemplateFactory.fillArtwork(item, from: list.coverURL)
-                item.handler = { [weak self] _, done in
-                    self?.pushTracks(title: list.name, load: {
-                        if charts { return try? await QQMusicAuth.shared.fetchToplistDetail(topId: list.id).tracks }
-                        return try? await QQMusicAuth.shared.fetchPlaylistDetail(dissid: list.id, publicRead: true).tracks
-                    }, context: .playlist(id: 0, name: list.name))
-                    done()
-                }
-                return item
+    private func updateQQRecommend(playlists: [QQMusicAuth.PlaylistSummary]) {
+        let items = playlists.prefix(40).map { list in
+            let item = CPListItem(text: list.name, detailText: nil)
+            CarPlayTemplateFactory.fillArtwork(item, from: list.coverURL)
+            item.handler = { [weak self] _, done in
+                self?.pushTracks(title: list.name, load: {
+                    try? await QQMusicAuth.shared.fetchPlaylistDetail(dissid: list.id, publicRead: true).tracks
+                }, context: .playlist(id: 0, name: list.name))
+                done()
             }
-            return items.isEmpty ? [] : [CPListSection(items: items)]
+            return item
         }
         recommendTab?.emptyViewTitleVariants = ["暂无推荐"]
+        recommendTab?.updateSections(items.isEmpty ? [] : [CPListSection(items: items)])
+    }
+
+    private func updateQQCurated(charts: [QQMusicAuth.PlaylistSummary]) {
+        let items = charts.prefix(40).map { list in
+            let item = CPListItem(text: list.name, detailText: nil)
+            CarPlayTemplateFactory.fillArtwork(item, from: list.coverURL)
+            item.handler = { [weak self] _, done in
+                self?.pushTracks(title: list.name, load: {
+                    try? await QQMusicAuth.shared.fetchToplistDetail(topId: list.id).tracks
+                }, context: .playlist(id: 0, name: list.name))
+                done()
+            }
+            return item
+        }
         curatedTab?.emptyViewTitleVariants = ["暂无排行榜"]
-        recommendTab?.updateSections(sections(playlists, charts: false))
-        curatedTab?.updateSections(sections(charts, charts: true))
+        curatedTab?.updateSections(items.isEmpty ? [] : [CPListSection(items: items)])
     }
 
     /// Refreshes the Library tab: pulls `userPlaylists` from `AccountStore` and renders 3 sections.
@@ -1092,15 +1494,19 @@ public final class CarPlayConnector: NSObject {
 
     // MARK: - Login-state rebuild
 
-    /// When the account changes, rebuild all tab data (forces a full cache refresh).
+    /// When the account changes, refresh all tabs in-place without replacing the root CPTabBarTemplate
+    /// (calling setRootTemplate repeatedly or while backgrounded / on NowPlaying can cause a blank CarPlay screen).
     private func rebuildAllTabs() {
-        guard let controller = interfaceController else { return }
+        guard interfaceController != nil else { return }
+        dismissCustomNowPlayingOverlay()
         content = CarPlayContentStore()
         playbackQueueTemplate = nil
-        let root = makeRootTemplate()
-        tabBar = root
-        controller.setRootTemplate(root, animated: false, completion: nil)
+        recommendPlatform = nil
+        curatedPlatform = nil
+        updatePlatformSwitchButtons()
         updateLibraryTab()
+        updateFMTab()
+        refreshNowPlayingButtons()
         scheduleFullReload(bootstrapIfNeeded: false)
     }
 

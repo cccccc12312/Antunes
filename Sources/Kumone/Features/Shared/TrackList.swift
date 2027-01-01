@@ -726,14 +726,18 @@ struct PlaylistSelectionBar<ID: Hashable>: View {
     let toggleSelectAll: () -> Void
     let downloadSelection: () -> Void
     let likeSelection: () -> Void
+    var deleteSelection: (() -> Void)? = nil
     @State private var addSelectionToPlaylist = false
+    @State private var confirmDelete = false
 
     private func selectionAction(_ symbol: String, _ label: String,
                                  enabled: Bool = true,
+                                 destructive: Bool = false,
                                  action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 17))
+                .foregroundStyle(destructive && enabled ? Color.red : Color.primary)
                 .frame(width: 38, height: 38)
                 .background(.primary.opacity(0.06), in: Circle())
                 .opacity(enabled ? 1 : 0.35)
@@ -745,7 +749,7 @@ struct PlaylistSelectionBar<ID: Hashable>: View {
     }
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Text("已选 \(selectedIDs.count) 首")
                 .font(.system(size: 13, weight: .medium))
                 .lineLimit(1)
@@ -756,6 +760,11 @@ struct PlaylistSelectionBar<ID: Hashable>: View {
             selectionAction("heart", "收藏所选", enabled: !selectedIDs.isEmpty) { likeSelection() }
             selectionAction("text.badge.plus", "添加到歌单", enabled: !selectedIDs.isEmpty) {
                 addSelectionToPlaylist = true
+            }
+            if deleteSelection != nil {
+                selectionAction("trash", "删除所选", enabled: !selectedIDs.isEmpty, destructive: true) {
+                    confirmDelete = true
+                }
             }
             Button("完成") {
                 withAnimation(AppAnimation.standard) {
@@ -770,6 +779,16 @@ struct PlaylistSelectionBar<ID: Hashable>: View {
         .padding(.vertical, 2)
         .addToPlaylistPicker(isPresented: $addSelectionToPlaylist) {
             AddToPlaylistSheet(tracks: selectedTrackList())
+        }
+        .confirmationDialog(
+            "确定从歌单中删除所选的 \(selectedIDs.count) 首歌曲？",
+            isPresented: $confirmDelete,
+            titleVisibility: .visible
+        ) {
+            Button("删除", role: .destructive) {
+                deleteSelection?()
+            }
+            Button("取消", role: .cancel) {}
         }
     }
 }
@@ -1949,7 +1968,7 @@ struct AddToPlaylistSheet: View {
             ToastCenter.shared.show(message)
             return
         }
-        let message = error.localizedDescription
+        let message = "\(error.localizedDescription)，请检查登录态是否过期"
         statusMessage = message
         ToastCenter.shared.show(message)
     }

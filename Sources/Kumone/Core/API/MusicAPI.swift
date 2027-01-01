@@ -566,6 +566,21 @@ enum MusicAPI {
         return try client.decoded(SongCommentsPage.self, from: data)
     }
 
+    static func neteaseHotComments(songID: Int, limit: Int = 20, offset: Int = 0,
+                                   using client: MusicClient = .shared) async throws -> SongCommentsPage {
+        guard songID > 0 else {
+            throw MusicAPIError.business(code: 400, message: String(localized: "无法识别这首歌曲"))
+        }
+        let data = try await client.eapi("/v1/resource/hotcomments/\(songCommentThread(songID: songID))",
+                                         ["limit": limit, "offset": offset])
+        let page = try client.decoded(SongCommentsPage.self, from: data)
+        if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let hasMore = json["hasMore"] as? Bool {
+            return SongCommentsPage(hot: page.hot, latest: [], total: page.total, more: hasMore)
+        }
+        return SongCommentsPage(hot: page.hot, latest: [], total: page.total, more: page.more || page.hot.count >= limit)
+    }
+
     /// Likes a comment for the signed-in listener, or takes the like back.
     static func likeComment(threadID: String, commentID: Int, like: Bool,
                             using client: MusicClient = .shared) async throws {

@@ -1058,9 +1058,7 @@ struct SearchView: View {
 
     private func qqArtistCards(_ items: ArraySlice<QQMusicAuth.ArtistSummary>) -> some View {
         ForEach(items) { artist in
-            NavigationLink {
-                QQArtistDetailView(artist: artist)
-            } label: {
+            NavigationLink(value: Destination.qqTrackArtist(ArtistRef(id: Int(artist.id) ?? 0, name: artist.name, qqMid: artist.mid))) {
                 VStack(spacing: 10) {
                     CachedAsyncImage(url: URL(string: artist.coverURL))
                         .frame(width: 128, height: 128)
@@ -1108,12 +1106,15 @@ struct SearchView: View {
 
     private func aggArtistCards(_ items: ArraySlice<AggregatedArtist>) -> some View {
         ForEach(items) { artist in
-            NavigationLink {
+            let destination: Destination = {
                 switch artist {
-                case .qq(let q): QQArtistDetailView(artist: q)
-                case .standard(let s, _): ArtistDetailView(artistID: s.id)
+                case .qq(let q):
+                    return .qqTrackArtist(ArtistRef(id: Int(q.id) ?? 0, name: q.name, qqMid: q.mid))
+                case .standard(let s, _):
+                    return .artist(s.id)
                 }
-            } label: {
+            }()
+            NavigationLink(value: destination) {
                 VStack(spacing: 8) {
                     CachedAsyncImage(url: artist.coverURL)
                         .frame(width: 128, height: 128)
@@ -1171,9 +1172,7 @@ struct SearchView: View {
 
     private func artistCards(_ items: ArraySlice<ArtistSummary>) -> some View {
         ForEach(items) { artist in
-            NavigationLink {
-                ArtistDetailView(artistID: artist.id)
-            } label: {
+            NavigationLink(value: Destination.artist(artist.id)) {
                 VStack(spacing: 10) {
                     CachedAsyncImage(url: artist.picUrl?.resizedImageURL(256))
                         .frame(width: 128, height: 128)

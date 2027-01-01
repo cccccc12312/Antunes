@@ -893,6 +893,8 @@ private struct AppleMusicLyricRow: View, Equatable {
     @Environment(\.colorSchemeContrast) private var contrast
     @ObservedObject private var style = AppleLyricStyle.shared
     @State private var rowPosition = 0.5
+    @ObservedObject private var cursor = PlayerService.shared.lyricsCursor
+    @State private var isPlaying = PlayerService.shared.isPlaying
     private var rowInk: Color {
         let base = ink ?? .white
         guard style.playerCustomInk else { return base }
@@ -959,10 +961,25 @@ private struct AppleMusicLyricRow: View, Equatable {
                 romanization
                 // Keep the typesetting constant and animate a transform instead
                 // of changing the font size: wrapping stays stable on line changes.
-                LyricMainText(
-                    line: line, isActive: isActive, size: fontSize, weight: .bold,
-                    verbatim: settings.verbatimLyrics, inactiveOpacity: 1, alignment: style.lyricsAlignment.nsTextAlignment, highlightColor: rowInk, followsLyricsScale: false, followsCustomColor: false, isPlayerPage: false
-                )
+                Group {
+                    if isActive, settings.verbatimLyrics, let words = line.words, !words.isEmpty {
+                        AMKaraokeLyricLine(
+                            line: line,
+                            words: words,
+                            size: fontSize,
+                            weight: .bold,
+                            color: rowInk,
+                            alignment: style.lyricsAlignment.nsTextAlignment,
+                            revision: cursor.seekRevision,
+                            playing: isPlaying
+                        )
+                    } else {
+                        LyricMainText(
+                            line: line, isActive: isActive, size: fontSize, weight: .bold,
+                            verbatim: settings.verbatimLyrics, inactiveOpacity: 1, alignment: style.lyricsAlignment.nsTextAlignment, highlightColor: rowInk, followsLyricsScale: false, followsCustomColor: false, isPlayerPage: false
+                        )
+                    }
+                }
                 .background {
                     if isActive { LyricOriginalMarker(anchor: originalAnchor, lineID: line.id) }
                 }
@@ -999,6 +1016,7 @@ private struct AppleMusicLyricRow: View, Equatable {
         .accessibilityAddTraits(isActive ? [.isSelected] : [])
         .accessibilityHint("跳转到这句歌词")
         .animation(reduceMotion ? nil : .easeOut(duration: 0.35), value: isBrowsing)
+        .onReceive(PlayerService.shared.$isPlaying) { isPlaying = $0 }
     }
 }
 

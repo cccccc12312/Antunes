@@ -1365,7 +1365,28 @@ struct PlaylistDetailView: View {
     private func selectionBar(_ detail: PlaylistDetail) -> some View {
         PlaylistSelectionBar(isSelecting: $isSelecting, selectedIDs: $selectedIDs,
                              selectedTrackList: { selectedTrackList }, toggleSelectAll: toggleSelectAll,
-                             downloadSelection: { downloadSelection(detail) }, likeSelection: likeSelection)
+                             downloadSelection: { downloadSelection(detail) }, likeSelection: likeSelection,
+                             deleteSelection: isOwnPlaylist ? { deleteSelection(detail) } : nil)
+    }
+
+    private func deleteSelection(_ detail: PlaylistDetail) {
+        let tracks = selectedTrackList
+        guard !tracks.isEmpty else { return }
+        let ids = tracks.map(\.id)
+        let idSet = Set(ids)
+        Task {
+            do {
+                try await MusicAPI.playlistTracks(op: "del", playlistID: playlistID, trackIDs: ids)
+                model.tracks.removeAll { idSet.contains($0.id) }
+                withAnimation(AppAnimation.standard) {
+                    selectedIDs = []
+                    isSelecting = false
+                }
+                ToastCenter.shared.show(String(localized: "已删除 \(ids.count) 首"))
+            } catch {
+                ToastCenter.shared.show("\(error.localizedDescription)，请检查登录态是否过期")
+            }
+        }
     }
 
     private var selectedTrackList: [Track] {

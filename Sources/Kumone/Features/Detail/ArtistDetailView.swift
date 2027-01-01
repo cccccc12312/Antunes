@@ -17,6 +17,7 @@ struct ArtistDetailView: View {
     @State private var showAllSongs = false
     @State private var hasMoreSongs = true
     @State private var isLoadingAllSongs = false
+    @State private var currentPlatform: MusicPlatform = .netease
 
     private var player: PlayerService { PlayerService.shared }
     @EnvironmentObject private var account: AccountStore
@@ -190,6 +191,12 @@ struct ArtistDetailView: View {
                                     Label("在热门单曲内查找", systemImage: "magnifyingglass")
                                 }
                             }
+                            GlassToolbarItem {
+                                ArtistPlatformSwitchMenu(
+                                    artistName: artist.name,
+                                    currentPlatform: currentPlatform
+                                )
+                            }
                         }
                     }
                 } else if isLoading {
@@ -331,6 +338,7 @@ struct ArtistDetailView: View {
         showAllSongs = false
         hasMoreSongs = true
         isLoadingAllSongs = false
+        currentPlatform = await ExtraPlatformRouter.shared.artistPlatform(artistID) ?? .netease
         do {
             let response = try await MusicAPI.artist(id: artistID)
             artist = response.artist
@@ -577,5 +585,102 @@ struct ArtistDetailView: View {
         }
         .padding(.horizontal, isCompact ? 16 : Theme.Layout.contentInset)
         .padding(.top, isCompact ? 12 : 16)
+    }
+}
+
+/// 歌手页右上角「切换平台」菜单：支持在汽水、网易云、QQ、酷狗、波点之间按歌手名快速切换。
+struct ArtistPlatformSwitchMenu: View {
+    let artistName: String
+    let currentPlatform: MusicPlatform
+    @Environment(\.openDestination) private var openDestination
+    @Environment(\.replaceDestination) private var replaceDestination
+    @State private var switching = false
+
+    private func navigateReplacing(_ destination: Destination) {
+        if let replaceDestination {
+            replaceDestination(destination)
+        } else {
+            openDestination(destination)
+        }
+    }
+
+    private static let orderedPlatforms: [MusicPlatform] = [
+        .qishui, .netease, .qq, .kugou, .bodian
+    ]
+
+    var body: some View {
+        Menu {
+            Section("切换平台") {
+                ForEach(Self.orderedPlatforms) { platform in
+                    Button {
+                        guard platform != currentPlatform, !switching else { return }
+                        Task { await switchTo(platform) }
+                    } label: {
+                        if platform == currentPlatform {
+                            Label(platform.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(platform.displayName)
+                        }
+                    }
+                }
+            }
+        } label: {
+            if switching {
+                ProgressView()
+                    .controlSize(.small)
+            } else {
+                Label("切换平台", systemImage: "arrow.triangle.2.circlepath")
+            }
+        }
+        .accessibilityLabel("切换平台")
+    }
+
+    @MainActor
+    private func switchTo(_ target: MusicPlatform) async {
+        let trimmed = artistName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        switching = true
+        defer { switching = false }
+        let normalizedTarget = trimmed.lowercased()
+
+        switch target {
+        case .qq:
+            let hits = await QQMusicAuth.shared.searchArtists(query: trimmed, limit: 10)
+            let picked = hits.first { $0.name.lowercased() == normalizedTarget && !$0.mid.isEmpty }
+                ?? hits.first { !$0.mid.isEmpty }
+            guard let picked else {
+                ToastCenter.shared.show("在\(target.displayName)未找到歌手「\(trimmed)」")
+                return
+            }
+            navigateReplacing(.qqTrackArtist(ArtistRef(id: Int(picked.id) ?? 0, name: picked.name, qqMid: picked.mid)))
+
+        case .netease:
+            do {
+                let res = try await MusicAPI.search(trimmed, type: .artists, limit: 10, useActivePlatform: false)
+                let hits = res.artists ?? []
+                let picked = hits.first { $0.name.lowercased() == normalizedTarget } ?? hits.first
+                guard let picked else {
+                    ToastCenter.shared.show("在\(target.displayName)未找到歌手「\(trimmed)」")
+                    return
+                }
+                navigateReplacing(.artist(picked.id))
+            } catch {
+                ToastCenter.shared.show("切换\(target.displayName)失败：\(error.localizedDescription)")
+            }
+
+        case .qishui, .kugou, .bodian:
+            do {
+                let res = try await ExtraPlatformRouter.shared.search(trimmed, type: .artists, limit: 10, offset: 0, platform: target)
+                let hits = res.artists ?? []
+                let picked = hits.first { $0.name.lowercased() == normalizedTarget } ?? hits.first
+                guard let picked else {
+                    ToastCenter.shared.show("在\(target.displayName)未找到歌手「\(trimmed)」")
+                    return
+                }
+                navigateReplacing(.artist(picked.id))
+            } catch {
+                ToastCenter.shared.show("切换\(target.displayName)失败：\(error.localizedDescription)")
+            }
+        }
     }
 }

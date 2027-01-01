@@ -230,9 +230,7 @@ struct QQHomeView: View {
                 if columns != .left, showsHomeSection(HomeSupplement.topArtists.rawValue), !topArtists.isEmpty {
                     Shelf(title: "推荐歌手", rowHeight: Theme.Layout.artistShelfHeight) {
                         ForEach(topArtists) { artist in
-                            NavigationLink {
-                                QQArtistDetailView(artist: artist)
-                            } label: {
+                            NavigationLink(value: Destination.qqTrackArtist(ArtistRef(id: Int(artist.id) ?? 0, name: artist.name, qqMid: artist.mid))) {
                                 VStack(spacing: 8) {
                                     CachedAsyncImage(url: URL(string: artist.coverURL), animated: false)
                                         .frame(width: 112, height: 112)
@@ -720,6 +718,12 @@ struct QQArtistDetailView: View {
                         } label: {
                             Label("在热门歌曲内查找", systemImage: "magnifyingglass")
                         }
+                    }
+                    GlassToolbarItem {
+                        ArtistPlatformSwitchMenu(
+                            artistName: detail?.artist.name ?? artist.name,
+                            currentPlatform: .qq
+                        )
                     }
                 }
             }

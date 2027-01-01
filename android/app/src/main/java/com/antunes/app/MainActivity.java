@@ -70,6 +70,21 @@ public class MainActivity extends Activity {
     final BroadcastReceiver playback=new BroadcastReceiver(){public void onReceive(Context c,Intent i){emitState();}};
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);
+        // 启动时异步清理 6 小时前的残留临时文件
+        network.execute(() -> {
+            try {
+                File cacheDir = getCacheDir();
+                File[] files = cacheDir != null ? cacheDir.listFiles() : null;
+                if (files == null) return;
+                long cutoff = System.currentTimeMillis() - 6L * 3600 * 1000;
+                for (File f : files) {
+                    if (f.isFile() && f.getName().endsWith(".tmp") && f.lastModified() < cutoff) {
+                        //noinspection ResultOfMethodCallIgnored
+                        f.delete();
+                    }
+                }
+            } catch (Throwable ignored) {}
+        });
         try{
             api=MusicApi.shared(this);
             playbackSources=new PlaybackSources(this);
@@ -168,7 +183,7 @@ public class MainActivity extends Activity {
                 }
                 if(path.equals("/"))path="/index.html";
                 try{
-                    String mime=(path.endsWith(".js")||path.endsWith(".mjs"))?"text/javascript":path.endsWith(".css")?"text/css":path.endsWith(".png")?"image/png":path.endsWith(".txt")?"text/plain":"text/html";
+                    String mime=(path.endsWith(".js")||path.endsWith(".mjs"))?"text/javascript":path.endsWith(".css")?"text/css":path.endsWith(".svg")?"image/svg+xml":path.endsWith(".png")?"image/png":(path.endsWith(".jpg")||path.endsWith(".jpeg"))?"image/jpeg":path.endsWith(".webp")?"image/webp":path.endsWith(".txt")?"text/plain":"text/html";
                     Map<String,String> headers=Compat.mapOf("Access-Control-Allow-Origin","https://app.kumone.local");
                     // 调试包优先读 files/hot/ 下的同名文件：改完资源 adb push 进这个目录再刷新页面即生效，不必重装
                     File hot=new File(new File(getFilesDir(),"hot"),path.substring(1));
@@ -519,6 +534,29 @@ public class MainActivity extends Activity {
                     case "carLyrics":
                         CarBrowserService.updateLyrics(a);
                         break;
+                    case "lyriconLyrics":
+                        LyriconBridge.get(MainActivity.this).updateSong(a);
+                        break;
+                    case "toSimplified": {
+                        JSONArray arr = a.optJSONArray("lines");
+                        JSONArray out = new JSONArray();
+                        if (arr != null) {
+                            android.icu.text.Transliterator tr = null;
+                            if (Build.VERSION.SDK_INT >= 29) {
+                                try { tr = android.icu.text.Transliterator.getInstance("Traditional-Simplified"); } catch (Throwable ignored) {}
+                            }
+                            for (int i = 0; i < arr.length(); i++) {
+                                String s = arr.optString(i, "");
+                                if (tr != null && !s.isEmpty() && !containsJapaneseOrKorean(s)) {
+                                    out.put(tr.transliterate(s));
+                                } else {
+                                    out.put(s);
+                                }
+                            }
+                        }
+                        result = new JSONObject().put("lines", out);
+                        break;
+                    }
                     case "carLibrary":
                         CarBrowserService.updateLibrary(MainActivity.this,a);
                         break;
@@ -887,7 +925,7 @@ public class MainActivity extends Activity {
                     case "extraPlaylistDetail":result=extraAuth.fetchPlaylistDetail(a.getString("id"),a.optBoolean("isToplist",false),a.optString("listId",""),a.optString("specialId",""),a.optInt("sourceType",0),a.optString("platform",""));break;
                     case "extraLyric":result=extraAuth.fetchLyrics(a.optJSONObject("track"));break;
                     case "fallbackLyric":result=extraAuth.fetchFallbackLyrics(a.optJSONObject("track"),a.optString("source","auto"));break;
-                    case "extraComments":result=extraAuth.fetchComments(a.optJSONObject("track"));break;
+                    case "extraComments":result=extraAuth.fetchComments(a.optJSONObject("track"),a.optInt("page",0),a.optString("sort","both"));break;
                     case "extraCreatePlaylist":result=extraAuth.createPlaylist(a.optString("name",""),a.optBoolean("isPrivate",false));break;
                     case "extraDeletePlaylist":result=extraAuth.deletePlaylist(a.optJSONObject("playlist"));break;
                     case "extraRenamePlaylist":result=extraAuth.renamePlaylist(a.optJSONObject("playlist"),a.optString("name",""));break;
@@ -907,7 +945,7 @@ public class MainActivity extends Activity {
                     case "qqAlbumDetail":result=qqAuth.fetchAlbumDetail(a.getString("mid"));break;
                     case "qqArtistDetail":result=qqAuth.fetchArtistDetail(a.getString("mid"));break;
                     case "qqArtistSongs":result=qqAuth.fetchArtistSongs(a.getString("mid"),a.optInt("begin",0),a.optInt("number",100));break;
-                    case "qqComments":result=qqAuth.fetchComments(a.getLong("id"),a.optInt("page",0));break;
+                    case "qqComments":result=qqAuth.fetchComments(a.getLong("id"),a.optInt("page",0),a.optBoolean("hotOnly",false));break;
                     case "qqCreatePlaylist":result=qqAuth.createPlaylist(a.getString("name"));break;
                     case "qqDeletePlaylist":result=qqAuth.deletePlaylist(a.getInt("dirid"));break;
                     case "qqUpdatePlaylist":result=qqAuth.updatePlaylistInfo(a.getInt("dirid"),a.optString("name",""),a.optString("desc",""));break;
@@ -1018,6 +1056,22 @@ public class MainActivity extends Activity {
                     case "durationReportStats":
                         result = DurationReporter.reportedSummaries(MainActivity.this);
                         break;
+                    case "durationReportFlush": {
+                        DurationReporter dr = PlaybackService.current != null && PlaybackService.current.host.selected != null
+                                ? PlaybackService.current.host.selected.durationReporter : null;
+                        if (dr != null) {
+                            result = dr.manualRefreshAndFlushSync();
+                        } else {
+                            JSONObject fallback = new JSONObject();
+                            fallback.put("uploadedSegments", 0);
+                            fallback.put("uploadedSeconds", 0);
+                            fallback.put("remainingSegments", 0);
+                            fallback.put("remainingSeconds", 0);
+                            fallback.put("summaries", DurationReporter.reportedSummaries(MainActivity.this));
+                            result = fallback;
+                        }
+                        break;
+                    }
                     case "dlnaState":
                         result = DlnaCastService.get().snapshot(MainActivity.this);
                         break;
@@ -1058,6 +1112,8 @@ public class MainActivity extends Activity {
                     case "lyricStats":result=lyricStats();break;
                     case "clearSongCache":clearSongCache();break;
                     case "clearLyrics":clearLyrics();break;
+                    case "readCommentCache":result=readCommentCache(a.optString("key",""));break;
+                    case "writeCommentCache":writeCommentCache(a.optString("key",""),a.optString("data",""));break;
                     case "motionCover":{
                         JSONObject track=a.optJSONObject("track");
                         boolean cachedOnly=a.optBoolean("cachedOnly",false);
@@ -1449,12 +1505,47 @@ public class MainActivity extends Activity {
         return buckets;
     }
 
+    private File commentCacheFile(String key) throws Exception {
+        java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+        byte[] digest = md.digest((key == null ? "" : key).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        StringBuilder sb = new StringBuilder("comment_");
+        for (byte b : digest) sb.append(String.format("%02x", b));
+        sb.append(".json");
+        return new File(lyricsDir(), sb.toString());
+    }
+
+    synchronized Object readCommentCache(String key) {
+        if (key == null || key.isEmpty()) return JSONObject.NULL;
+        try {
+            File f = commentCacheFile(key);
+            if (!f.isFile()) return JSONObject.NULL;
+            byte[] data = java.nio.file.Files.readAllBytes(f.toPath());
+            return new JSONObject(new String(data, java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception ignored) {
+            return JSONObject.NULL;
+        }
+    }
+
+    synchronized void writeCommentCache(String key, String data) {
+        if (key == null || key.isEmpty() || data == null || data.isEmpty()) return;
+        try {
+            File f = commentCacheFile(key);
+            java.nio.file.Files.write(f.toPath(), data.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception ignored) {}
+    }
+
     synchronized JSONObject lyricStats()throws Exception{
-        File[] files=lyricsDir().listFiles((d,name)->name.endsWith(".txt"));long bytes=0;int count=0;
+        File[] files=lyricsDir().listFiles();long bytes=0;int count=0;
         if(files!=null)for(File f:files){
-            String id=f.getName().substring(0,f.getName().length()-4);
-            if(!f.isFile()||isDownloaded(id))continue;
-            bytes+=f.length();count++;
+            if(!f.isFile())continue;
+            String name=f.getName();
+            if(name.endsWith(".txt")){
+                String id=name.substring(0,name.length()-4);
+                if(isDownloaded(id))continue;
+                bytes+=f.length();count++;
+            }else if(name.startsWith("comment_")&&name.endsWith(".json")){
+                bytes+=f.length();count++;
+            }
         }
         return new JSONObject().put("count",count).put("bytes",bytes);
     }
@@ -1469,9 +1560,14 @@ public class MainActivity extends Activity {
     synchronized void clearLyrics(){
         File[] files=lyricsDir().listFiles();
         if(files!=null)for(File f:files){
-            String id=f.getName().endsWith(".txt")?f.getName().substring(0,f.getName().length()-4):"";
-            if(isDownloaded(id))continue;
-            f.delete();
+            String name=f.getName();
+            if(name.endsWith(".txt")){
+                String id=name.substring(0,name.length()-4);
+                if(isDownloaded(id))continue;
+                f.delete();
+            }else if(name.startsWith("comment_")&&name.endsWith(".json")){
+                f.delete();
+            }
         }
     }
     private final java.util.concurrent.atomic.AtomicLong downloadAccountRevision = new java.util.concurrent.atomic.AtomicLong();
@@ -1521,6 +1617,16 @@ public class MainActivity extends Activity {
             }
         }
         throw last != null ? last : new IOException("当前歌曲暂无完整音源");
+    }
+
+    private static boolean containsJapaneseOrKorean(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if ((c >= 0x3040 && c <= 0x30FF) || (c >= 0xAC00 && c <= 0xD7AF) || (c >= 0x1100 && c <= 0x11FF)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static final class TransferRejected extends IOException {

@@ -222,6 +222,7 @@ struct MainWindow: View {
         #endif
         .environment(\.openLogin, { showLogin = true })
         .environment(\.openDestination, openDestination)
+        .environment(\.replaceDestination, replaceDestination)
         #if os(macOS)
         .modifier(PlaybackLifecycle())
         #endif
@@ -362,6 +363,20 @@ struct MainWindow: View {
             if section != .search { previousNonSearchSection = section }
             #endif
             path = []
+        }
+    }
+
+    private func replaceDestination(_ destination: Destination) {
+        player.showNowPlaying = false
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            if path.last == destination { return }
+            if !path.isEmpty {
+                path[path.count - 1] = destination
+            } else {
+                path.append(destination)
+            }
         }
     }
 

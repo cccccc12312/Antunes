@@ -27,14 +27,88 @@ final class SongCommentsContent: ObservableObject {
     @Published private(set) var isLoadingMore = false
     /// Set when a later page failed; the comments already shown stay.
     @Published private(set) var loadMoreError: String?
+    @Published private(set) var hasMoreHot = false
+    @Published private(set) var isLoadingMoreHot = false
+    @Published private(set) var loadMoreHotError: String?
     @Published private(set) var unmatchedPlatformMessage: String?
     @Published private(set) var pendingLikes: Set<Int> = []
 
     private let client: MusicClient
     private var nextOffset = 0
+    private var nextHotOffset = 0
+    private var hotIDs: Set<Int> = []
     private var latestIDs: Set<Int> = []
     private var matchedSongIDByPlatform: [MusicPlatform: Int] = [:]
     private var loadGeneration = UUID()
+
+    private struct CachedCommentItem: Codable {
+        let id: Int
+        let userID: Int
+        let nickname: String
+        let avatarURL: String?
+        let content: String
+        let time: TimeInterval?
+        let likedCount: Int
+        let liked: Bool
+        let ipLocation: String?
+        let replyNickname: String?
+        let replyContent: String?
+
+        init(_ c: SongComment) {
+            id = c.id; userID = c.userID; nickname = c.nickname; avatarURL = c.avatarURL
+            content = c.content; time = c.time?.timeIntervalSince1970
+            likedCount = c.likedCount; liked = c.liked; ipLocation = c.ipLocation
+            replyNickname = c.reply?.nickname; replyContent = c.reply?.content
+        }
+
+        var comment: SongComment {
+            SongComment(
+                id: id, userID: userID, nickname: nickname, avatarURL: avatarURL,
+                content: content, time: time.map { Date(timeIntervalSince1970: $0) },
+                likedCount: likedCount, liked: liked, ipLocation: ipLocation,
+                reply: replyNickname.map { SongComment.Reply(nickname: $0, content: replyContent) }
+            )
+        }
+    }
+
+    private struct CachedCommentsPayload: Codable {
+        let targetSongID: Int
+        let hot: [CachedCommentItem]
+        let latest: [CachedCommentItem]
+        let total: Int
+        let hasMore: Bool
+        let hasMoreHot: Bool
+        let savedAt: TimeInterval
+    }
+
+    private var cacheScope: String { AccountStore.shared.offlineScope ?? "guest" }
+
+    private func commentCacheKey(platform: MusicPlatform) -> String {
+        let titleKey = trackTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !titleKey.isEmpty {
+            let artistKey = trackArtistNames.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return "\(platform.rawValue):\(titleKey)|\(artistKey)"
+        }
+        return "\(platform.rawValue):id:\(songID)"
+    }
+
+    private func persistCache(platform: MusicPlatform, targetSongID: Int) {
+        let payload = CachedCommentsPayload(
+            targetSongID: targetSongID,
+            hot: hot.prefix(60).map(CachedCommentItem.init),
+            latest: latest.prefix(60).map(CachedCommentItem.init),
+            total: total,
+            hasMore: hasMore,
+            hasMoreHot: hasMoreHot,
+            savedAt: Date().timeIntervalSince1970
+        )
+        let key = commentCacheKey(platform: platform)
+        let scope = cacheScope
+        guard let data = try? JSONEncoder().encode(payload) else { return }
+        Task.detached(priority: .utility) {
+            try? await OfflineMetadataStore.shared.saveComments(data, key: key, scope: scope)
+        }
+    }
 
     convenience init(songID: Int, pageSize: Int = 20, client: MusicClient = .shared) {
         self.init(
@@ -93,12 +167,17 @@ final class SongCommentsContent: ObservableObject {
         selectedPlatform = platform
         hot = []
         latest = []
+        hotIDs = []
         latestIDs = []
         total = 0
         nextOffset = 0
+        nextHotOffset = 0
         hasMore = false
         isLoadingMore = false
         loadMoreError = nil
+        hasMoreHot = false
+        isLoadingMoreHot = false
+        loadMoreHotError = nil
         unmatchedPlatformMessage = nil
         await loadFirstPage(force: true)
     }
@@ -109,17 +188,48 @@ final class SongCommentsContent: ObservableObject {
         let gen = UUID()
         loadGeneration = gen
         let platform = selectedPlatform
-        phase = .loading
         loadMoreError = nil
+        loadMoreHotError = nil
         unmatchedPlatformMessage = nil
+
+        // 先尝试从「歌词/评论缓存」秒开展示，随后再静默刷新。
+        var showedCache = false
+        let key = commentCacheKey(platform: platform)
+        if let raw = await OfflineMetadataStore.shared.commentsData(key: key, scope: cacheScope),
+           let cached = try? JSONDecoder().decode(CachedCommentsPayload.self, from: raw) {
+            guard gen == loadGeneration, platform == selectedPlatform else { return }
+            matchedSongIDByPlatform[platform] = cached.targetSongID
+            var seenHot: Set<Int> = []
+            hot = cached.hot.map(\.comment).filter { seenHot.insert($0.id).inserted }
+            hotIDs = seenHot
+            var seenLatest: Set<Int> = []
+            latest = cached.latest.map(\.comment).filter { seenLatest.insert($0.id).inserted }
+            latestIDs = seenLatest
+            total = cached.total
+            nextOffset = latest.count
+            nextHotOffset = hot.count
+            hasMore = cached.hasMore
+            hasMoreHot = cached.hasMoreHot
+            phase = .loaded
+            showedCache = true
+            // 10 分钟内缓存直接复用，非强制刷新时不重复请求。
+            if !force && Date().timeIntervalSince1970 - cached.savedAt < 600 {
+                return
+            }
+        }
+        if !showedCache {
+            phase = .loading
+        }
         do {
             guard let targetID = try await resolveSongID(for: platform) else {
                 guard gen == loadGeneration, platform == selectedPlatform else { return }
                 hot = []
                 latest = []
+                hotIDs = []
                 latestIDs = []
                 total = 0
                 hasMore = false
+                hasMoreHot = false
                 unmatchedPlatformMessage = "未在\(platform.displayName)找到该歌曲"
                 phase = .loaded
                 return
@@ -127,21 +237,56 @@ final class SongCommentsContent: ObservableObject {
             guard gen == loadGeneration, platform == selectedPlatform else { return }
             let page = try await fetchCommentsPage(platform: platform, targetSongID: targetID, offset: 0)
             guard gen == loadGeneration, platform == selectedPlatform else { return }
-            var hotIDs: Set<Int> = []
+            hotIDs = []
             hot = page.hot.filter { hotIDs.insert($0.id).inserted }
             latestIDs = []
             latest = page.latest.filter { latestIDs.insert($0.id).inserted }
             total = page.total
-            nextOffset = pageSize
+            nextOffset = max(pageSize, latest.count)
+            nextHotOffset = hot.count
             hasMore = page.more && !page.latest.isEmpty
+            hasMoreHot = !hot.isEmpty && (page.total == 0 || hot.count < page.total)
             phase = .loaded
+            persistCache(platform: platform, targetSongID: targetID)
         } catch is CancellationError {
-            if gen == loadGeneration, platform == selectedPlatform {
+            if !showedCache, gen == loadGeneration, platform == selectedPlatform {
                 phase = .idle
             }
         } catch {
-            if gen == loadGeneration, platform == selectedPlatform {
+            if !showedCache, gen == loadGeneration, platform == selectedPlatform {
                 phase = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    /// Appends the next page of hot comments, skipping ones already shown.
+    func loadMoreHot() async {
+        guard phase == .loaded, hasMoreHot, !isLoadingMoreHot else { return }
+        let gen = loadGeneration
+        let platform = selectedPlatform
+        guard let targetID = matchedSongIDByPlatform[platform] else { return }
+        isLoadingMoreHot = true
+        loadMoreHotError = nil
+        defer {
+            if gen == loadGeneration, platform == selectedPlatform {
+                isLoadingMoreHot = false
+            }
+        }
+        do {
+            let page = try await fetchHotCommentsPage(platform: platform, targetSongID: targetID, offset: nextHotOffset)
+            guard gen == loadGeneration, platform == selectedPlatform else { return }
+            let incoming = page.hot.isEmpty ? page.latest : page.hot
+            let fresh = incoming.filter { hotIDs.insert($0.id).inserted }
+            hot.append(contentsOf: fresh)
+            if page.total > 0 { total = max(total, page.total) }
+            nextHotOffset += max(pageSize, incoming.count)
+            hasMoreHot = page.more && !fresh.isEmpty
+            persistCache(platform: platform, targetSongID: targetID)
+        } catch is CancellationError {
+            return
+        } catch {
+            if gen == loadGeneration, platform == selectedPlatform {
+                loadMoreHotError = error.localizedDescription
             }
         }
     }
@@ -168,6 +313,7 @@ final class SongCommentsContent: ObservableObject {
             nextOffset += pageSize
             // A page with nothing new would only be asked for again.
             hasMore = page.more && !fresh.isEmpty
+            persistCache(platform: platform, targetSongID: targetID)
         } catch is CancellationError {
             return
         } catch {
@@ -181,6 +327,8 @@ final class SongCommentsContent: ObservableObject {
     func retry() async {
         if case .failed = phase {
             await loadFirstPage(force: true)
+        } else if loadMoreHotError != nil {
+            await loadMoreHot()
         } else if loadMoreError != nil {
             await loadMore()
         }
@@ -218,6 +366,17 @@ final class SongCommentsContent: ObservableObject {
             return await QQMusicAuth.shared.fetchComments(songID: targetSongID, pagenum: offset / pageSize, pagesize: pageSize)
         case .kugou, .qishui, .bodian:
             return try await ExtraPlatformRouter.shared.songComments(songID: targetSongID, limit: pageSize, offset: offset)
+        }
+    }
+
+    private func fetchHotCommentsPage(platform: MusicPlatform, targetSongID: Int, offset: Int) async throws -> SongCommentsPage {
+        switch platform {
+        case .netease:
+            return try await MusicAPI.neteaseHotComments(songID: targetSongID, limit: pageSize, offset: offset, using: client)
+        case .qq:
+            return await QQMusicAuth.shared.fetchComments(songID: targetSongID, pagenum: max(1, offset / pageSize), pagesize: pageSize, hotOnly: true)
+        case .kugou, .qishui, .bodian:
+            return try await ExtraPlatformRouter.shared.songHotComments(songID: targetSongID, limit: pageSize, offset: offset)
         }
     }
 

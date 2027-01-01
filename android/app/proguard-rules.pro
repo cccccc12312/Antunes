@@ -15,6 +15,9 @@
 -keep class androidx.media3.extractor.ogg.** { *; }
 -keep class androidx.media3.extractor.wav.** { *; }
 
+# 显式保留 Lyricon 状态栏歌词 Provider SDK
+-keep class io.github.proify.lyricon.** { *; }
+
 # 忽略编译期注解缺失告警
 -dontwarn androidx.annotation.**
 -dontwarn com.google.errorprone.annotations.**

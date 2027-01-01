@@ -201,6 +201,7 @@ private struct IOSPlaybackWindow: View {
             .environment(\.openSearch, openSearch)
             .environment(\.closeSearch, closeSearch)
             .environment(\.openDestination, openDestination)
+            .environment(\.replaceDestination, replaceDestination)
             .modifier(PlaybackLifecycle())
             .onAppear {
                 applyStartupTab()
@@ -282,6 +283,7 @@ private struct IOSPlaybackWindow: View {
                 .preferredColorScheme(settings.appearance.colorScheme)
                 .environment(\.openLogin, { showLogin = true })
                 .environment(\.openDestination, openDestination)
+                .environment(\.replaceDestination, replaceDestination)
             }
             .sheet(isPresented: $showLogin) {
                 LoginSheet()
@@ -479,6 +481,7 @@ private struct IOSPlaybackWindow: View {
             .environmentObject(account)
             .environmentObject(settings)
             .environment(\.openDestination, openDestination)
+            .environment(\.replaceDestination, replaceDestination)
         }
         .background(InterfaceRotationTransition().allowsHitTesting(false))
         .modifier(NowPlayingLoginPresenter())
@@ -572,11 +575,11 @@ private struct IOSPlaybackWindow: View {
     @available(iOS 26.0, *)
     private var iOS26TabView: some View {
         let items = visibleTabItems
-        // 4.2 的独立圆钮由系统提供，位置跟随排序后的末项，播放条只放播放控件。
-        let trailing = items.count > 1 ? items.last?.tab : nil
+        // 不给任何板块 .search 角色：iOS 26 会把 search 角色的 tab
+        // 隔离成独立圆钮，与板块管理预览图的一体胶囊不一致。
         return TabView(selection: $selectedTab) {
             ForEach(items) { item in
-                Tab(value: item.tab, role: item.tab == trailing ? .search : nil) {
+                Tab(value: item.tab) {
                     tabStack(item.tab) {
                         switch item.tab {
                         case .home: HomeView()
@@ -1299,6 +1302,38 @@ private struct IOSPlaybackWindow: View {
             selectedTab = fallback
         } else {
             selectedTab = .library
+        }
+    }
+
+    private func replaceDestination(_ destination: Destination) {
+        player.showNowPlaying = false
+        pendingPlaylistPushTask?.cancel()
+        pendingPlaylistPushTask = nil
+        pendingDestination = nil
+        PreloadingDestinationStore.shared.clear()
+        lastCommittedDestination = destination
+        lastCommittedAt = Date()
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            if usesIPadSidebar {
+                if iPadPath.last == destination { return }
+                if !iPadPath.isEmpty {
+                    iPadPath[iPadPath.count - 1] = destination
+                } else {
+                    iPadPath.append(destination)
+                }
+                return
+            }
+            let path = binding(for: activeTab)
+            var destinations = path.wrappedValue
+            if destinations.last == destination { return }
+            if !destinations.isEmpty {
+                destinations[destinations.count - 1] = destination
+            } else {
+                destinations.append(destination)
+            }
+            path.wrappedValue = destinations
         }
     }
 
@@ -2444,76 +2479,130 @@ private struct MiniTrackArtwork: View {
     }
 }
 
-/// 每次触摸单独仲裁。拖动只在越过系统点击容差后接管，不屏蔽下一次轻点。
+/// 每次触摸单独仲裁：
+/// - 轻点直接通过 `.onTapGesture` 打开播放器，不再使用嵌套 `LongPressGesture.exclusively(before: TapGesture)`，
+///   彻底避免手势状态机偶发卡死导致「只能左右滑切歌、点不开播放器」。
+/// - 水平拖动时缓存相邻曲目预览，避免每帧触发重查；确认切歌时先以无主线程阻塞的弹簧动画
+///   把预览滑到 0 位，再在同一无动画事务中切换曲目并归零，消除松手归位掉帧。
 private struct MiniTrackGesture: ViewModifier {
     @EnvironmentObject private var player: PlayerService
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var offset: CGFloat
     let width: CGFloat
     @GestureState private var dragging = false
-    @State private var horizontal: Bool?
+    @State private var axis: Axis?
+    @State private var hasNextPreview = false
+    @State private var hasPrevPreview = false
     @State private var revision = 0
+    @State private var suppressTapUntil: CFTimeInterval = 0
+
+    private enum Axis { case horizontal, vertical }
 
     private func open() {
+        guard CACurrentMediaTime() >= suppressTapUntil else { return }
         guard !player.showNowPlaying else { return }
         AppTouchFeedback.perform()
         player.showNowPlaying = true
     }
 
     func body(content: Content) -> some View {
-        let tap = LongPressGesture(minimumDuration: 0.4).exclusively(before: TapGesture().onEnded { open() })
-        content.highPriorityGesture(drag.exclusively(before: tap))
+        content
+            .contentShape(Rectangle())
+            .onTapGesture { open() }
+            .gesture(drag)
             .accessibilityAction { open() }
             .onChange(of: dragging) { active in
-                if !active && horizontal != nil { horizontal = nil; settle() }
+                if !active && axis != nil {
+                    axis = nil
+                    settle()
+                }
             }
     }
 
     private func settle() {
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.21)) { offset = 0 }
+        if reduceMotion {
+            offset = 0
+        } else {
+            withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
+                offset = 0
+            }
+        }
     }
 
     private var drag: some Gesture {
-        DragGesture(minimumDistance: 10, coordinateSpace: .local)
+        DragGesture(minimumDistance: 12, coordinateSpace: .local)
             .updating($dragging) { _, active, _ in active = true }
             .onChanged { value in
                 let dx = value.translation.width
-                if horizontal == nil {
+                let dy = value.translation.height
+                if axis == nil {
                     revision &+= 1
-                    horizontal = abs(dx) > abs(value.translation.height) * 1.15
+                    if abs(dx) >= abs(dy) * 1.15 {
+                        axis = .horizontal
+                        hasNextPreview = player.nextPreviewTrack != nil || player.isFMMode || player.isStyleRadioMode
+                        hasPrevPreview = player.previousPreviewTrack != nil
+                    } else if abs(dy) > abs(dx) * 1.5 {
+                        axis = .vertical
+                    }
                 }
-                guard horizontal == true else { return }
-                let available = dx < 0 ? player.nextPreviewTrack != nil : player.previousPreviewTrack != nil
+                guard axis == .horizontal else { return }
+                let available = dx < 0 ? hasNextPreview : hasPrevPreview
                 let distance = available ? min(abs(dx), width) : min(24, abs(dx) * 0.22)
                 offset = dx < 0 ? -distance : distance
             }
             .onEnded { value in
                 let dx = value.translation.width
-                let predicted = value.predictedEndTranslation.width
+                let dy = value.translation.height
+                let predictedX = value.predictedEndTranslation.width
+                let lockedAxis = axis
+                axis = nil
+                suppressTapUntil = CACurrentMediaTime() + 0.12
+
+                if lockedAxis == .vertical {
+                    if NowPlayingPresentationMetrics.shouldExpandFromMiniPlayer(
+                        translation: dy,
+                        predictedTranslation: value.predictedEndTranslation.height
+                    ) {
+                        suppressTapUntil = 0
+                        open()
+                    }
+                    if offset != 0 { settle() }
+                    return
+                }
+
                 let commit = abs(dx) >= min(56, max(34, width * 0.34)) ||
-                    (abs(dx) >= 16 && dx * predicted > 0 && abs(predicted) >= 80)
-                let locked = horizontal == true
-                horizontal = nil
-                guard locked, commit, abs(dx) > abs(value.translation.height),
-                      player.miniPlayerTrack != nil, dx < 0 || player.previousPreviewTrack != nil else {
+                    (abs(dx) >= 16 && dx * predictedX > 0 && abs(predictedX) >= 80)
+                let canAdvance = dx < 0 ? hasNextPreview : hasPrevPreview
+                guard lockedAxis == .horizontal, commit, abs(dx) > abs(dy),
+                      player.miniPlayerTrack != nil, canAdvance else {
                     settle()
                     return
                 }
-                let before = player.miniPlayerTrack?.id
-                let target = dx < 0 ? player.nextPreviewTrack : player.previousPreviewTrack
+
                 AppTouchFeedback.perform()
-                if dx < 0 { player.next() } else { player.previous() }
-                guard let target, target.id != before, player.miniPlayerTrack?.id == target.id else {
-                    settle()
+                let goNext = dx < 0
+                let targetOffset: CGFloat = goNext ? -width : width
+                let token = revision
+
+                if reduceMotion {
+                    if goNext { player.next() } else { player.previous() }
+                    offset = 0
                     return
                 }
-                var transaction = Transaction()
-                transaction.disablesAnimations = true
-                withTransaction(transaction) {
-                    offset = dx < 0 ? max(-width, dx) + width : min(width, dx) - width
+
+                // 先平滑滑到目标边界（纯动画、不卡主线程），到达后再无动画归零并切歌
+                withAnimation(.spring(response: 0.20, dampingFraction: 0.92)) {
+                    offset = targetOffset
                 }
-                let token = revision
-                DispatchQueue.main.async { if revision == token { settle() } }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                    guard revision == token else { return }
+                    var tx = Transaction()
+                    tx.disablesAnimations = true
+                    withTransaction(tx) {
+                        if goNext { player.next() } else { player.previous() }
+                        offset = 0
+                    }
+                }
             }
     }
 }

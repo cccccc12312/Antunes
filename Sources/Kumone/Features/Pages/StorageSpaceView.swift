@@ -137,7 +137,7 @@ struct StorageSpaceView: View {
             }
 
             Section {
-                LabeledContent("歌词缓存") {
+                LabeledContent("歌词/评论缓存") {
                     Text(lyricBytes > 0 ? ByteCountFormatter.string(fromByteCount: lyricBytes, countStyle: .file) : String(localized: "无"))
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
@@ -150,11 +150,11 @@ struct StorageSpaceView: View {
                         await updateLyricCache(clear: true)
                     }
                 } label: {
-                    Text("清除歌词缓存")
+                    Text("清除歌词/评论缓存")
                 }
                 .disabled(lyricBytes == 0 || isClearingLyrics)
             } footer: {
-                Text("歌词随下载一起保存，清除后需要联网重新获取。")
+                Text("歌词与评论缓存保存在本地，清除后需要联网重新获取。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -246,7 +246,7 @@ struct StorageSpaceView: View {
             lyricBytes = bytes
         } catch {
             if clear && scope == account.offlineScope {
-                ToastCenter.shared.show(String(localized: "歌词缓存清除失败"))
+                ToastCenter.shared.show(String(localized: "歌词/评论缓存清除失败"))
             }
         }
     }

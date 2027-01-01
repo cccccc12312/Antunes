@@ -35,6 +35,14 @@ actor OfflineMetadataStore {
         return try? JSONDecoder().decode(LyricResponse.self, from: data)
     }
 
+    func saveComments(_ data: Data, key: String, scope: String) throws {
+        try write(data, to: folder(scope).appendingPathComponent("comments-\(Self.key(key)).json"))
+    }
+
+    func commentsData(key: String, scope: String) -> Data? {
+        try? Data(contentsOf: folder(scope).appendingPathComponent("comments-\(Self.key(key)).json"))
+    }
+
     func saveArtwork(_ data: Data, url: URL, scope: String) throws {
         guard data.count <= 12 * 1024 * 1024,
               let image = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceCreateImageAtIndex(image, 0, nil) != nil else {
@@ -76,7 +84,9 @@ actor OfflineMetadataStore {
         guard fm.fileExists(atPath: folder.path) else { return [] }
         return try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey]).filter {
             let name = $0.deletingPathExtension().lastPathComponent
-            guard $0.pathExtension == "json", name.hasPrefix("lyrics-"),
+            guard $0.pathExtension == "json" else { return false }
+            if name.hasPrefix("comments-") { return true }
+            guard name.hasPrefix("lyrics-"),
                   let id = Int(name.dropFirst("lyrics-".count)) else { return false }
             return !protectedIDs.contains(id)
         }

@@ -709,6 +709,12 @@ final class ExtraPlatformRouter {
         return try PlatformMusicAPI.decode(AlbumDetailResponse.self, ["album": albumObj, "songs": songJSONs])
     }
 
+    func artistPlatform(_ id: Int) -> MusicPlatform? {
+        ensureLoaded()
+        guard let item = catalog.artists[id] else { return nil }
+        return provider(for: item.source)
+    }
+
     func artist(id: Int) async throws -> MusicAPI.ArtistResponse {
         ensureLoaded()
         guard let item = catalog.artists[id], let provider = provider(for: item.source) else { throw MusicProviderError.missingTrack }
@@ -1106,6 +1112,81 @@ final class ExtraPlatformRouter {
             return try PlatformMusicAPI.decode(SongCommentsPage.self, [
                 "hotComments": offset == 0 ? Array(mapped.prefix(15)) : [],
                 "comments": mapped,
+                "total": total,
+                "more": offset + mapped.count < total && !mapped.isEmpty,
+            ])
+        case .netease, .qq:
+            throw MusicProviderError.unsupported
+        }
+    }
+
+    func songHotComments(songID: Int, limit: Int, offset: Int) async throws -> SongCommentsPage {
+        ensureLoaded()
+        let ticket = MusicProviderContext.shared.ticket
+        let item = try song(songID)
+        guard let provider = provider(for: item.source) else { throw MusicProviderError.unsupported }
+        let encodeSongComment: (SongComment) -> [String: Any] = { c in
+            [
+                "commentId": c.id,
+                "content": c.content,
+                "time": Int64((c.time?.timeIntervalSince1970 ?? 0) * 1000),
+                "likedCount": c.likedCount,
+                "liked": c.liked,
+                "user": ["userId": 0, "nickname": c.nickname, "avatarUrl": c.avatarURL ?? ""],
+            ]
+        }
+        switch provider {
+        case .qishui:
+            guard let trackID = item.qishui?.trackID else { throw MusicProviderError.missingTrack }
+            let page = try await QishuiMusicAPI.shared.comments(trackID: trackID, sort: .hot, offset: offset, limit: limit)
+            try MusicProviderContext.shared.check(ticket)
+            let list = page.hot.isEmpty ? page.latest : page.hot
+            return try PlatformMusicAPI.decode(SongCommentsPage.self, [
+                "hotComments": list.map(encodeSongComment),
+                "comments": [],
+                "total": page.total,
+                "more": page.more && !list.isEmpty,
+            ])
+        case .bodian:
+            guard let musicID = item.bodian?.musicID else { throw MusicProviderError.missingTrack }
+            let pageNum = offset / BodianMusicAPI.commentPageSize + 1
+            let page = try await BodianMusicAPI.shared.comments(musicID: musicID, sort: .hot, page: pageNum)
+            try MusicProviderContext.shared.check(ticket)
+            let mapped: [[String: Any]] = page.comments.map { c in
+                [
+                    "commentId": c.id,
+                    "content": c.content,
+                    "time": Int64(c.time.timeIntervalSince1970 * 1000),
+                    "likedCount": c.likedCount,
+                    "user": ["userId": 0, "nickname": c.nickname, "avatarUrl": c.avatarURL?.absoluteString ?? ""],
+                ]
+            }
+            return try PlatformMusicAPI.decode(SongCommentsPage.self, [
+                "hotComments": mapped,
+                "comments": [],
+                "total": page.total,
+                "more": page.more && !mapped.isEmpty,
+            ])
+        case .kugou:
+            let pageNum = offset / max(1, limit) + 1
+            let commentTargetID = [item.kugouMixSongID, item.kugouAlbumAudioId]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { (Int64($0) ?? 0) > 0 } ?? ""
+            let page = try await KugouMusicAPI.shared.comments(mixSongID: commentTargetID, hash: item.kugouHash, page: pageNum, limit: limit)
+            try MusicProviderContext.shared.check(ticket)
+            let mapped: [[String: Any]] = page.comments.map { c in
+                [
+                    "commentId": c.id,
+                    "content": c.content,
+                    "time": Int64(c.time.timeIntervalSince1970 * 1000),
+                    "likedCount": c.likedCount,
+                    "user": ["userId": 0, "nickname": c.nickname, "avatarUrl": c.avatarURL?.absoluteString ?? ""],
+                ]
+            }
+            let total = max(page.total, mapped.count)
+            return try PlatformMusicAPI.decode(SongCommentsPage.self, [
+                "hotComments": mapped,
+                "comments": [],
                 "total": total,
                 "more": offset + mapped.count < total && !mapped.isEmpty,
             ])

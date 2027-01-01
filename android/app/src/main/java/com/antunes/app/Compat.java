@@ -80,4 +80,22 @@ final class Compat {
         }
         return out.toByteArray();
     }
+
+    /**
+     * 读取至多 maxBytes 字节，替代 Android 13（API 33）才提供的 InputStream.readNBytes。
+     * 多读 1 字节即可让调用方区分“刚好达到上限”和“响应超过上限”。
+     */
+    static byte[] readNBytes(InputStream in, int maxBytes) throws IOException {
+        if (maxBytes <= 0) return new byte[0];
+        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(maxBytes, 8192));
+        byte[] buf = new byte[8192];
+        int remaining = maxBytes;
+        while (remaining > 0) {
+            int n = in.read(buf, 0, Math.min(buf.length, remaining));
+            if (n == -1) break;
+            out.write(buf, 0, n);
+            remaining -= n;
+        }
+        return out.toByteArray();
+    }
 }

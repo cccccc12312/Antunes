@@ -139,7 +139,7 @@ final class MusicApi {
                 return accounts.put(i, record);
             }
         }
-        if (accounts.length() + otherPlatformCount >= 5) throw new IOException("最多保存五个账号，请先移除一个");
+        if (accounts.length() + otherPlatformCount >= 10) throw new IOException("最多保存十个账号，请先移除一个");
         return accounts.put(record);
     }
 
@@ -889,7 +889,7 @@ final class MusicApi {
                 return transport(path, new JSONObject(), jar, generation, false, false, true, false);
             if (con.getResponseCode() != 200) throw new IOException("网络错误 ("+con.getResponseCode()+")");
             byte[] data;
-            try (InputStream in = con.getInputStream()) { data = in.readNBytes(12 * 1024 * 1024 + 1); }
+            try (InputStream in = con.getInputStream()) { data = Compat.readNBytes(in, 12 * 1024 * 1024 + 1); }
             if (data.length > 12*1024*1024) throw new IOException("接口响应过大");
             JSONObject result = new JSONObject(new String(data, StandardCharsets.UTF_8));
             int code = result.optInt("code", 200);

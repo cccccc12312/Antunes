@@ -328,8 +328,8 @@ final class QQMusicAuth {
                 }
             }
             if (!replaced) {
-                if (savedAccounts.length() + otherPlatformCount >= 5) {
-                    throw new IOException("最多保存五个账号，请先移除一个");
+                if (savedAccounts.length() + otherPlatformCount >= 10) {
+                    throw new IOException("最多保存十个账号，请先移除一个");
                 }
                 next.put(record);
             }
@@ -2888,15 +2888,20 @@ final class QQMusicAuth {
     }
 
     JSONObject fetchComments(long songId) throws Exception {
-        return fetchComments(songId, 0);
+        return fetchComments(songId, 0, false);
     }
 
     JSONObject fetchComments(long songId, int pageNum) throws Exception {
+        return fetchComments(songId, pageNum, false);
+    }
+
+    JSONObject fetchComments(long songId, int pageNum, boolean hotOnly) throws Exception {
         String cookieHeader = effectiveCookieHeader();
         int page = Math.max(0, pageNum);
         int pageSize = 30;
+        int cmd = hotOnly ? 6 : 8;
         String url = "https://c.y.qq.com/base/fcgi-bin/fcg_global_comment_h5.fcg?format=json&cid=205360772&reqtype=2&biztype=1&topid="
-            + songId + "&cmd=8&needmusiccrit=0&pagenum=" + page + "&pagesize=" + pageSize;
+            + songId + "&cmd=" + cmd + "&needmusiccrit=0&pagenum=" + page + "&pagesize=" + pageSize;
         JSONObject res = httpGetJson(url, cookieHeader, "https://y.qq.com/");
         if (res == null || res.optInt("code", 0) != 0 || (!res.has("comment") && !res.has("hot_comment"))) {
             res = httpGetJson(url, "", "https://y.qq.com/");
@@ -2905,15 +2910,24 @@ final class QQMusicAuth {
         if (res.optJSONObject("data") != null && !res.has("comment")) res = res.optJSONObject("data");
         JSONObject hotObj = res.optJSONObject("hot_comment");
         JSONObject comObj = res.optJSONObject("comment");
+        JSONArray list = QQMusicCatalog.normalizeCommentList(comObj != null ? comObj.optJSONArray("commentlist") : null);
+        if (hotOnly) {
+            long total = comObj != null ? comObj.optLong("commenttotal", list.length()) : list.length();
+            boolean more = list.length() > 0 && (long) (page + 1) * pageSize < total;
+            return new JSONObject()
+                .put("total", total)
+                .put("more", more)
+                .put("hotComments", list)
+                .put("comments", new JSONArray());
+        }
         JSONArray hot = page == 0 ? QQMusicCatalog.normalizeCommentList(hotObj != null ? hotObj.optJSONArray("commentlist") : null) : new JSONArray();
-        JSONArray comments = QQMusicCatalog.normalizeCommentList(comObj != null ? comObj.optJSONArray("commentlist") : null);
-        long total = comObj != null ? comObj.optLong("commenttotal", comments.length()) : comments.length();
-        boolean more = comments.length() > 0 && (long) (page + 1) * pageSize < total;
+        long total = comObj != null ? comObj.optLong("commenttotal", list.length()) : list.length();
+        boolean more = list.length() > 0 && (long) (page + 1) * pageSize < total;
         return new JSONObject()
             .put("total", total)
             .put("more", more)
             .put("hotComments", hot)
-            .put("comments", comments);
+            .put("comments", list);
     }
 
     private JSONObject buildAndroidComm() throws JSONException {

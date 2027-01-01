@@ -31,7 +31,7 @@ html{font-size:calc(16px * var(--ui-font-scale,1))}*{box-sizing:border-box;-webk
 @media(hover:hover){.np-seek-track input:hover::-webkit-slider-thumb{opacity:1;transform:scale(.846)}}
 .np-seek-track input:is(:active,:focus-visible,[data-dragging=true])::-webkit-slider-thumb{opacity:1;transform:none}
 .np-time{display:flex;justify-content:space-between;margin-top:5px;font-size:.6562rem;color:rgba(255,255,255,.55);font-variant-numeric:tabular-nums}
-.np-controls{display:flex;align-items:center;justify-content:space-between;padding:0 15px;flex-shrink:0;margin-top:24px}.np-controls button{height:44px;min-height:44px;width:44px;display:grid;place-items:center}.np-controls button.play-main{width:56px}.np-bottom button{height:34px;width:34px;min-height:34px;display:grid;place-items:center}.np-controls button{width:48px;height:52px}.np-controls svg{width:29px;height:29px}.np-controls .play-main{width:70px;height:68px}.np-controls .play-main svg{width:49px;height:49px;fill:currentColor;stroke-width:0}.np-bottom{display:flex;align-items:center;justify-content:space-between;margin-top:34px;flex-shrink:0;color:#fffb}.np-bottom button{width:40px;height:44px;display:grid;place-items:center}.np-bottom svg{width:22px;height:22px}.np-error{font-size:.75rem;color:#ffb7b7;text-align:center;min-height:16px}.lyrics{flex:1;min-height:160px;overflow:auto;mask-image:linear-gradient(transparent,#000 12%,#000 85%,transparent);scrollbar-width:none;padding:70px 0}.lyric-line{display:block;text-align:var(--lyric-page-align,left);width:100%;font-size:calc(27px * var(--lyric-scale));font-weight:700;line-height:1.45;margin-bottom:calc(25px * var(--lyric-scale));color:var(--lfd,var(--lyric-ink-dim,#ffffff45));transition:color .32s ease,transform .36s cubic-bezier(.22,1,.36,1),opacity .32s ease;transform-origin:var(--lyric-page-origin,left);min-height:calc(34px * var(--lyric-scale))}.lyric-line.active{color:var(--lf,var(--lyric-ink,#fff));transform:scale(1.06)}.lyric-line small{display:block;font-size:calc(15px * var(--lyric-scale));color:inherit;opacity:.6;margin-top:8px;font-weight:500}.lyric-line:not(.active) .lyric-word{color:var(--lfd,var(--lyric-ink-dim,#ffffff45))}.lyric-line.active .lyric-word,#np-strip p.on .lyric-word{background:linear-gradient(90deg,var(--lf,var(--lyric-ink,#fff)) var(--progress,0%),var(--lfd,var(--lyric-ink-dim,#ffffff45)) var(--progress,0%));-webkit-background-clip:text;background-clip:text;color:transparent}.np-vinyl .np-cover{border-radius:50%;border:30px solid #191919;outline:1px solid #ffffff15;width:min(100%,330px);animation:spin 22s linear infinite;box-shadow:0 0 0 4px #242424,0 14px 40px #0004}.np-vinyl .np-cover.paused{animation-play-state:paused}.np-classic .np-backdrop,.np-concise .np-backdrop{filter:blur(75px) saturate(.7) brightness(.35)}.compact-sheet{top:auto;max-height:70dvh;min-height:260px;background-color:var(--surface);padding-top:12px}.compact-sheet .sheet-header{background:var(--surface)}.queue-row{min-height:58px}.menu-action{min-height:52px;padding:14px 20px;text-align:left;width:100%;display:flex;align-items:center;gap:14px;font-size:1rem;border-bottom:.5px solid var(--line)}#pop-layer:empty{display:none}/* 播放页/播放列表在 z-index 75，浮层菜单要压在它们之上；toast(100) 仍在最上。 */
+.np-controls{display:flex;align-items:center;justify-content:space-between;padding:0 15px;flex-shrink:0;margin-top:24px}.np-controls button{height:44px;min-height:44px;width:44px;display:grid;place-items:center}.np-controls button.play-main{width:56px}.np-bottom button{height:34px;width:34px;min-height:34px;display:grid;place-items:center}.np-controls button{width:48px;height:52px}.np-controls svg{width:29px;height:29px}.np-controls .play-main{width:70px;height:68px}.np-controls .play-main svg{width:49px;height:49px;fill:currentColor;stroke-width:0}.np-bottom{display:flex;align-items:center;justify-content:space-between;margin-top:34px;flex-shrink:0;color:#fffb}.np-bottom button{width:40px;height:44px;display:grid;place-items:center}.np-bottom svg{width:22px;height:22px}.np-error{font-size:.75rem;color:#ffb7b7;text-align:center;min-height:16px}.lyrics{flex:1;min-height:160px;overflow:auto;mask-image:linear-gradient(transparent,#000 12%,#000 85%,transparent);scrollbar-width:none;padding:70px 0}.lyric-line{display:block;text-align:var(--lyric-page-align,left);width:100%;font-size:calc(27px * var(--lyric-scale));font-weight:700;line-height:1.45;margin-bottom:calc(25px * var(--lyric-scale));color:var(--lfd,var(--lyric-ink-dim,#ffffff45));transition:color .32s ease,transform .36s cubic-bezier(.22,1,.36,1),opacity .32s ease;transform-origin:var(--lyric-page-origin,left);min-height:calc(34px * var(--lyric-scale))}.lyric-line.active{color:var(--lf,var(--lyric-ink,#fff));transform:scale(1.06)}.lyric-line small{display:block;font-size:calc(15px * var(--lyric-scale));color:inherit;opacity:.6;margin-top:8px;font-weight:500}.lyric-line:not(.active) .lyric-word{color:var(--lfd,var(--lyric-ink-dim,#ffffff45))}.lyric-line.active .lyric-word,#np-strip p.on .lyric-word{background:linear-gradient(90deg,var(--lf,var(--lyric-ink,#fff)) var(--progress,0%),var(--lfd,var(--lyric-ink-dim,#ffffff45)) var(--progress,0%));-webkit-background-clip:text;background-clip:text;color:transparent}.now-playing .lyric-line.active .lyric-word{display:inline-block;white-space:pre;background:linear-gradient(90deg,var(--lf,var(--lyric-ink,#fff)) max(0%,calc(var(--am-reveal,0%) - 14%)),var(--lfd,var(--lyric-ink-dim,#ffffff45)) min(100%,calc(var(--am-reveal,0%) + 14%)));-webkit-background-clip:text;background-clip:text;color:transparent;transform:translate3d(0,var(--am-lift,0px),0) scale(var(--am-scale,1));transform-origin:center bottom;filter:drop-shadow(0 0 calc(var(--am-glow,0) * 10px) color-mix(in srgb,var(--lf,var(--lyric-ink,#fff)) calc(var(--am-glow,0) * 72%),transparent));will-change:transform,filter}.np-vinyl .np-cover{border-radius:50%;border:30px solid #191919;outline:1px solid #ffffff15;width:min(100%,330px);animation:spin 22s linear infinite;box-shadow:0 0 0 4px #242424,0 14px 40px #0004}.np-vinyl .np-cover.paused{animation-play-state:paused}.np-classic .np-backdrop,.np-concise .np-backdrop{filter:blur(75px) saturate(.7) brightness(.35)}.compact-sheet{top:auto;max-height:70dvh;min-height:260px;background-color:var(--surface);padding-top:12px}.compact-sheet .sheet-header{background:var(--surface)}.queue-row{min-height:58px}.menu-action{min-height:52px;padding:14px 20px;text-align:left;width:100%;display:flex;align-items:center;gap:14px;font-size:1rem;border-bottom:.5px solid var(--line)}#pop-layer:empty{display:none}/* 播放页/播放列表在 z-index 75，浮层菜单要压在它们之上；toast(100) 仍在最上。 */
 #pop-layer{position:fixed;inset:0;z-index:90}.popover{position:fixed;z-index:41;min-width:200px;max-width:min(300px,calc(100vw - 24px));max-height:60dvh;overflow:auto;border-radius:16px;padding:6px;animation:pop .16s cubic-bezier(.2,.8,.2,1);box-shadow:0 14px 40px rgba(0,0,0,.18),inset 0 0 0 .5px rgba(0,0,0,.06)}
 .popover-head{font-size:.75rem;color:var(--secondary);padding:8px 12px 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .popover .menu-action{border-bottom:0;border-radius:10px;min-height:40px;padding:9px 12px;font-size:.9375rem;gap:12px}
@@ -530,7 +530,7 @@ html{font-size:calc(16px * var(--ui-font-scale,1))}*{box-sizing:border-box;-webk
     column-gap:clamp(16px,4vw,44px);
     padding:0 max(var(--np-side),env(safe-area-inset-right)) 0 max(var(--np-side),env(safe-area-inset-left));
   }
-  .now-playing.np-immersive :is(.np-seek,.np-am-controls-dock,.np-head,.np-am-meta-row,.np-dots,.np-controls,.np-bottom,.np-lyric-tools){display:none!important}
+  .now-playing.np-immersive :is(.np-seek,.np-controls-dock,.np-am-controls-dock,.np-head,.np-am-meta-row,.np-dots,.np-controls,.np-bottom,.np-lyric-tools){display:none!important}
   /* 整页移动时只裁顶部两角；原生未提供屏幕半径时，仅在拖动中使用近似值。 */
   #overlay .now-playing.np-immersive{
     border-radius:var(--screen-top-left,var(--drag-corner,0px)) var(--screen-top-right,var(--drag-corner,0px)) 0 0!important;
@@ -1640,22 +1640,45 @@ html[data-libwall=on][data-libwall-all=on] #page[data-route=home]>.top-bar:has(.
 .lyric-align-seg{display:flex;gap:6px}.lyric-align-seg button{padding:6px 12px;border-radius:8px;background:color-mix(in srgb,var(--ink) 7%,transparent);font-size:.8125rem;color:var(--ink)}.lyric-align-seg button.active{background:var(--accent);color:#fff}
 /* 「播放时收起操控栏」：歌词页自然播放 3 秒后，把歌词下面的进度条、播放键、音量与底栏全部收起来，
    歌词自己铺到底；一碰屏幕再全部带回来。 */
-/* 收起与展开共用一个时长/曲线：和 Cocoa 的 0.34s spring 对齐，比默认 ease 更“落” */
-.now-playing{--np-collapse-dur:.34s;--np-collapse-ease:cubic-bezier(.22,1,.36,1)}
-.now-playing .np-seek,.now-playing .np-controls,.now-playing .np-error,.now-playing .np-bottom{
-  max-height:180px;overflow:hidden;
-  transition:opacity var(--np-collapse-dur) var(--np-collapse-ease),
-             max-height var(--np-collapse-dur) var(--np-collapse-ease),
-             margin-top var(--np-collapse-dur) var(--np-collapse-ease),
-             padding var(--np-collapse-dur) var(--np-collapse-ease);
+/* 对齐 Apple Music 的操作栏隐藏与唤起逻辑：
+   歌词页下操作栏叠放在底部，歌词容器高度恒定且当前行锚点不变；
+   收起时操作栏向下滑出淡出，底部遮罩放开露出更多歌词，点击原操作栏隐藏区唤起操作栏。 */
+.now-playing{--np-collapse-dur:.32s;--np-collapse-ease:cubic-bezier(.22,1,.36,1)}
+.np-controls-dock{display:flex;flex-direction:column;flex-shrink:0}
+.now-playing.np-immersive:not(.np-apple-music).np-lyrics-open .np-controls-dock{
+  position:absolute;left:var(--np-side,32px);right:var(--np-side,32px);
+  bottom:calc(var(--safe-bottom) + 14px);z-index:6;
 }
-/* 歌词区高度跟着变：让滚动容器自身也平滑收缩，内容位置由 centerActiveLyric 归位 */
-.np-page.lyrics-mode{transition:height var(--np-collapse-dur) var(--np-collapse-ease)}
-.now-playing.transport-collapsed .np-seek,
-.now-playing.transport-collapsed .np-controls,
-.now-playing.transport-collapsed .np-error,
-.now-playing.transport-collapsed .np-bottom{
-  opacity:0;max-height:0;margin-top:0;padding-top:0;padding-bottom:0;pointer-events:none;
+.now-playing.np-immersive:not(.np-apple-music).np-lyrics-open .np-page.lyrics-mode{
+  mask-image:linear-gradient(to bottom,transparent 0%,#000 10%,#000 calc(100% - var(--np-dock-h,210px) - 48px),transparent calc(100% - var(--np-dock-h,210px)),transparent 100%);
+  -webkit-mask-image:linear-gradient(to bottom,transparent 0%,#000 10%,#000 calc(100% - var(--np-dock-h,210px) - 48px),transparent calc(100% - var(--np-dock-h,210px)),transparent 100%);
+}
+.now-playing.np-immersive:not(.np-apple-music).np-lyrics-open.transport-collapsed .np-page.lyrics-mode{
+  mask-image:linear-gradient(to bottom,transparent 0%,#000 10%,#000 88%,transparent 100%);
+  -webkit-mask-image:linear-gradient(to bottom,transparent 0%,#000 10%,#000 88%,transparent 100%);
+}
+.now-playing.np-immersive:not(.np-apple-music).np-lyrics-open .np-page.lyrics-mode .lyrics{
+  padding:70px 0 calc(var(--np-dock-h,210px) + 64px);
+  mask-image:none;-webkit-mask-image:none;
+}
+.now-playing.np-immersive:not(.np-apple-music).np-lyrics-open .np-lyric-tools{
+  bottom:calc(var(--np-dock-h,210px) + 6px);
+}
+.now-playing:not(.np-apple-music) .np-seek,
+.now-playing:not(.np-apple-music) .np-controls,
+.now-playing:not(.np-apple-music) .np-error,
+.now-playing:not(.np-apple-music) .np-bottom{
+  will-change:transform,opacity;
+  transition:transform var(--np-collapse-dur) var(--np-collapse-ease),
+             opacity var(--np-collapse-dur) var(--np-collapse-ease);
+}
+.now-playing:not(.np-apple-music).transport-collapsed .np-controls-dock{pointer-events:none}
+.now-playing:not(.np-apple-music).transport-collapsed .np-seek{transform:translateY(170px);opacity:0;pointer-events:none}
+.now-playing:not(.np-apple-music).transport-collapsed .np-controls{transform:translateY(155px);opacity:0;pointer-events:none}
+.now-playing:not(.np-apple-music).transport-collapsed .np-error{transform:translateY(140px);opacity:0;pointer-events:none}
+.now-playing:not(.np-apple-music).transport-collapsed .np-bottom{transform:translateY(125px);opacity:0;pointer-events:none}
+@media(prefers-reduced-motion:reduce){
+  .now-playing:not(.np-apple-music).transport-collapsed :is(.np-seek,.np-controls,.np-error,.np-bottom){transform:none}
 }
 .now-playing.transport-collapsed .np-lyric-tools,
 .now-playing.transport-collapsed .np-lyric-tools .np-lyric-tool{opacity:0;pointer-events:none}

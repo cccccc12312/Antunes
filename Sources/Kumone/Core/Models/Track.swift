@@ -10,6 +10,12 @@ struct ArtistRef: Codable, Hashable, Identifiable {
         self.name = name
     }
 
+    init(id: Int, name: String, qqMid: String?) {
+        self.id = id
+        self.name = name
+        self.qqMid = qqMid
+    }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         qqMid = try? c.decode(String.self, forKey: .qqMid)

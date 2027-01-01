@@ -404,6 +404,10 @@ final class SettingsManager: ObservableObject {
         static let playerBottomLiquidButtons = "player.bottomLiquidButtons"
         static let openAlbumOnArtworkClick = "settings.openAlbumOnArtworkClick"
         static let showTranslation = "settings.showLyricsTranslation"
+        static let lyricsSimplified = "settings.lyricsSimplified"
+        static let musicHapticsEnabled = "settings.musicHapticsEnabled"
+        static let musicHapticsMode = "settings.musicHapticsMode"
+        static let musicHapticsIntensity = "settings.musicHapticsIntensity"
         static let showLyricsTimeLine = "settings.showLyricsTimeLine"
         static let showRomaji = "settings.showLyricsRomaji"  // migrated to `annotation`
         static let annotation = "settings.lyricsAnnotation"
@@ -718,6 +722,29 @@ final class SettingsManager: ObservableObject {
     @Published var showLyricsTranslation: Bool {
         didSet { UserDefaults.standard.set(showLyricsTranslation, forKey: Keys.showTranslation) }
     }
+
+    /// 歌词转为简体（默认开启）：繁体中文歌词与翻译显示为简体，日/韩语歌词保持原样。
+    @Published var lyricsSimplified: Bool {
+        didSet { UserDefaults.standard.set(lyricsSimplified, forKey: Keys.lyricsSimplified) }
+    }
+
+    #if os(iOS)
+    /// 音乐触感（实验性，仅 iPhone，默认关闭）。
+    @Published var musicHapticsEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(musicHapticsEnabled, forKey: Keys.musicHapticsEnabled)
+            MusicHapticsEngine.shared.syncWithSettings()
+        }
+    }
+
+    @Published var musicHapticsMode: MusicHapticsMode {
+        didSet { UserDefaults.standard.set(musicHapticsMode.rawValue, forKey: Keys.musicHapticsMode) }
+    }
+
+    @Published var musicHapticsIntensity: MusicHapticsIntensity {
+        didSet { UserDefaults.standard.set(musicHapticsIntensity.rawValue, forKey: Keys.musicHapticsIntensity) }
+    }
+    #endif
 
     /// Check for updates on launch. When off, no update sheet appears
     /// automatically; the user can still check manually (#42).
@@ -1217,6 +1244,12 @@ final class SettingsManager: ObservableObject {
         // 固定开启的三项不跟随快照（快照可能来自还带开关的旧版本）。
         openAlbumOnArtworkClick = true
         showLyricsTranslation = true
+        lyricsSimplified = true
+        #if os(iOS)
+        musicHapticsEnabled = false
+        musicHapticsMode = .full
+        musicHapticsIntensity = .medium
+        #endif
         #else
         if let v = snap["openAlbumOnArtworkClick"] as? Bool { openAlbumOnArtworkClick = v }
         if let v = snap["showLyricsTranslation"] as? Bool { showLyricsTranslation = v }
@@ -1610,10 +1643,22 @@ final class SettingsManager: ObservableObject {
         openAlbumOnArtworkClick = true
         defaults.set(true, forKey: Keys.openAlbumOnArtworkClick)
         showLyricsTranslation = true
+        lyricsSimplified = true
+        #if os(iOS)
+        musicHapticsEnabled = false
+        musicHapticsMode = .full
+        musicHapticsIntensity = .medium
+        #endif
         defaults.set(true, forKey: Keys.showTranslation)
         #else
         openAlbumOnArtworkClick = defaults.object(forKey: Keys.openAlbumOnArtworkClick) as? Bool ?? true
         showLyricsTranslation = defaults.object(forKey: Keys.showTranslation) as? Bool ?? true
+        lyricsSimplified = defaults.object(forKey: Keys.lyricsSimplified) as? Bool ?? true
+        #if os(iOS)
+        musicHapticsEnabled = defaults.bool(forKey: Keys.musicHapticsEnabled)
+        musicHapticsMode = MusicHapticsMode(rawValue: defaults.string(forKey: Keys.musicHapticsMode) ?? "") ?? .full
+        musicHapticsIntensity = MusicHapticsIntensity(rawValue: defaults.string(forKey: Keys.musicHapticsIntensity) ?? "") ?? .medium
+        #endif
         #endif
         // Carry over the old on/off romaji toggle for anyone who had it on.
         lyricsAnnotation = defaults.string(forKey: Keys.annotation).flatMap(LyricsAnnotation.init)

@@ -260,7 +260,7 @@ final class AccountStore: ObservableObject {
     }
 
     func isLiked(_ trackID: Int) -> Bool {
-        if !hasAuthCookie && QQMusicAuth.shared.isLoggedIn {
+        if QQMusicAuth.shared.isActivePlatform {
             return QQMusicAuth.shared.likedTrackIDs.contains(trackID)
         }
         return likedTrackIDs.contains(trackID)
@@ -310,6 +310,11 @@ final class AccountStore: ObservableObject {
             ToastCenter.shared.show("已匹配\(target.shortBadge)版本：\(resolved.name)")
             await apply(resolved)
         case .multiple(let candidates):
+            if !chooseAccount, let best = candidates.first {
+                ToastCenter.shared.show("已匹配\(target.shortBadge)版本：\(best.name)")
+                await apply(best)
+                return
+            }
             CrossPlatformLikePickerState.shared.pendingRequest = .init(
                 original: track,
                 targetPlatform: target,
@@ -326,11 +331,12 @@ final class AccountStore: ObservableObject {
     }
 
     func toggleLike(trackID: Int) async {
-        if !hasAuthCookie && QQMusicAuth.shared.isLoggedIn {
+        if QQMusicAuth.shared.isActivePlatform {
             do {
                 try await QQMusicAuth.shared.toggleLike(trackID: trackID)
+                NowPlayingManager.shared.refreshLikeState()
             } catch {
-                ToastCenter.shared.show(error.localizedDescription)
+                ToastCenter.shared.show("\(error.localizedDescription)，请检查登录态是否过期")
             }
             return
         }
@@ -347,7 +353,7 @@ final class AccountStore: ObservableObject {
         } catch {
             guard scope == offlineScope else { return }
             if like { likedTrackIDs.remove(trackID) } else { likedTrackIDs.insert(trackID) }
-            ToastCenter.shared.show(error.localizedDescription)
+            ToastCenter.shared.show("\(error.localizedDescription)，请检查登录态是否过期")
         }
         guard scope == offlineScope else { return }
         saveSnapshot()

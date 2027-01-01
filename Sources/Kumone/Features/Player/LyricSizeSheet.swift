@@ -89,12 +89,11 @@ private struct LyricEditor<Style: LyricEditing>: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var showImporter = false
-    @State private var showColorPicker = false
-    @State private var colorTarget: LyricColorPickerSheet.Target = .lyric
+    @State private var activeColorTarget: LyricColorPickerSheet.Target?
     @State private var importError: String?
 
-    private var colorBinding: Binding<String> {
-        switch colorTarget {
+    private func colorBinding(for target: LyricColorPickerSheet.Target) -> Binding<String> {
+        switch target {
         case .lyric: return $settings.lyricsColor
         case .flowFrom: return $settings.lyricsFlowFrom
         case .flowTo: return $settings.lyricsFlowTo
@@ -163,6 +162,17 @@ private struct LyricEditor<Style: LyricEditing>: View {
                     }
                     Section("显示") {
                         Toggle("歌词对应时间", isOn: $settings.showLyricsTimeLine)
+                        Toggle(isOn: Binding(
+                            get: { SettingsManager.shared.lyricsSimplified },
+                            set: { SettingsManager.shared.lyricsSimplified = $0 }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("歌词转为简体")
+                                Text("繁体中文歌词与翻译显示为简体，日语、韩语歌词保持原样")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     }
                     Section("字体") {
                         HStack {
@@ -184,8 +194,7 @@ private struct LyricEditor<Style: LyricEditing>: View {
                         #endif
                         if !settings.usesWhitePlayerLyrics {
                             Button {
-                                colorTarget = .lyric
-                                showColorPicker = true
+                                activeColorTarget = .lyric
                             } label: {
                                 HStack {
                                     Text("歌词颜色")
@@ -204,8 +213,7 @@ private struct LyricEditor<Style: LyricEditing>: View {
                             }
                             if settings.lyricsFlowEnabled {
                                 Button {
-                                    colorTarget = .flowFrom
-                                    showColorPicker = true
+                                    activeColorTarget = .flowFrom
                                 } label: {
                                     HStack {
                                         Text("起始颜色")
@@ -220,8 +228,7 @@ private struct LyricEditor<Style: LyricEditing>: View {
                                     }
                                 }
                                 Button {
-                                    colorTarget = .flowTo
-                                    showColorPicker = true
+                                    activeColorTarget = .flowTo
                                 } label: {
                                     HStack {
                                         Text("末尾颜色")
@@ -261,8 +268,9 @@ private struct LyricEditor<Style: LyricEditing>: View {
                 }
             }
             // 颜色调色盘：亮色/深色各存一份，确认后才写回。
-            .sheet(isPresented: $showColorPicker) {
-                LyricColorPickerSheet(target: colorTarget, color: colorBinding)
+            // 使用 .sheet(item:) 绑定目标，避免首次打开流光颜色时闭包捕获旧的 .lyric 目标。
+            .sheet(item: $activeColorTarget) { target in
+                LyricColorPickerSheet(target: target, color: colorBinding(for: target))
             }
             #if os(iOS)
             // 用 UIKit 的文档选择器：SwiftUI 的 .fileImporter 放在 sheet 里会卡在文件页不回调。

@@ -532,8 +532,8 @@ final class ExtraPlatformAuth {
         if (existingIdx >= 0) {
             savedAccounts.put(existingIdx, record);
         } else {
-            if (savedAccounts.length() + otherPlatformCount >= 5) {
-                throw new IOException("最多保存五个账号，请先移除一个");
+            if (savedAccounts.length() + otherPlatformCount >= 10) {
+                throw new IOException("最多保存十个账号，请先移除一个");
             }
             savedAccounts.put(record);
         }
@@ -4544,11 +4544,19 @@ final class ExtraPlatformAuth {
     }
 
     JSONObject fetchComments(JSONObject track) throws Exception {
+        return fetchComments(track, 0, "both");
+    }
+
+    JSONObject fetchComments(JSONObject track, int page, String sort) throws Exception {
         String p = track != null && !track.optString("platform").isEmpty() ? track.optString("platform") : activePlatform();
+        int pageNum = Math.max(0, page);
+        int offset = pageNum * 30;
+        String mode = (sort == null || sort.isEmpty()) ? "both" : sort;
         JSONObject out = new JSONObject();
         out.put("hotComments", new JSONArray());
         out.put("comments", new JSONArray());
         out.put("total", 0);
+        out.put("more", false);
         out.put("supportsLatest", false);
         if (track == null) return out;
 
@@ -4558,33 +4566,43 @@ final class ExtraPlatformAuth {
             if (trackId.isEmpty() || "0".equals(trackId)) return out;
             String cookie = activeQishuiCookie();
             int total = 0;
-            try {
-                Map<String, String> hp = new LinkedHashMap<>();
-                hp.put("aid", "386088");
-                hp.put("group_id", trackId);
-                hp.put("group_type", "0");
-                hp.put("count", "30");
-                hp.put("cursor", "");
-                hp.put("sort_type", "hot");
-                hp.put("image_strategy", "2");
-                JSONObject hresp = qishuiGet("/luna/pc/comments", hp, cookie);
-                out.put("hotComments", parseQishuiComments(hresp));
-                total = Math.max(total, hresp.optInt("count", 0));
-            } catch (Exception ignored) {}
-            try {
-                Map<String, String> lp = new LinkedHashMap<>();
-                lp.put("aid", "386088");
-                lp.put("group_id", trackId);
-                lp.put("group_type", "0");
-                lp.put("count", "30");
-                lp.put("cursor", "");
-                lp.put("sort_type", "time");
-                lp.put("image_strategy", "2");
-                JSONObject lresp = qishuiGet("/luna/pc/comments", lp, cookie);
-                out.put("comments", parseQishuiComments(lresp));
-                total = Math.max(total, lresp.optInt("count", 0));
-            } catch (Exception ignored) {}
+            boolean more = false;
+            if ("both".equals(mode) || "hot".equals(mode)) {
+                try {
+                    Map<String, String> hp = new LinkedHashMap<>();
+                    hp.put("aid", "386088");
+                    hp.put("group_id", trackId);
+                    hp.put("group_type", "0");
+                    hp.put("count", "30");
+                    hp.put("cursor", pageNum > 0 ? String.valueOf(offset) : "");
+                    hp.put("sort_type", "hot");
+                    hp.put("image_strategy", "2");
+                    JSONObject hresp = qishuiGet("/luna/pc/comments", hp, cookie);
+                    JSONArray hlist = parseQishuiComments(hresp);
+                    out.put("hotComments", hlist);
+                    total = Math.max(total, hresp.optInt("count", 0));
+                    if ("hot".equals(mode)) more = hlist.length() > 0 && (hresp.optBoolean("has_more", false) || offset + hlist.length() < total);
+                } catch (Exception ignored) {}
+            }
+            if ("both".equals(mode) || "latest".equals(mode)) {
+                try {
+                    Map<String, String> lp = new LinkedHashMap<>();
+                    lp.put("aid", "386088");
+                    lp.put("group_id", trackId);
+                    lp.put("group_type", "0");
+                    lp.put("count", "30");
+                    lp.put("cursor", pageNum > 0 ? String.valueOf(offset) : "");
+                    lp.put("sort_type", "time");
+                    lp.put("image_strategy", "2");
+                    JSONObject lresp = qishuiGet("/luna/pc/comments", lp, cookie);
+                    JSONArray llist = parseQishuiComments(lresp);
+                    out.put("comments", llist);
+                    total = Math.max(total, lresp.optInt("count", 0));
+                    more = llist.length() > 0 && (lresp.optBoolean("has_more", false) || offset + llist.length() < total);
+                } catch (Exception ignored) {}
+            }
             out.put("total", total);
+            out.put("more", more);
             return out;
         }
 
@@ -4593,19 +4611,30 @@ final class ExtraPlatformAuth {
             String musicId = firstNonEmpty(track.optString("musicId"), String.valueOf(track.optLong("id", 0)));
             if (musicId.isEmpty() || "0".equals(musicId)) return out;
             int total = 0;
-            try {
-                JSONObject hresp = bodianCommentCall("/api/comments/v3/hot", musicId);
-                JSONObject hdata = hresp.optJSONObject("data");
-                out.put("hotComments", parseBodianComments(hdata));
-                if (hdata != null) total = Math.max(total, hdata.optInt("comment_total", 0));
-            } catch (Exception ignored) {}
-            try {
-                JSONObject lresp = bodianCommentCall("/api/comments/v3/new", musicId);
-                JSONObject ldata = lresp.optJSONObject("data");
-                out.put("comments", parseBodianComments(ldata));
-                if (ldata != null) total = Math.max(total, ldata.optInt("comment_total", 0));
-            } catch (Exception ignored) {}
+            boolean more = false;
+            int pn = pageNum + 1;
+            if ("both".equals(mode) || "hot".equals(mode)) {
+                try {
+                    JSONObject hresp = bodianCommentCall("/api/comments/v3/hot", musicId, pn);
+                    JSONObject hdata = hresp.optJSONObject("data");
+                    JSONArray hlist = parseBodianComments(hdata);
+                    out.put("hotComments", hlist);
+                    if (hdata != null) total = Math.max(total, hdata.optInt("comment_total", 0));
+                    if ("hot".equals(mode)) more = hlist.length() > 0 && pn * 30 < total;
+                } catch (Exception ignored) {}
+            }
+            if ("both".equals(mode) || "latest".equals(mode)) {
+                try {
+                    JSONObject lresp = bodianCommentCall("/api/comments/v3/new", musicId, pn);
+                    JSONObject ldata = lresp.optJSONObject("data");
+                    JSONArray llist = parseBodianComments(ldata);
+                    out.put("comments", llist);
+                    if (ldata != null) total = Math.max(total, ldata.optInt("comment_total", 0));
+                    more = llist.length() > 0 && pn * 30 < total;
+                } catch (Exception ignored) {}
+            }
             out.put("total", total);
+            out.put("more", more);
             return out;
         }
 
@@ -4636,7 +4665,7 @@ final class ExtraPlatformAuth {
             pr.put("mixsongid", mixId);
             pr.put("ver", "6");
             pr.put("need_show_image", "1");
-            pr.put("p", "1");
+            pr.put("p", String.valueOf(pageNum + 1));
             pr.put("pagesize", "30");
             pr.put("show_classify", "1");
             pr.put("show_hotword_list", "1");
@@ -4679,7 +4708,7 @@ final class ExtraPlatformAuth {
         return out;
     }
 
-    private JSONObject bodianCommentCall(String path, String musicId) throws Exception {
+    private JSONObject bodianCommentCall(String path, String musicId, int page) throws Exception {
         JSONObject rec = activeRecord();
         JSONObject creds = rec == null ? null : rec.optJSONObject("credentials");
         String uid = (creds != null && !creds.optString("userid").isEmpty()) ? creds.optString("userid") : "-1";
@@ -4687,7 +4716,7 @@ final class ExtraPlatformAuth {
         List<String[]> query = new ArrayList<>();
         query.add(new String[]{"moduleType", "2"});
         query.add(new String[]{"moduleId", musicId});
-        query.add(new String[]{"pn", "1"});
+        query.add(new String[]{"pn", String.valueOf(Math.max(1, page))});
         query.add(new String[]{"rn", "30"});
         query.add(new String[]{"uid", uid});
         query.add(new String[]{"token", token});

@@ -28,7 +28,22 @@ enum AudioQualityCheck {
 
     static func losslessTier(sampleRate: Double, bitDepth: Int) -> AudioQuality {
         // Match the existing Coda FLAC distinction above CD-class resolution.
+        // 44.1 / 48 kHz 24-bit 明确归为 Hi-Res，不误标为母带。
         sampleRate > 48_000 || bitDepth > 16 ? .hires : .lossless
+    }
+
+    /// iOS AVPlayer 原生不支持 Ogg/Vorbis/Opus 容器；提前快速识别以便立即换源，
+    /// 避免等播放器超时十几秒。
+    static func isUnsupportedOgg(url: URL, contentType: String? = nil, header: Data? = nil) -> Bool {
+        if url.pathExtension.lowercased() == "ogg" { return true }
+        if let mime = contentType?.lowercased(),
+           mime.contains("audio/ogg") || mime.contains("application/ogg") || mime.contains("vorbis") {
+            return true
+        }
+        if let header, header.count >= 4, header.prefix(4).elementsEqual("OggS".utf8) {
+            return true
+        }
+        return false
     }
 
     /// 校验返回媒体的真实时长是否与期望歌曲时长严重不符（过滤广告/提示语音/短试听）。

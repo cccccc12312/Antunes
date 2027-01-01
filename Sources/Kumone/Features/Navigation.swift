@@ -39,6 +39,10 @@ private struct OpenDestinationKey: EnvironmentKey {
     static let defaultValue: (Destination) -> Void = { _ in }
 }
 
+private struct ReplaceDestinationKey: EnvironmentKey {
+    static let defaultValue: ((Destination) -> Void)? = nil
+}
+
 private struct PresentSettingsSheetKey: EnvironmentKey {
     static let defaultValue: () -> Void = {}
 }
@@ -68,6 +72,11 @@ extension EnvironmentValues {
     var openDestination: (Destination) -> Void {
         get { self[OpenDestinationKey.self] }
         set { self[OpenDestinationKey.self] = newValue }
+    }
+
+    var replaceDestination: ((Destination) -> Void)? {
+        get { self[ReplaceDestinationKey.self] }
+        set { self[ReplaceDestinationKey.self] = newValue }
     }
 
     /// iOS: 从「我的」页的搜索按钮切到搜索板块（并回到搜索根页）。
@@ -471,6 +480,16 @@ private struct TrackQQArtistPage: View {
     let ref: ArtistRef
     @State private var resolved: QQMusicAuth.ArtistSummary?
     @State private var failed = false
+
+    init(ref: ArtistRef) {
+        self.ref = ref
+        if let mid = ref.qqMid, !mid.isEmpty {
+            _resolved = State(initialValue: .init(id: String(ref.id), mid: mid, name: ref.name, coverURL: ""))
+        } else {
+            _resolved = State(initialValue: nil)
+        }
+    }
+
     var body: some View {
         Group {
             if let resolved { QQArtistDetailView(artist: resolved) }
@@ -479,6 +498,7 @@ private struct TrackQQArtistPage: View {
         }.task(id: ref) {
             if let mid = ref.qqMid, !mid.isEmpty {
                 resolved = .init(id: String(ref.id), mid: mid, name: ref.name, coverURL: "")
+                failed = false
             } else {
                 let results = await QQMusicAuth.shared.searchArtists(query: ref.name)
                 guard !Task.isCancelled else { return }

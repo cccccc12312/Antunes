@@ -20,7 +20,7 @@ struct LyricLine: Identifiable, Hashable {
     /// When the line's singing ends: the `yrc` line duration, or for an
     /// `lrc` line the next line's start, capped at six seconds.
     let end: TimeInterval
-    let text: String
+    var text: String
     var translation: String?
     var romaji: String?
     /// Base text split so each reading sits over the kanji it belongs to.
@@ -100,24 +100,28 @@ enum LyricsParser {
     /// before it, so the words' text joined is the line's text.
     static func parseYRC(_ yrc: String) -> [LyricLine] {
         let lineTag = #/^\[(\d+),(\d+)\]/#
-        let wordTag = #/\((\d+),(\d+),\d+\)([^(]*)/#
+        let wordTag = #/\((\d+),(\d+),\d+\)/#
         var lines: [LyricLine] = []
         for raw in yrc.components(separatedBy: .newlines) {
             let line = raw.trimmingCharacters(in: .whitespaces)
             guard let head = line.firstMatch(of: lineTag) else { continue }
             let lineStart = (Double(head.output.1) ?? 0) / 1000
             let lineDuration = (Double(head.output.2) ?? 0) / 1000
+            let body = String(line[head.range.upperBound...])
+            let tagMatches = Array(body.matches(of: wordTag))
             var words: [LyricWord] = []
-            for w in line.matches(of: wordTag) {
-                let piece = String(w.output.3)
+            for (idx, match) in tagMatches.enumerated() {
+                let textStart = match.range.upperBound
+                let textEnd = idx + 1 < tagMatches.count ? tagMatches[idx + 1].range.lowerBound : body.endIndex
+                let piece = String(body[textStart..<textEnd])
                 if piece.allSatisfy(\.isWhitespace) {
                     if let last = words.indices.last {
                         words[last] = words[last].replacingText(words[last].text + piece)
                     }
                     continue
                 }
-                let start = (Double(w.output.1) ?? 0) / 1000
-                let duration = (Double(w.output.2) ?? 0) / 1000
+                let start = (Double(match.output.1) ?? 0) / 1000
+                let duration = (Double(match.output.2) ?? 0) / 1000
                 words.append(LyricWord(text: piece, start: start, duration: duration))
             }
             if let first = words.indices.first {
@@ -246,8 +250,36 @@ enum LyricsParser {
         merge(response.romalrc?.lyric, into: \.romaji)
         merge(response.yromalrc?.lyric, into: \.romaji)
 
+        // 繁体中文歌词与翻译自动转为简体（日语、韩语保持原样），受通用设置「歌词转为简体」控制。
+        if UserDefaults.standard.object(forKey: "settings.lyricsSimplified") as? Bool ?? true {
+            for i in lines.indices {
+                let converted = Self.toSimplifiedChineseIfApplicable(lines[i].text)
+                if converted != lines[i].text {
+                    lines[i].text = converted
+                    if let words = lines[i].words {
+                        lines[i].words = words.map { $0.replacingText(Self.toSimplifiedChineseIfApplicable($0.text)) }
+                    }
+                }
+                if let tr = lines[i].translation {
+                    lines[i].translation = Self.toSimplifiedChineseIfApplicable(tr)
+                }
+            }
+        }
+
         out.lines = lines
         return out
+    }
+
+    /// 仅对纯中文（不含日文假名与韩文谚文）文本执行繁转简。
+    static func toSimplifiedChineseIfApplicable(_ text: String) -> String {
+        guard !text.isEmpty else { return text }
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            if (0x3040...0x30FF).contains(v) || (0xAC00...0xD7AF).contains(v) || (0x1100...0x11FF).contains(v) {
+                return text
+            }
+        }
+        return text.applyingTransform(StringTransform("Traditional-Simplified"), reverse: false) ?? text
     }
 
     /// Spreads a line's time across its characters for a song without word

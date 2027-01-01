@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(iOS)
+import CoreMotion
+#endif
 
 #if os(iOS) || os(macOS)
 
@@ -162,6 +165,10 @@ struct PlaylistCoverFlow: View {
     @State private var motion = CoverFlowMotion()
     @State private var dragOrigin: CGFloat?
     @State private var pendingFollow = false
+    @State private var autoReturnTask: Task<Void, Never>?
+    #if os(iOS)
+    @StateObject private var deviceTilt = CoverFlowDeviceTilt()
+    #endif
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
 
@@ -175,6 +182,10 @@ struct PlaylistCoverFlow: View {
             ZStack(alignment: .top) {
                 CoverFlowStage(position: position, items: items, geometry: geometry, motion: motion, floor: floor, onTap: tap)
                     .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
+                    #if os(iOS)
+                    .rotation3DEffect(.degrees(reduceMotion ? 0 : deviceTilt.yaw), axis: (x: 0, y: 1, z: 0), perspective: 0.35)
+                    .rotation3DEffect(.degrees(reduceMotion ? 0 : deviceTilt.pitch), axis: (x: 1, y: 0, z: 0), perspective: 0.35)
+                    #endif
                 caption
                     .frame(maxWidth: max(0, proxy.size.width - 160))
                     .padding(.top, geometry.center.y + geometry.side / 2 + CoverFlowGeometry.captionGap)
@@ -186,7 +197,24 @@ struct PlaylistCoverFlow: View {
         }
         .background(Color(white: floor))
         .clipped()
-        .onAppear { place() }
+        .onAppear {
+            place()
+            #if os(iOS)
+            if !reduceMotion { deviceTilt.start() }
+            #endif
+        }
+        .onDisappear {
+            autoReturnTask?.cancel()
+            autoReturnTask = nil
+            #if os(iOS)
+            deviceTilt.stop()
+            #endif
+        }
+        #if os(iOS)
+        .onChange(of: reduceMotion) { reduced in
+            if reduced { deviceTilt.stop() } else { deviceTilt.start() }
+        }
+        #endif
         .onChange(of: isTouching) { touching in
             // A cancelled touch never reports its end.
             guard !touching, dragOrigin != nil else { return }
@@ -235,13 +263,17 @@ struct PlaylistCoverFlow: View {
     private func tap(_ index: Int) {
         guard items.indices.contains(index) else { return }
         AppTouchFeedback.perform()
-        if abs(motion.presented - CGFloat(index)) < 0.5 { onOpen(items[index]) } else { move(to: CGFloat(index)) }
+        if abs(motion.presented - CGFloat(index)) < 0.5 { onOpen(items[index]) } else {
+            move(to: CGFloat(index))
+            scheduleAutoReturnToPlaying()
+        }
     }
 
     private func drag(_ geometry: CoverFlowGeometry) -> some Gesture {
         DragGesture(minimumDistance: 6)
             .updating($isTouching) { _, touching, _ in touching = true }
             .onChanged { value in
+                autoReturnTask?.cancel()
                 let origin = dragOrigin ?? motion.presented
                 if dragOrigin == nil { motion.prepareFeedback() }
                 dragOrigin = origin
@@ -251,7 +283,20 @@ struct PlaylistCoverFlow: View {
                 dragOrigin = nil
                 // SwiftUI predicts a quarter second ahead of the release.
                 settle(velocity: -(value.predictedEndTranslation.width - value.translation.width) / geometry.dragStep / 0.25)
+                scheduleAutoReturnToPlaying()
             }
+    }
+
+    private func scheduleAutoReturnToPlaying() {
+        autoReturnTask?.cancel()
+        guard let targetID = playingID, items.contains(where: { $0.id == targetID }) else { return }
+        autoReturnTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(10))
+            guard !Task.isCancelled, dragOrigin == nil, let currentID = playingID,
+                  let idx = items.firstIndex(where: { $0.id == currentID }),
+                  abs(motion.presented - CGFloat(idx)) >= 0.5 else { return }
+            followPlayback(to: currentID)
+        }
     }
 
     /// Past either end the row follows reluctantly.
@@ -508,5 +553,39 @@ private struct CoverFlowArtwork: View {
         }
     }
 }
+
+#if os(iOS)
+/// 监听设备角速度，驱动 Cover Flow 封面随设备转动轻微倾斜，停下后自动平滑回正。
+@MainActor
+private final class CoverFlowDeviceTilt: ObservableObject {
+    @Published var yaw: Double = 0
+    @Published var pitch: Double = 0
+    private let manager = CMMotionManager()
+    private var running = false
+
+    func start() {
+        guard !running, manager.isDeviceMotionAvailable else { return }
+        running = true
+        manager.deviceMotionUpdateInterval = 1.0 / 30.0
+        manager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
+            guard let self, let rate = motion?.rotationRate else { return }
+            let targetYaw = max(-7.0, min(7.0, rate.y * 3.2))
+            let targetPitch = max(-4.0, min(4.0, -rate.x * 2.0))
+            let nextYaw = self.yaw * 0.78 + targetYaw * 0.22
+            let nextPitch = self.pitch * 0.78 + targetPitch * 0.22
+            self.yaw = abs(nextYaw) < 0.04 ? 0 : nextYaw
+            self.pitch = abs(nextPitch) < 0.04 ? 0 : nextPitch
+        }
+    }
+
+    func stop() {
+        guard running else { return }
+        running = false
+        manager.stopDeviceMotionUpdates()
+        yaw = 0
+        pitch = 0
+    }
+}
+#endif
 
 #endif

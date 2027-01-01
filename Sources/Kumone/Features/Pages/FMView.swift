@@ -20,6 +20,7 @@ struct FMView: View {
     @State private var artwork: PlatformImage?
     @State private var previousArtwork: PlatformImage?
     @State private var artworkRevision = 0
+    @State private var coverSwipeOffset: CGFloat = 0
     #endif
 
     private var isPhone: Bool {
@@ -323,6 +324,49 @@ struct FMView: View {
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .shadow(color: .black.opacity(0.35), radius: 28, y: 14)
+        .offset(x: coverSwipeOffset)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 16)
+                .onChanged { value in
+                    guard player.isFMMode else { return }
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    guard abs(dx) > abs(dy) * 1.15 else { return }
+                    let canGoPrev = player.previousPreviewTrack != nil
+                    let allowed = dx < 0 || canGoPrev
+                    coverSwipeOffset = allowed
+                        ? max(-size * 0.45, min(size * 0.45, dx * 0.55))
+                        : max(-24, min(24, dx * 0.18))
+                }
+                .onEnded { value in
+                    guard player.isFMMode else {
+                        coverSwipeOffset = 0
+                        return
+                    }
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    let predictedX = value.predictedEndTranslation.width
+                    let threshold = max(44, size * 0.22)
+                    let committed = abs(dx) > abs(dy) && (abs(dx) >= threshold || (abs(dx) >= 18 && dx * predictedX > 0 && abs(predictedX) >= 90))
+                    if committed {
+                        if dx < 0 {
+                            AppTouchFeedback.perform()
+                            player.next()
+                        } else if player.previousPreviewTrack != nil {
+                            AppTouchFeedback.perform()
+                            player.previous()
+                        }
+                    }
+                    if reduceMotion {
+                        coverSwipeOffset = 0
+                    } else {
+                        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                            coverSwipeOffset = 0
+                        }
+                    }
+                }
+        )
         #else
         ZStack {
             if let cover = track?.album.picUrl?.resizedImageURL(768) {

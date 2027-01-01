@@ -67,6 +67,7 @@ struct NowPlayingView: View {
     /// 放在平台守卫外面，`immersiveControls` 在两端都要能编译。
     @State private var transportCollapsed = false
     @State private var controlsActivityGeneration = 0
+    @State private var immersiveControlsHeight: CGFloat = 216
     #if os(iOS)
     @State private var showSoundEffects = false
     /// Held here rather than by the controls so the panel can sit above the
@@ -736,70 +737,73 @@ struct NowPlayingView: View {
             .accessibilityHidden(showsMotionArtwork)
             .padding(.bottom, showLyricsOnMobile ? 14 : 0)
 
-            ZStack {
-                immersiveArtworkContent(
-                    artworkDimension: artworkDimension,
-                    showsMotionArtwork: showsMotionArtwork
-                )
-                    .opacity(showsExpandedArtwork ? 1 : 0)
-                    .allowsHitTesting(showsExpandedArtwork)
-                    .accessibilityHidden(!showsExpandedArtwork)
+            ZStack(alignment: .bottom) {
+                VStack(spacing: 0) {
+                    immersiveArtworkContent(
+                        artworkDimension: artworkDimension,
+                        showsMotionArtwork: showsMotionArtwork
+                    )
+
+                    if showsMotionArtwork {
+                        CompactTrackHeader(
+                            showsExpandedArtwork: true,
+                            onOpenDestination: onOpenDestination,
+                            onOpenSoundEffects: { showSoundEffects = true },
+                            onToggleVolume: { showsVolumeControl.toggle() },
+                            hidesArtworkSlot: true
+                        )
+                        .padding(.top, 8)
+                        .padding(.bottom, 10)
+                        .transition(.opacity.combined(with: .offset(y: 10)))
+                    }
+
+                    Color.clear
+                        .frame(height: immersiveControlsHeight)
+                        .accessibilityHidden(true)
+                }
+                .opacity(showsExpandedArtwork ? 1 : 0)
+                .allowsHitTesting(showsExpandedArtwork)
+                .accessibilityHidden(!showsExpandedArtwork)
 
                 NowPlayingLyricsPager(isShown: showLyricsOnMobile, horizontalInset: 32, suppressLyricsTapUntil: $suppressLyricsTapUntil) {
-                    IOSImmersiveLyricsColumn(isVisible: showLyricsOnMobile)
-                        .contentShape(Rectangle())
-                        .onTapGesture { handleImmersiveLyricsTap() }
-                        // 歌词是 ScrollView，轻点常常被判成滚动准备而丢掉；收起态下
-                        // 再并行挂一次点按，只负责把操控栏叫回来。
-                        .simultaneousGesture(
-                            TapGesture().onEnded {
-                                guard transportCollapsed, settings.hideTransportWhilePlaying else { return }
-                                registerControlsActivity()
-                            }
-                        )
-                        // 收起态：向下拨（回看前面的词）才把操控栏叫回来；
-                        // 向上拨是往后面的词看，属于看歌词本身，不打断。
-                        .simultaneousGesture(
-                            DragGesture(minimumDistance: 12).onEnded { value in
-                                guard transportCollapsed, settings.hideTransportWhilePlaying else { return }
-                                let dy = value.translation.height
-                                guard dy > 12, abs(dy) > abs(value.translation.width) else { return }
-                                registerControlsActivity()
-                            }
-                        )
+                    IOSImmersiveLyricsColumn(
+                        isVisible: showLyricsOnMobile,
+                        bottomOverlayHeight: immersiveControlsHeight,
+                        controlsCollapsed: transportCollapsed && settings.hideTransportWhilePlaying
+                    )
+                    .contentShape(Rectangle())
+                    .onTapGesture { handleImmersiveLyricsTap() }
+                    // 收起态：向下拨（回看前面的词）才把操控栏叫回来；
+                    // 向上拨是往后面的词看，属于看歌词本身，不打断。
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 12).onEnded { value in
+                            guard transportCollapsed, settings.hideTransportWhilePlaying else { return }
+                            let dy = value.translation.height
+                            guard dy > 12, abs(dy) > abs(value.translation.width) else { return }
+                            registerControlsActivity()
+                        }
+                    )
                 }
                 .offset(y: showLyricsOnMobile || !motionReady ? 0 : 14)
                 .opacity(showLyricsOnMobile ? 1 : 0)
                 .allowsHitTesting(showLyricsOnMobile)
                 .accessibilityHidden(!showLyricsOnMobile)
                 .overlay(alignment: .bottom) {
-                    if showLyricsOnMobile && !transportCollapsed {
+                    if showLyricsOnMobile && !(transportCollapsed && settings.hideTransportWhilePlaying) {
                         LyricsQuickDisplayToggles()
-                            .padding(.bottom, 6)
+                            .padding(.bottom, immersiveControlsHeight + 6)
                             .transition(.opacity)
                     }
                 }
+
+                immersiveControls(containerWidth: size.width)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            if showsMotionArtwork {
-                CompactTrackHeader(
-                    showsExpandedArtwork: true,
-                    onOpenDestination: onOpenDestination,
-                    onOpenSoundEffects: { showSoundEffects = true },
-                    onToggleVolume: { showsVolumeControl.toggle() },
-                    hidesArtworkSlot: true
-                )
-                .padding(.top, 8)
-                .padding(.bottom, 10)
-                .transition(.opacity.combined(with: .offset(y: 10)))
-            }
-
-            immersiveControls
         }
         .animation(transitionCurve, value: showsMotionArtwork)
         .frame(width: max(size.width - 64, 0))
         .padding(.horizontal, 32)
+        .clipped()
         .overlayPreferenceValue(ImmersiveArtworkFramePreferenceKey.self) { frames in
             GeometryReader { proxy in
                 if let compactAnchor = frames[.compact],
@@ -865,17 +869,20 @@ struct NowPlayingView: View {
     }
 
     private var immersiveControls: some View {
-        collapsingControls {
+        immersiveControls(containerWidth: nil)
+    }
+
+    private func immersiveControls(containerWidth: CGFloat?) -> some View {
+        collapsingControls(containerWidth: containerWidth) {
             immersiveControlsContent
                 .padding(.top, showLyricsOnMobile ? 14 : 0)
                 .padding(.bottom, 10)
         }
         .accessibilityIdentifier("immersiveControls")
-        // 收起后这一片空白仍然能点：一碰就展开，并重新开始计时。
-        .contentShape(Rectangle())
         .simultaneousGesture(TapGesture().onEnded {
-            if transportCollapsed { AppTouchFeedback.perform() }
-            registerControlsActivity()
+            if !transportCollapsed {
+                registerControlsActivity()
+            }
         })
         .task(id: controlsActivityGeneration) {
             guard settings.hideTransportWhilePlaying, player.isPlaying, showLyricsOnMobile,
@@ -915,51 +922,55 @@ struct NowPlayingView: View {
         }
     }
 
-    /// 歌词页自然播放时收起的整块操控区：进度、播放键、音量、底栏一起藏起来，
-    /// 高度收到 0，歌词铺到底；点歌词或空白又把它带回来。
-    private func collapsingControls<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        content()
-            .frame(height: transportCollapsed ? 0 : nil)
-            .opacity(transportCollapsed ? 0 : 1)
-            .clipped()
-            .allowsHitTesting(!transportCollapsed)
-            .accessibilityHidden(transportCollapsed)
-            // 收起后整块高度是 0，外层 `contentShape` 的命中区也跟着变成 0，
-            // 手指落在原来操控栏的位置时什么都没接住。这里补一条从
-            // 这块 0 高度视图向上溢出的透明把手：不占布局、不进歌词的滚动视图，
-            // 点一下或上滑就能把操控栏叫回来。
-            .overlay(alignment: .bottom) {
-                if transportCollapsed {
-                    collapsedControlsHandle
+    /// 对齐 Apple Music 的操作栏隐藏与唤起逻辑：
+    /// 隐藏时操作栏向下滑出并透明（不改变高度，歌词容器高度与当前行锚点不变），
+    /// 同时在原操作栏区域保留透明点击拦截层，点击隐藏区域只唤起操作栏，不穿透触发歌词跳转。
+    private func collapsingControls<Content: View>(
+        containerWidth: CGFloat? = nil,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        let hidden = showLyricsOnMobile && transportCollapsed && settings.hideTransportWhilePlaying
+        return content()
+            .background {
+                GeometryReader { geo in
+                    Color.clear
+                        .onAppear {
+                            if geo.size.height > 1 {
+                                immersiveControlsHeight = geo.size.height
+                            }
+                        }
+                        .onChange(of: geo.size.height) { h in
+                            if h > 1, abs(h - immersiveControlsHeight) > 0.5 {
+                                immersiveControlsHeight = h
+                            }
+                        }
                 }
             }
-    }
-
-    /// 收起态露出的一条透明把手，只负责把操控栏叫回来。
-    private var collapsedControlsHandle: some View {
-        Color.clear
-            .frame(height: Self.collapsedControlsHandleHeight)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                if transportCollapsed { AppTouchFeedback.perform() }
-                registerControlsActivity()
+            .offset(y: hidden ? 160 : 0)
+            .opacity(hidden ? 0 : 1)
+            .allowsHitTesting(!hidden)
+            .accessibilityHidden(hidden)
+            .animation(controlsAnimation, value: hidden)
+            .background {
+                // 隐藏后保留原操控栏的点击区域，点击只唤起操作栏，避免点到后面的歌词。
+                Color.clear
+                    .frame(width: hidden ? containerWidth : nil)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        #if os(iOS)
+                        guard hidden, Date() >= suppressLyricsTapUntil else { return }
+                        #else
+                        guard hidden else { return }
+                        #endif
+                        AppTouchFeedback.perform()
+                        registerControlsActivity()
+                    }
+                    .accessibilityIdentifier("collapsedControlsHandle")
+                    .accessibilityLabel("显示播放控制")
+                    .accessibilityAddTraits(hidden ? .isButton : [])
+                    .accessibilityHidden(!hidden)
             }
-            .gesture(
-                DragGesture(minimumDistance: 12).onEnded { value in
-                    // 只认下滑：上滑留给歌词自己滚，横滑留给翻到评论页。
-                    guard value.translation.height > 12,
-                          abs(value.translation.height) > abs(value.translation.width) else { return }
-                    registerControlsActivity()
-                }
-            )
-            .accessibilityIdentifier("collapsedControlsHandle")
-            .accessibilityLabel("显示播放控制")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { registerControlsActivity() }
     }
-
-    /// 收起态把手上探进歌词区的高度。
-    private static let collapsedControlsHandleHeight: CGFloat = 64
 
     /// 点歌词：收起状态下先把操控区拿回来，展开状态下才回封面。
     private func handleImmersiveLyricsTap() {
@@ -1685,27 +1696,42 @@ struct LyricMainText: View {
                 )
             }
             #else
-            TimelineView(.animation(
-                minimumInterval: 1 / 30,
-                paused: !isActive || !player.isPlaying || !windowVisibility.isVisible
-            )) { _ in
-                let alphas: [Double]? = isActive ? Self.alphas(for: line, words: words, at: player.livePlaybackTime) : nil
-                if singleLine {
-                    Text(Self.compactWipe(
-                        line.text,
-                        alphas: alphas ?? Array(repeating: isActive ? 1.0 : inactiveOpacity, count: line.text.count),
-                        color: solidPlayerInk ?? (followsCustomColor ? (flowColor ?? settings.lyricInk ?? highlightColor) : highlightColor)
-                    ))
-                    .font(LyricFont.swiftUIFont(size: scaledSize, weight: weight, rounded: false))
-                    .lineLimit(1)
-                    .multilineTextAlignment(.center)
-                } else {
-                    LyricText(
-                        line: line, size: scaledSize, weight: weight,
-                        color: solidPlayerInk?.opacity(isActive ? 1 : 0.28)
-                            ?? (flowColor ?? highlightColor.opacity(isActive ? 1 : inactiveOpacity)),
-                        usesSettingsInk: followsCustomColor && solidPlayerInk == nil && !whiteInk && flowColor == nil, alignment: alignment, alphas: alphas
-                    )
+            if isActive && !singleLine {
+                let activeColor = solidPlayerInk
+                    ?? (followsCustomColor ? (flowColor ?? (whiteInk ? highlightColor : (settings.lyricInk ?? highlightColor))) : highlightColor)
+                AMKaraokeLyricLine(
+                    line: line,
+                    words: words,
+                    size: scaledSize,
+                    weight: weight,
+                    color: activeColor,
+                    alignment: alignment,
+                    revision: player.lyricsCursor.seekRevision,
+                    playing: player.isPlaying && windowVisibility.isVisible
+                )
+            } else {
+                TimelineView(.animation(
+                    minimumInterval: 1 / 30,
+                    paused: !isActive || !player.isPlaying || !windowVisibility.isVisible
+                )) { _ in
+                    let alphas: [Double]? = isActive ? Self.alphas(for: line, words: words, at: player.livePlaybackTime) : nil
+                    if singleLine {
+                        Text(Self.compactWipe(
+                            line.text,
+                            alphas: alphas ?? Array(repeating: isActive ? 1.0 : inactiveOpacity, count: line.text.count),
+                            color: solidPlayerInk ?? (followsCustomColor ? (flowColor ?? settings.lyricInk ?? highlightColor) : highlightColor)
+                        ))
+                        .font(LyricFont.swiftUIFont(size: scaledSize, weight: weight, rounded: false))
+                        .lineLimit(1)
+                        .multilineTextAlignment(.center)
+                    } else {
+                        LyricText(
+                            line: line, size: scaledSize, weight: weight,
+                            color: solidPlayerInk?.opacity(isActive ? 1 : 0.28)
+                                ?? (flowColor ?? highlightColor.opacity(isActive ? 1 : inactiveOpacity)),
+                            usesSettingsInk: followsCustomColor && solidPlayerInk == nil && !whiteInk && flowColor == nil, alignment: alignment, alphas: alphas
+                        )
+                    }
                 }
             }
             #endif
@@ -1780,6 +1806,8 @@ private struct IOSImmersiveLyricsColumn: View {
         return .white
     }
     var isVisible = true
+    var bottomOverlayHeight: CGFloat = 0
+    var controlsCollapsed = false
 
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var lyricsCursor = PlayerService.shared.lyricsCursor
@@ -1814,7 +1842,7 @@ private struct IOSImmersiveLyricsColumn: View {
                                                            value: [line.id: geo.frame(in: .global).minY])
                                 })
                             }
-                            Color.clear.frame(height: 96)
+                            Color.clear.frame(height: max(96, bottomOverlayHeight + 64))
                         }
                         .padding(.horizontal, 4)
                     }
@@ -1826,37 +1854,29 @@ private struct IOSImmersiveLyricsColumn: View {
                     .onChange(of: viewport.size.height) { height in
                         viewportTop = viewport.frame(in: .global).minY
                         viewportHeight = max(1, height)
-                        // 操控区收起/展开会让可视区变高变矮，当前行跟着偏出中心；
-                        // 等高度动画走完再按同一条曲线归中一次，中间不逐帧追。
-                        recenterTask?.cancel()
-                        recenterTask = Task { @MainActor in
-                            try? await Task.sleep(for: .milliseconds(360))
-                            guard !Task.isCancelled, !isUserScrolling, let activeIndex else { return }
-                            withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.38)) {
-                                proxy.scrollTo(activeIndex, anchor: .center)
-                            }
-                        }
                     }
-                    .mask(edgeMask)
+                    .mask(edgeMask(height: viewport.size.height))
                     .accessibilityIdentifier("syncedLyricsScroll")
                     .onChange(of: lyricsCursor.activeIndex) { index in
                         guard index != activeIndex else { return }
                         activeIndex = index
                         guard !isUserScrolling, let index else { return }
+                        let anchor = scrollAnchor(for: viewport.size.height)
                         withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.38)) {
-                            proxy.scrollTo(index, anchor: .center)
+                            proxy.scrollTo(index, anchor: anchor)
                         }
                     }
                     .onAppear {
-                        adoptCursor(proxy: proxy)
+                        adoptCursor(proxy: proxy, viewportHeight: viewport.size.height)
                     }
                     .onChange(of: player.currentTrack?.id) { _ in
                         activeIndex = nil
                     }
                     .lyricsScrollTracking(isUserScrolling: $isUserScrolling) {
                         guard let activeIndex else { return }
+                        let anchor = scrollAnchor(for: viewport.size.height)
                         withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
-                            proxy.scrollTo(activeIndex, anchor: .center)
+                            proxy.scrollTo(activeIndex, anchor: anchor)
                         }
                     }
                     .overlay(alignment: .top) {
@@ -1867,7 +1887,7 @@ private struct IOSImmersiveLyricsColumn: View {
                                 if !player.isPlaying { player.togglePlayPause() }
                                 isUserScrolling = false
                             }
-                            .offset(y: max(0, viewport.size.height / 2 - 16))
+                            .offset(y: max(0, viewport.size.height * scrollAnchor(for: viewport.size.height).y - 16))
                             .transition(.opacity)
                         }
                     }
@@ -1901,9 +1921,18 @@ private struct IOSImmersiveLyricsColumn: View {
     }
 
 
+    /// 对齐 Apple Music：歌词可视区高度固定，锚点固定在操作栏上方区域的中点，
+    /// 操作栏隐藏/显示时当前行垂直位置不变，隐藏区域仅通过底部渐隐遮罩露出更多歌词。
+    private func scrollAnchor(for viewportHeight: CGFloat) -> UnitPoint {
+        guard bottomOverlayHeight > 0, viewportHeight > 1 else { return .center }
+        let visibleAboveControls = max(1, viewportHeight - bottomOverlayHeight)
+        let y = min(0.5, max(0.26, (visibleAboveControls * 0.5) / viewportHeight))
+        return UnitPoint(x: 0.5, y: y)
+    }
+
     private func focusedLyricLine(in lyrics: ParsedLyrics, viewportHeight: CGFloat) -> LyricLine? {
         guard !rowTops.isEmpty else { return nil }
-        let centerY = viewportTop + viewportHeight / 2
+        let centerY = viewportTop + viewportHeight * scrollAnchor(for: viewportHeight).y
         var bestLine: LyricLine?
         var bestDistance = CGFloat.greatestFiniteMagnitude
         for line in lyrics.lines {
@@ -1921,28 +1950,32 @@ private struct IOSImmersiveLyricsColumn: View {
     /// where waiting for the next line change would leave the lyrics parked at
     /// the top. Scrolling is deferred a turn: the list has not laid out yet
     /// while `onAppear` runs, and `scrollTo` on an unlaid list does nothing.
-    private func adoptCursor(proxy: ScrollViewProxy) {
+    private func adoptCursor(proxy: ScrollViewProxy, viewportHeight: CGFloat) {
         let index = lyricsCursor.activeIndex
         activeIndex = index
         guard let index else { return }
+        let anchor = scrollAnchor(for: viewportHeight)
         DispatchQueue.main.async {
             withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) {
-                proxy.scrollTo(index, anchor: .center)
+                proxy.scrollTo(index, anchor: anchor)
             }
         }
     }
 
-    private var edgeMask: some View {
-        LinearGradient(
+    private func edgeMask(height: CGFloat) -> some View {
+        let overlay = controlsCollapsed ? 0 : bottomOverlayHeight
+        let bottom = min(1, max(0.12, (height - overlay) / max(height, 1)))
+        return LinearGradient(
             stops: [
                 .init(color: .clear, location: 0),
-                .init(color: .black, location: 0.12),
-                .init(color: .black, location: 0.85),
-                .init(color: .clear, location: 1),
+                .init(color: .black, location: min(0.12, bottom * 0.25)),
+                .init(color: .black, location: max(0.12, bottom - 0.12)),
+                .init(color: .clear, location: bottom),
             ],
             startPoint: .top,
             endPoint: .bottom
         )
+        .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.34), value: controlsCollapsed)
     }
 
     /// 只按「此刻看得见的那几句」铺色：第一句取起始色、最后一句取末尾色。

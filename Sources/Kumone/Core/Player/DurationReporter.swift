@@ -21,10 +21,18 @@ final class DurationReporter {
         case kugou
     }
 
-    /// 返回给设置页展示的平台今日上报时长与最近上报时间摘要。
+    /// 返回给设置页展示的平台今日上报时长、待补报时长与最近上报时间摘要。
     func reportedTimeSummary(for platform: Platform) -> String {
         let seconds = DurationReporterStorage.dailyReportedSeconds(for: platform)
+        let pending = DurationReporterStorage.pendingSeconds(for: platform)
         let lastDate = DurationReporterStorage.lastReportedAt(for: platform)
+        if pending > 0 {
+            let pendingText = "待补报 \(Self.formatDuration(pending))"
+            if seconds > 0 {
+                return "\(Self.formatDuration(seconds)) · \(pendingText)"
+            }
+            return pendingText
+        }
         if seconds > 0 {
             let durationText = Self.formatDuration(seconds)
             if let lastDate {
@@ -36,6 +44,41 @@ final class DurationReporter {
             return Self.formatPastDate(lastDate)
         }
         return String(localized: "未上报")
+    }
+
+    struct ManualRefreshSummary: Sendable {
+        let uploadedSegments: Int
+        let uploadedSeconds: Int
+        let remainingSegments: Int
+        let remainingSeconds: Int
+    }
+
+    /// 手动刷新歌曲上报：先结算当前正在播放曲目的增量时长，再立即对所有已开启平台
+    /// 强制补报本地队列中的待上报记录（忽略退避冷却与单次条数上限）。
+    func manualRefreshAndFlush() async -> ManualRefreshSummary {
+        if isPlaying && !sessionClosed && current != nil {
+            accumulateListening()
+            settleCurrentSegment(final: false, completed: false)
+        }
+        var uploadedSegments = 0
+        var uploadedSeconds = 0
+        var remainingSegments = 0
+        var remainingSeconds = 0
+        for platform in Platform.allCases where isEnabled(for: platform) {
+            let creds = credentialsSnapshot(for: platform)
+            let res = await worker.flush(platform: platform, credentials: creds, force: true)
+            uploadedSegments += res.uploadedSegments
+            uploadedSeconds += res.uploadedSeconds
+            remainingSegments += res.remainingSegments
+            remainingSeconds += res.remainingSeconds
+        }
+        NotificationCenter.default.post(name: Self.statsDidChangeNotification, object: nil)
+        return ManualRefreshSummary(
+            uploadedSegments: uploadedSegments,
+            uploadedSeconds: uploadedSeconds,
+            remainingSegments: remainingSegments,
+            remainingSeconds: remainingSeconds
+        )
     }
 
     private static func formatDuration(_ totalSeconds: Int) -> String {
@@ -607,8 +650,21 @@ private enum DurationReporterStorage {
     }
 
     static func saveQueue(_ list: [PendingSegment], for platform: DurationReporter.Platform) {
-        guard let data = try? JSONEncoder().encode(list) else { return }
-        try? data.write(to: queueURL(for: platform), options: .atomic)
+        let url = queueURL(for: platform)
+        if list.isEmpty {
+            try? FileManager.default.removeItem(at: url)
+        } else if let data = try? JSONEncoder().encode(list) {
+            try? data.write(to: url, options: .atomic)
+        }
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: DurationReporter.statsDidChangeNotification, object: nil)
+        }
+    }
+
+    static func pendingSeconds(for platform: DurationReporter.Platform) -> Int {
+        loadQueue(for: platform)
+            .filter { $0.kind == "duration" && $0.seconds > 0 }
+            .reduce(0) { $0 + $1.seconds }
     }
 }
 
@@ -638,26 +694,48 @@ private actor DurationReporterWorker {
         await flush(platform: segment.platform, credentials: credentials)
     }
 
-    func flush(platform: DurationReporter.Platform, credentials: [String: String]) async {
-        guard !flushing.contains(platform) else { return }
+    struct FlushResult: Sendable {
+        let uploadedSegments: Int
+        let uploadedSeconds: Int
+        let remainingSegments: Int
+        let remainingSeconds: Int
+    }
+
+    @discardableResult
+    func flush(platform: DurationReporter.Platform, credentials: [String: String], force: Bool = false) async -> FlushResult {
+        guard !flushing.contains(platform) else {
+            let rem = DurationReporterStorage.loadQueue(for: platform).filter { $0.kind == "duration" && $0.seconds > 0 }
+            return FlushResult(uploadedSegments: 0, uploadedSeconds: 0, remainingSegments: rem.count, remainingSeconds: rem.reduce(0) { $0 + $1.seconds })
+        }
         flushing.insert(platform)
         defer { flushing.remove(platform) }
 
         let now = Int64(Date().timeIntervalSince1970)
         var list = DurationReporterStorage.loadQueue(for: platform)
-        // Drop segments whose process died mid-flight (attempted == true) or expired (> 7 days).
-        let cleaned = list.filter { !$0.attempted && (now - $0.queuedAt <= 7 * 24 * 3600) }
-        if cleaned.count != list.count {
-            list = cleaned
+        // 清理过期记录（> 7 天）；之前未完成发送的 attempted 记录在手动刷新或重启后恢复为可补报，不静默丢弃。
+        var changed = false
+        list = list.compactMap { seg in
+            guard now - seg.queuedAt <= 7 * 24 * 3600 else { changed = true; return nil }
+            if seg.attempted {
+                var copy = seg
+                copy.attempted = false
+                changed = true
+                return copy
+            }
+            return seg
+        }
+        if changed {
             DurationReporterStorage.saveQueue(list, for: platform)
         }
 
-        let maxPerFlush = platform == .netease ? 5 : 3
+        let maxPerFlush = force ? 100 : (platform == .netease ? 5 : 3)
         var tried = 0
+        var uploadedSegments = 0
+        var uploadedSeconds = 0
         while tried < maxPerFlush {
             guard await DurationReporter.shared.isEnabled(for: platform) else { break }
             list = DurationReporterStorage.loadQueue(for: platform)
-            guard let index = list.firstIndex(where: { !$0.attempted && $0.nextAttemptAt <= now }) else {
+            guard let index = list.firstIndex(where: { !$0.attempted && (force || $0.nextAttemptAt <= now) }) else {
                 break
             }
             var segment = list[index]
@@ -698,18 +776,25 @@ private actor DurationReporterWorker {
                 if platform == .qishui {
                     scheduleQishuiRetry(afterSeconds: delay)
                 }
-                return
+                let rem = list.filter { $0.kind == "duration" && $0.seconds > 0 }
+                return FlushResult(uploadedSegments: uploadedSegments, uploadedSeconds: uploadedSeconds,
+                                   remainingSegments: rem.count, remainingSeconds: rem.reduce(0) { $0 + $1.seconds })
             case .accepted:
                 if let idx = foundIndex { list.remove(at: idx) }
                 DurationReporterStorage.saveQueue(list, for: platform)
                 if segment.kind == "duration" && segment.seconds > 0 {
                     DurationReporterStorage.addDailyReportedSeconds(segment.seconds, for: platform)
+                    uploadedSegments += 1
+                    uploadedSeconds += segment.seconds
                 }
             case .drop:
                 if let idx = foundIndex { list.remove(at: idx) }
                 DurationReporterStorage.saveQueue(list, for: platform)
             }
         }
+        let rem = DurationReporterStorage.loadQueue(for: platform).filter { $0.kind == "duration" && $0.seconds > 0 }
+        return FlushResult(uploadedSegments: uploadedSegments, uploadedSeconds: uploadedSeconds,
+                           remainingSegments: rem.count, remainingSeconds: rem.reduce(0) { $0 + $1.seconds })
     }
 
     // MARK: - 1. NetEase NCBL v3
@@ -1278,14 +1363,15 @@ private actor DurationReporterWorker {
         await ensureQQQIMEI()
 
         // Session-expiry probe (expired sessions return code=0 on imusic_tj without crediting time).
+        // 只有明确探测成功 (code == 0) 才继续上报，否则保留在本地待补报队列，避免官方未计入却虚增本地已上报时长。
         let probe = await qqMusicu(module: "music.soundPower.SoundPowerSvr", method: "QueryLevelDetailPage",
                                    param: [:], creds: creds, includeAuth: true)
-        if [1000, 4000, 104400, 104401].contains(probe.code) { return .preSendFailed }
+        guard probe.code == 0 else { return .preSendFailed }
 
         guard let session = await ensureQQSession() else { return .preSendFailed }
         guard let identity = await resolveQQIdentity(segment: segment, creds: creds) else { return .preSendFailed }
         guard let vkey = await fetchQQVKey(songMid: segment.qqMid, mediaMid: identity.mediaMid, creds: creds) else {
-            return .drop
+            return .preSendFailed
         }
 
         let optime = Int64(Date().timeIntervalSince1970)
@@ -1347,7 +1433,7 @@ private actor DurationReporterWorker {
 
         let (data, status, err) = await Self.ephemeralRequest(.qq, req)
         guard err == nil, status == 200, let data, Self.parseQQReportCode(data) == 0 else {
-            return .drop
+            return .preSendFailed
         }
         if segment.first {
             _ = await qqMusicu(
@@ -1374,6 +1460,7 @@ private actor DurationReporterWorker {
     private static let qishuiPCUserAgent = "LunaPC/4.0.0(604844871)"
     private static let qishuiCronetUserAgent = "Cronet/TTNetVersion:992a646e 2026-06-12 QuicVersion:40cc763c 2025-07-01"
     private static let qishuiSignerURLKey = "antunes.dr.qishuiSignerURL"
+    private static let qishuiSignerURLsKey = "antunes.dr.qishuiSignerURLs"
     private static let qishuiSignerTokenKey = "antunes.dr.qishuiSignerToken"
     private static let qishuiSignerFetchedAtKey = "antunes.dr.qishuiSignerURLFetchedAt"
 
@@ -1468,6 +1555,46 @@ private actor DurationReporterWorker {
         return true
     }
 
+    private static func normalizeSignerURL(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let url = URL(string: trimmed),
+              url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased(),
+              !host.isEmpty, host.contains("."),
+              host != "localhost", !host.hasSuffix(".local"),
+              url.user == nil, url.password == nil, url.port == nil,
+              url.path.isEmpty || url.path == "/" else {
+            return nil
+        }
+        return "https://\(host)"
+    }
+
+    private func qishuiSignerURLs() -> [String] {
+        let d = UserDefaults.standard
+        var urls: [String] = []
+        if let saved = d.stringArray(forKey: Self.qishuiSignerURLsKey) {
+            for item in saved {
+                if let clean = Self.normalizeSignerURL(item), !urls.contains(clean) {
+                    urls.append(clean)
+                }
+            }
+        }
+        if let single = d.string(forKey: Self.qishuiSignerURLKey),
+           let clean = Self.normalizeSignerURL(single),
+           !urls.contains(clean) {
+            urls.append(clean)
+        }
+        return urls
+    }
+
+    private func saveQishuiSignerURLs(_ urls: [String]) {
+        guard let first = urls.first else { return }
+        let d = UserDefaults.standard
+        d.set(urls, forKey: Self.qishuiSignerURLsKey)
+        d.set(first, forKey: Self.qishuiSignerURLKey)
+    }
+
     private func qishuiRefreshSignerConfig(force: Bool, overwriteToken: Bool) async -> Bool {
         let d = UserDefaults.standard
         let now = Date().timeIntervalSince1970
@@ -1504,8 +1631,9 @@ private actor DurationReporterWorker {
         sources.append("https://raw.githubusercontent.com/AuqarX/coda-duration-tweak/main/signer-url.txt?t=\(ts)")
         sources.append("https://ghfast.top/https://raw.githubusercontent.com/AuqarX/coda-duration-tweak/main/signer-url.txt?t=\(ts)")
 
-        var matchedHost = ""
-        var matchedFields: [String]? = nil
+        let tokenSet = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
+        var matchedURLs: [String] = []
+        var matchedToken = ""
         for src in sources {
             guard let sourceURL = URL(string: src) else { continue }
             var req = URLRequest(url: sourceURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
@@ -1515,40 +1643,40 @@ private actor DurationReporterWorker {
                 req.setValue("application/vnd.github.raw+json", forHTTPHeaderField: "Accept")
             }
             let (data, status, err) = await Self.ephemeralRequest(.qishui, req)
-            guard err == nil, status == 200, let data, !data.isEmpty, data.count <= 512,
+            guard err == nil, status == 200, let data, !data.isEmpty, data.count <= 2048,
                   let text = String(data: data, encoding: .utf8) else { continue }
             let fields = text.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
-            guard let candidate = fields.first, let url = URL(string: candidate),
-                  url.scheme?.lowercased() == "https",
-                  let host = url.host?.lowercased(),
-                  host.hasSuffix(".run.pinggy-free.link") || host.hasSuffix(".pinggy.link"),
-                  url.user == nil, url.password == nil, url.port == nil,
-                  url.path.isEmpty || url.path == "/" else { continue }
-            matchedHost = host
-            matchedFields = fields
+            var urls: [String] = []
+            var tokenCandidate = ""
+            for field in fields {
+                if let clean = Self.normalizeSignerURL(field) {
+                    if !urls.contains(clean) { urls.append(clean) }
+                } else if tokenCandidate.isEmpty,
+                          !field.contains("://"),
+                          field.count >= 16, field.count <= 128,
+                          field.unicodeScalars.allSatisfy({ tokenSet.contains($0) }) {
+                    tokenCandidate = field
+                }
+            }
+            guard !urls.isEmpty else { continue }
+            matchedURLs = urls
+            matchedToken = tokenCandidate
             break
         }
 
-        guard let fields = matchedFields else {
+        guard !matchedURLs.isEmpty else {
             return qishuiFillBuiltInTokenIfNeeded()
         }
         var changed = false
-        let clean = "https://\(matchedHost)"
-        if d.string(forKey: Self.qishuiSignerURLKey) != clean {
-            d.set(clean, forKey: Self.qishuiSignerURLKey)
+        if qishuiSignerURLs() != matchedURLs {
+            saveQishuiSignerURLs(matchedURLs)
             changed = true
         }
-        if fields.count > 1 {
-            let remoteToken = fields[1]
-            let tokenSet = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
-            let tokenOK = remoteToken.count >= 16 && remoteToken.count <= 128
-                && remoteToken.unicodeScalars.allSatisfy { tokenSet.contains($0) }
-            if tokenOK {
-                let oldToken = d.string(forKey: Self.qishuiSignerTokenKey) ?? ""
-                if remoteToken != oldToken && (overwriteToken || oldToken.isEmpty) {
-                    d.set(remoteToken, forKey: Self.qishuiSignerTokenKey)
-                    changed = true
-                }
+        if !matchedToken.isEmpty {
+            let oldToken = d.string(forKey: Self.qishuiSignerTokenKey) ?? ""
+            if matchedToken != oldToken && (overwriteToken || oldToken.isEmpty) {
+                d.set(matchedToken, forKey: Self.qishuiSignerTokenKey)
+                changed = true
             }
         }
         if qishuiFillBuiltInTokenIfNeeded() { changed = true }
@@ -1557,14 +1685,13 @@ private actor DurationReporterWorker {
 
     private func qishuiApplySignature(to request: inout URLRequest, bodyData: Data, allowRefresh: Bool, retried: Bool) async -> Bool {
         let d = UserDefaults.standard
-        var base = (d.string(forKey: Self.qishuiSignerURLKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let bases = qishuiSignerURLs()
         let token = d.string(forKey: Self.qishuiSignerTokenKey) ?? ""
-        if (base.isEmpty || token.isEmpty), !retried, allowRefresh {
+        if (bases.isEmpty || token.isEmpty), !retried, allowRefresh {
             _ = await qishuiRefreshSignerConfig(force: true, overwriteToken: false)
             return await qishuiApplySignature(to: &request, bodyData: bodyData, allowRefresh: allowRefresh, retried: true)
         }
-        guard !base.isEmpty, !token.isEmpty else { return false }
-        while base.hasSuffix("/") { base.removeLast() }
+        guard !bases.isEmpty, !token.isEmpty else { return false }
         let bodyStr = String(data: bodyData, encoding: .utf8) ?? ""
         let payload: [String: Any] = [
             "url": request.url?.absoluteString ?? "",
@@ -1572,34 +1699,45 @@ private actor DurationReporterWorker {
             "body": bodyStr,
             "deviceId": qishuiDeviceID(),
         ]
-        guard let signURL = URL(string: "\(base)/sign"),
-              let payloadData = try? JSONSerialization.data(withJSONObject: payload) else { return false }
-        var signReq = URLRequest(url: signURL)
-        signReq.httpMethod = "POST"
-        signReq.timeoutInterval = allowRefresh ? 20 : 8
-        signReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        signReq.setValue(token, forHTTPHeaderField: "x-signer-token")
-        signReq.httpBody = payloadData
+        guard let payloadData = try? JSONSerialization.data(withJSONObject: payload) else { return false }
+        let timeout: TimeInterval = allowRefresh ? 15 : 8
 
-        let (data, status, err) = await Self.ephemeralRequest(.qishui, signReq)
-        let parsed = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-        let headers = parsed?["headers"] as? [String: Any]
-        let helios = headers?["X-Helios"] as? String ?? ""
-        let medusa = headers?["X-Medusa"] as? String ?? ""
-        if err != nil || status != 200 || helios.isEmpty || medusa.isEmpty {
-            if allowRefresh, !retried, await qishuiRefreshSignerConfig(force: true, overwriteToken: true) {
-                return await qishuiApplySignature(to: &request, bodyData: bodyData, allowRefresh: allowRefresh, retried: true)
-            }
-            return false
-        }
-        if let headers {
-            for (name, val) in headers {
-                if let strVal = val as? String {
-                    request.setValue(strVal, forHTTPHeaderField: name)
+        for (index, rawBase) in bases.enumerated() {
+            var base = rawBase.trimmingCharacters(in: .whitespacesAndNewlines)
+            while base.hasSuffix("/") { base.removeLast() }
+            guard let signURL = URL(string: "\(base)/sign") else { continue }
+            var signReq = URLRequest(url: signURL)
+            signReq.httpMethod = "POST"
+            signReq.timeoutInterval = timeout
+            signReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            signReq.setValue(token, forHTTPHeaderField: "x-signer-token")
+            signReq.httpBody = payloadData
+
+            let (data, status, err) = await Self.ephemeralRequest(.qishui, signReq)
+            let parsed = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            let headers = parsed?["headers"] as? [String: Any]
+            let helios = headers?["X-Helios"] as? String ?? ""
+            let medusa = headers?["X-Medusa"] as? String ?? ""
+            if err == nil, status == 200, !helios.isEmpty, !medusa.isEmpty, let headers {
+                for (name, val) in headers {
+                    if let strVal = val as? String, !strVal.isEmpty {
+                        request.setValue(strVal, forHTTPHeaderField: name)
+                    }
                 }
+                if index > 0 {
+                    var reordered = [bases[index]]
+                    for (j, item) in bases.enumerated() where j != index {
+                        reordered.append(item)
+                    }
+                    saveQishuiSignerURLs(reordered)
+                }
+                return true
             }
         }
-        return true
+        if allowRefresh, !retried, await qishuiRefreshSignerConfig(force: true, overwriteToken: true) {
+            return await qishuiApplySignature(to: &request, bodyData: bodyData, allowRefresh: allowRefresh, retried: true)
+        }
+        return false
     }
 
     private func sendQishuiSegment(segment: PendingSegment, credentials: [String: String]) async -> SendOutcome {

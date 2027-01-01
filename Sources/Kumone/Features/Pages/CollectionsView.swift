@@ -68,9 +68,7 @@ struct CollectionsView: View {
                             } else {
                                 CardGrid(minWidth: 140) {
                                     ForEach(qqArtists) { artist in
-                                        NavigationLink {
-                                            QQArtistDetailView(artist: artist)
-                                        } label: {
+                                        NavigationLink(value: Destination.qqTrackArtist(ArtistRef(id: Int(artist.id) ?? 0, name: artist.name, qqMid: artist.mid))) {
                                             VStack(spacing: 10) {
                                                 CachedAsyncImage(url: URL(string: artist.coverURL))
                                                     .frame(width: 128, height: 128)

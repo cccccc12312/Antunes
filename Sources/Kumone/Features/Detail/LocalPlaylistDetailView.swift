@@ -237,7 +237,7 @@ struct LocalPlaylistDetailView: View {
     @Environment(\.miniPlayerFrame) private var miniPlayerFrame
     @Environment(\.floatingChromeClearance) private var floatingChromeClearance
     private var coverPreference = CollectionCoverPreference()
-    @State private var locateTrackID: Int?
+    @State private var locateTrackID: String?
     @State private var locateRequest = 0
     @State private var playlistWasDeleted = false
     #endif
@@ -397,8 +397,9 @@ struct LocalPlaylistDetailView: View {
                             locateCurrent: {
                                 searchText = ""
                                 showSearch = false
-                                guard let id = player.currentTrack?.id else { return }
-                                locateTrackID = id
+                                guard let id = player.currentTrack?.id,
+                                      let entryID = entries.first(where: { $0.track.id == id })?.id else { return }
+                                locateTrackID = entryID
                                 locateRequest += 1
                             },
                             canLocateCurrent: player.currentTrack.map { track in tracks.contains { $0.id == track.id } } ?? false,
@@ -438,7 +439,8 @@ struct LocalPlaylistDetailView: View {
                                     PlaylistLocateButton(trackIDs: Set(tracks.map(\.id))) { id in
                                         searchText = ""
                                         showSearch = false
-                                        locateTrackID = id
+                                        guard let entryID = entries.first(where: { $0.track.id == id })?.id else { return }
+                                        locateTrackID = entryID
                                         locateRequest += 1
                                     }
                                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
@@ -593,6 +595,18 @@ struct LocalPlaylistDetailView: View {
                         await account.toggleLike(track: track, chooseAccount: false)
                     }
                 }
+            },
+            deleteSelection: {
+                let ids = selectedEntryIDs
+                guard !ids.isEmpty else { return }
+                for id in ids {
+                    store.removeEntry(id: id, from: playlistID)
+                }
+                withAnimation(AppAnimation.standard) {
+                    selectedEntryIDs = []
+                    isSelecting = false
+                }
+                ToastCenter.shared.show("已删除 \(ids.count) 首")
             })
     }
     #endif

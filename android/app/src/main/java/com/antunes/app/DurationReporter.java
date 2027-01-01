@@ -489,108 +489,179 @@ final class DurationReporter {
     }
 
     private void flushPlatform(String platform) {
-        if (!isEnabled(platform)) return;
-        synchronized (flushing) {
-            if (flushing.contains(platform)) return;
-            flushing.add(platform);
+        flushPlatform(platform, false);
+    }
+
+    JSONObject manualRefreshAndFlushSync() {
+        synchronized (this) {
+            if (playing && !sessionClosed && current != null) {
+                accumulateListening();
+                settleCurrentSegment(false, false);
+            }
         }
+        int uploadedSegments = 0;
+        int uploadedSeconds = 0;
+        int remainingSegments = 0;
+        int remainingSeconds = 0;
+        for (String p : new String[]{"netease", "qq", "qishui", "kugou"}) {
+            if (!isEnabled(p)) continue;
+            int[] res = flushPlatformSync(p, true);
+            uploadedSegments += res[0];
+            uploadedSeconds += res[1];
+            remainingSegments += res[2];
+            remainingSeconds += res[3];
+        }
+        JSONObject out = new JSONObject();
+        try {
+            out.put("uploadedSegments", uploadedSegments);
+            out.put("uploadedSeconds", uploadedSeconds);
+            out.put("remainingSegments", remainingSegments);
+            out.put("remainingSeconds", remainingSeconds);
+            out.put("summaries", reportedSummaries(context));
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    private void flushPlatform(String platform, boolean force) {
+        if (!isEnabled(platform)) return;
         ExecutorService exec = executors.get(platform);
         if (exec == null) return;
-        exec.execute(() -> {
-            try {
-                Object lock = queueLocks.get(platform);
-                long now = System.currentTimeMillis() / 1000L;
+        exec.execute(() -> flushPlatformSync(platform, force));
+    }
+
+    private int[] flushPlatformSync(String platform, boolean force) {
+        if (!isEnabled(platform)) return new int[]{0, 0, 0, 0};
+        synchronized (flushing) {
+            if (flushing.contains(platform)) {
+                int[] rem = countPending(platform);
+                return new int[]{0, 0, rem[0], rem[1]};
+            }
+            flushing.add(platform);
+        }
+        int uploadedSegments = 0;
+        int uploadedSeconds = 0;
+        try {
+            Object lock = queueLocks.get(platform);
+            long now = System.currentTimeMillis() / 1000L;
+            synchronized (lock) {
+                JSONArray list = loadQueue(platform);
+                JSONArray kept = new JSONArray();
+                boolean changed = false;
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject seg = list.optJSONObject(i);
+                    if (seg == null || now - seg.optLong("queuedAt", 0) > 7L * 24 * 3600) {
+                        changed = true;
+                        continue;
+                    }
+                    if (seg.optBoolean("attempted", false)) {
+                        seg.put("attempted", false);
+                        changed = true;
+                    }
+                    kept.put(seg);
+                }
+                if (changed) saveQueue(platform, kept);
+            }
+
+            int maxPerFlush = force ? 100 : ("netease".equals(platform) ? 5 : 3);
+            int tried = 0;
+            while (tried < maxPerFlush && isEnabled(platform)) {
+                JSONObject picked = null;
                 synchronized (lock) {
                     JSONArray list = loadQueue(platform);
-                    JSONArray kept = new JSONArray();
                     for (int i = 0; i < list.length(); i++) {
-                        JSONObject seg = list.optJSONObject(i);
-                        if (seg == null || seg.optBoolean("attempted", false)) continue;
-                        if (now - seg.optLong("queuedAt", 0) > 7L * 24 * 3600) continue;
-                        kept.put(seg);
-                    }
-                    if (kept.length() != list.length()) saveQueue(platform, kept);
-                }
-
-                int maxPerFlush = "netease".equals(platform) ? 5 : 3;
-                int tried = 0;
-                while (tried < maxPerFlush && isEnabled(platform)) {
-                    JSONObject picked = null;
-                    synchronized (lock) {
-                        JSONArray list = loadQueue(platform);
-                        for (int i = 0; i < list.length(); i++) {
-                            JSONObject cand = list.optJSONObject(i);
-                            if (cand != null && !cand.optBoolean("attempted", false)
-                                    && cand.optLong("nextAttemptAt", 0) <= now) {
-                                cand.put("attempted", true);
-                                saveQueue(platform, list);
-                                picked = new JSONObject(cand.toString());
-                                break;
-                            }
-                        }
-                    }
-                    if (picked == null) break;
-                    tried++;
-
-                    int outcome;
-                    switch (platform) {
-                        case "netease":
-                            outcome = uploadNCBL("_pld", picked.optLong("neteaseTrackID"),
-                                    picked.optLong("neteaseSourceID"), picked.optInt("duration"),
-                                    picked.optInt("fee"), picked.optInt("seconds"),
-                                    picked.optBoolean("interrupted"));
-                            break;
-                        case "qq":
-                            outcome = sendQQSegment(picked);
-                            break;
-                        case "qishui":
-                            outcome = sendQishuiSegment(picked);
-                            break;
-                        case "kugou":
-                            outcome = sendKugouSegment(picked);
-                            break;
-                        default:
-                            outcome = OUTCOME_DROP;
-                    }
-
-                    synchronized (lock) {
-                        JSONArray list = loadQueue(platform);
-                        String id = picked.optString("id");
-                        int found = -1;
-                        for (int i = 0; i < list.length(); i++) {
-                            JSONObject cand = list.optJSONObject(i);
-                            if (cand != null && id.equals(cand.optString("id"))) { found = i; break; }
-                        }
-                        if (outcome == OUTCOME_PRE_SEND_FAILED) {
-                            int attempts = picked.optInt("attemptCount", 0) + 1;
-                            long delay;
-                            if ("qishui".equals(platform)) {
-                                delay = attempts <= 1 ? 10L
-                                        : (attempts == 2 ? 30L : Math.min(60L * (1L << Math.min(attempts - 3, 5)), 1800L));
-                            } else {
-                                delay = Math.min(60L * (1L << Math.min(attempts - 1, 5)), 1800L);
-                            }
-                            picked.put("attempted", false);
-                            picked.put("attemptCount", attempts);
-                            picked.put("nextAttemptAt", now + delay);
-                            picked.put("queuedAt", now);
-                            if (found >= 0) list.put(found, picked);
+                        JSONObject cand = list.optJSONObject(i);
+                        if (cand != null && !cand.optBoolean("attempted", false)
+                                && (force || cand.optLong("nextAttemptAt", 0) <= now)) {
+                            cand.put("attempted", true);
                             saveQueue(platform, list);
-                            if ("qishui".equals(platform)) scheduleQishuiRetry(delay);
+                            picked = new JSONObject(cand.toString());
                             break;
-                        }
-                        if (found >= 0) list.remove(found);
-                        saveQueue(platform, list);
-                        if (outcome == OUTCOME_ACCEPTED && "duration".equals(picked.optString("kind")) && picked.optInt("seconds") > 0) {
-                            addDailyReportedSeconds(platform, picked.optInt("seconds"));
                         }
                     }
                 }
-            } catch (Exception ignored) {
-            } finally {
-                synchronized (flushing) { flushing.remove(platform); }
+                if (picked == null) break;
+                tried++;
+
+                int outcome;
+                switch (platform) {
+                    case "netease":
+                        outcome = uploadNCBL("_pld", picked.optLong("neteaseTrackID"),
+                                picked.optLong("neteaseSourceID"), picked.optInt("duration"),
+                                picked.optInt("fee"), picked.optInt("seconds"),
+                                picked.optBoolean("interrupted"));
+                        break;
+                    case "qq":
+                        outcome = sendQQSegment(picked);
+                        break;
+                    case "qishui":
+                        outcome = sendQishuiSegment(picked);
+                        break;
+                    case "kugou":
+                        outcome = sendKugouSegment(picked);
+                        break;
+                    default:
+                        outcome = OUTCOME_DROP;
+                }
+
+                synchronized (lock) {
+                    JSONArray list = loadQueue(platform);
+                    String id = picked.optString("id");
+                    int found = -1;
+                    for (int i = 0; i < list.length(); i++) {
+                        JSONObject cand = list.optJSONObject(i);
+                        if (cand != null && id.equals(cand.optString("id"))) { found = i; break; }
+                    }
+                    if (outcome == OUTCOME_PRE_SEND_FAILED) {
+                        int attempts = picked.optInt("attemptCount", 0) + 1;
+                        long delay;
+                        if ("qishui".equals(platform)) {
+                            delay = attempts <= 1 ? 10L
+                                    : (attempts == 2 ? 30L : Math.min(60L * (1L << Math.min(attempts - 3, 5)), 1800L));
+                        } else {
+                            delay = Math.min(60L * (1L << Math.min(attempts - 1, 5)), 1800L);
+                        }
+                        picked.put("attempted", false);
+                        picked.put("attemptCount", attempts);
+                        picked.put("nextAttemptAt", now + delay);
+                        picked.put("queuedAt", now);
+                        if (found >= 0) list.put(found, picked);
+                        saveQueue(platform, list);
+                        if ("qishui".equals(platform)) scheduleQishuiRetry(delay);
+                        break;
+                    }
+                    if (found >= 0) list.remove(found);
+                    saveQueue(platform, list);
+                    if (outcome == OUTCOME_ACCEPTED && "duration".equals(picked.optString("kind")) && picked.optInt("seconds") > 0) {
+                        int sec = picked.optInt("seconds");
+                        addDailyReportedSeconds(platform, sec);
+                        uploadedSegments++;
+                        uploadedSeconds += sec;
+                    }
+                }
             }
-        });
+        } catch (Exception ignored) {
+        } finally {
+            synchronized (flushing) { flushing.remove(platform); }
+        }
+        int[] rem = countPending(platform);
+        return new int[]{uploadedSegments, uploadedSeconds, rem[0], rem[1]};
+    }
+
+    private int[] countPending(String platform) {
+        Object lock = queueLocks.get(platform);
+        if (lock == null) return new int[]{0, 0};
+        synchronized (lock) {
+            JSONArray list = loadQueue(platform);
+            int count = 0, secs = 0;
+            for (int i = 0; i < list.length(); i++) {
+                JSONObject seg = list.optJSONObject(i);
+                if (seg != null && "duration".equals(seg.optString("kind")) && seg.optInt("seconds", 0) > 0) {
+                    count++;
+                    secs += seg.optInt("seconds", 0);
+                }
+            }
+            return new int[]{count, secs};
+        }
     }
 
     // MARK: - Credentials Lookup (Same-Platform, Active First)
@@ -1116,7 +1187,7 @@ final class DurationReporter {
 
         MusicuResult probe = qqMusicu("music.soundPower.SoundPowerSvr", "QueryLevelDetailPage",
                 new JSONObject(), creds, true);
-        if (probe.code == 1000 || probe.code == 4000 || probe.code == 104400 || probe.code == 104401) {
+        if (probe.code != 0) {
             return OUTCOME_PRE_SEND_FAILED;
         }
         String[] session = ensureQQSession();
@@ -1125,7 +1196,7 @@ final class DurationReporter {
         if (identity == null) return OUTCOME_PRE_SEND_FAILED;
         String songMid = segment.optString("qqMid");
         String vkey = fetchQQVKey(songMid, identity[1], creds);
-        if (vkey == null) return OUTCOME_DROP;
+        if (vkey == null) return OUTCOME_PRE_SEND_FAILED;
 
         try {
             long optime = System.currentTimeMillis() / 1000L;
@@ -1176,9 +1247,9 @@ final class DurationReporter {
             headers.put("Cookie", creds.cookie);
             HttpResult res = httpPost("qq", "https://stat6.y.qq.com/android/fcgi-bin/imusic_tj", headers,
                     gzipStored(xml.toString().getBytes(StandardCharsets.UTF_8)), 20000);
-            if (res.error != null || res.status != 200 || res.data == null) return OUTCOME_DROP;
+            if (res.error != null || res.status != 200 || res.data == null) return OUTCOME_PRE_SEND_FAILED;
             Integer code = parseQQReportCode(res.data);
-            if (code == null || code != 0) return OUTCOME_DROP;
+            if (code == null || code != 0) return OUTCOME_PRE_SEND_FAILED;
             if (segment.optBoolean("first", false)) {
                 JSONObject item = new JSONObject()
                         .put("id", identity[0]).put("type", 2)
@@ -1200,6 +1271,7 @@ final class DurationReporter {
     private static final String QISHUI_PC_UA = "LunaPC/4.0.0(604844871)";
     private static final String QISHUI_CRONET_UA = "Cronet/TTNetVersion:992a646e 2026-06-12 QuicVersion:40cc763c 2025-07-01";
     private static final String KEY_QISHUI_SIGNER_URL = "qishuiSignerURL";
+    private static final String KEY_QISHUI_SIGNER_URLS = "qishuiSignerURLs";
     private static final String KEY_QISHUI_SIGNER_TOKEN = "qishuiSignerToken";
     private static final String KEY_QISHUI_SIGNER_FETCHED_AT = "qishuiSignerURLFetchedAt";
 
@@ -1310,6 +1382,52 @@ final class DurationReporter {
         return true;
     }
 
+    private static String normalizeSignerUrl(String raw) {
+        if (raw == null || raw.isEmpty()) return null;
+        try {
+            URL u = new URL(raw.trim());
+            String scheme = u.getProtocol() != null ? u.getProtocol().toLowerCase(Locale.US) : "";
+            String host = u.getHost() != null ? u.getHost().toLowerCase(Locale.US) : "";
+            String path = u.getPath() != null ? u.getPath() : "";
+            if (!"https".equals(scheme) || host.isEmpty() || !host.contains(".")
+                    || "localhost".equals(host) || host.endsWith(".local")
+                    || u.getUserInfo() != null || u.getPort() != -1
+                    || (!path.isEmpty() && !"/".equals(path))) {
+                return null;
+            }
+            return "https://" + host;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private List<String> qishuiSignerUrls() {
+        List<String> urls = new ArrayList<>();
+        String saved = statePrefs.getString(KEY_QISHUI_SIGNER_URLS, "");
+        if (saved != null && !saved.isEmpty()) {
+            for (String line : saved.split("\\s+")) {
+                String clean = normalizeSignerUrl(line);
+                if (clean != null && !urls.contains(clean)) urls.add(clean);
+            }
+        }
+        String single = normalizeSignerUrl(statePrefs.getString(KEY_QISHUI_SIGNER_URL, ""));
+        if (single != null && !urls.contains(single)) urls.add(single);
+        return urls;
+    }
+
+    private void saveQishuiSignerUrls(List<String> urls) {
+        if (urls == null || urls.isEmpty()) return;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < urls.size(); i++) {
+            if (i > 0) sb.append('\n');
+            sb.append(urls.get(i));
+        }
+        statePrefs.edit()
+                .putString(KEY_QISHUI_SIGNER_URLS, sb.toString())
+                .putString(KEY_QISHUI_SIGNER_URL, urls.get(0))
+                .apply();
+    }
+
     private boolean qishuiRefreshSignerConfig(boolean force, boolean overwriteToken) {
         long nowSec = System.currentTimeMillis() / 1000L;
         long lastFetched = statePrefs.getLong(KEY_QISHUI_SIGNER_FETCHED_AT, 0L);
@@ -1342,8 +1460,8 @@ final class DurationReporter {
         sources.add("https://raw.githubusercontent.com/AuqarX/coda-duration-tweak/main/signer-url.txt?t=" + nowSec);
         sources.add("https://ghfast.top/https://raw.githubusercontent.com/AuqarX/coda-duration-tweak/main/signer-url.txt?t=" + nowSec);
 
-        String matchedHost = "";
-        List<String> matchedFields = null;
+        List<String> matchedUrls = null;
+        String matchedToken = "";
         for (String src : sources) {
             Map<String, String> reqHeaders = new HashMap<>();
             reqHeaders.put("Cache-Control", "no-cache");
@@ -1353,43 +1471,38 @@ final class DurationReporter {
             }
             HttpResult res = httpGet("qishui", src, reqHeaders, 20000);
             if (res.error != null || res.status != 200 || res.data == null
-                    || res.data.length == 0 || res.data.length > 512) continue;
+                    || res.data.length == 0 || res.data.length > 2048) continue;
             String text = new String(res.data, StandardCharsets.UTF_8);
             String[] parts = text.split("\\s+");
-            List<String> fields = new ArrayList<>();
-            for (String p : parts) if (!p.isEmpty()) fields.add(p);
-            if (fields.isEmpty()) continue;
-            try {
-                URL u = new URL(fields.get(0));
-                String scheme = u.getProtocol() != null ? u.getProtocol().toLowerCase(Locale.US) : "";
-                String host = u.getHost() != null ? u.getHost().toLowerCase(Locale.US) : "";
-                boolean hostOk = host.endsWith(".run.pinggy-free.link") || host.endsWith(".pinggy.link");
-                String path = u.getPath() != null ? u.getPath() : "";
-                if (!"https".equals(scheme) || !hostOk || u.getUserInfo() != null
-                        || u.getPort() != -1 || (!path.isEmpty() && !"/".equals(path))) {
-                    continue;
+            List<String> urls = new ArrayList<>();
+            String tokenCandidate = "";
+            for (String p : parts) {
+                if (p == null || p.isEmpty()) continue;
+                String clean = normalizeSignerUrl(p);
+                if (clean != null) {
+                    if (!urls.contains(clean)) urls.add(clean);
+                } else if (tokenCandidate.isEmpty() && !p.contains("://") && isValidSignerToken(p)) {
+                    tokenCandidate = p;
                 }
-                matchedHost = host;
-                matchedFields = fields;
-                break;
-            } catch (Exception ignored) {}
+            }
+            if (urls.isEmpty()) continue;
+            matchedUrls = urls;
+            matchedToken = tokenCandidate;
+            break;
         }
 
-        if (matchedFields == null) return qishuiFillBuiltInTokenIfNeeded();
+        if (matchedUrls == null || matchedUrls.isEmpty()) return qishuiFillBuiltInTokenIfNeeded();
         boolean changed = false;
-        String clean = "https://" + matchedHost;
-        if (!clean.equals(statePrefs.getString(KEY_QISHUI_SIGNER_URL, ""))) {
-            statePrefs.edit().putString(KEY_QISHUI_SIGNER_URL, clean).apply();
+        List<String> oldUrls = qishuiSignerUrls();
+        if (!matchedUrls.equals(oldUrls)) {
+            saveQishuiSignerUrls(matchedUrls);
             changed = true;
         }
-        if (matchedFields.size() > 1) {
-            String remoteToken = matchedFields.get(1);
-            if (isValidSignerToken(remoteToken)) {
-                String oldToken = statePrefs.getString(KEY_QISHUI_SIGNER_TOKEN, "");
-                if (!remoteToken.equals(oldToken) && (overwriteToken || oldToken.isEmpty())) {
-                    statePrefs.edit().putString(KEY_QISHUI_SIGNER_TOKEN, remoteToken).apply();
-                    changed = true;
-                }
+        if (!matchedToken.isEmpty()) {
+            String oldToken = statePrefs.getString(KEY_QISHUI_SIGNER_TOKEN, "");
+            if (!matchedToken.equals(oldToken) && (overwriteToken || oldToken.isEmpty())) {
+                statePrefs.edit().putString(KEY_QISHUI_SIGNER_TOKEN, matchedToken).apply();
+                changed = true;
             }
         }
         if (qishuiFillBuiltInTokenIfNeeded()) changed = true;
@@ -1398,16 +1511,14 @@ final class DurationReporter {
 
     private boolean qishuiApplySignature(String requestUrl, Map<String, String> headers, byte[] bodyBytes,
                                          boolean allowRefresh, boolean retried) {
-        String base = statePrefs.getString(KEY_QISHUI_SIGNER_URL, "");
-        base = base != null ? base.trim() : "";
+        List<String> bases = qishuiSignerUrls();
         String token = statePrefs.getString(KEY_QISHUI_SIGNER_TOKEN, "");
         token = token != null ? token : "";
-        if ((base.isEmpty() || token.isEmpty()) && !retried && allowRefresh) {
+        if ((bases.isEmpty() || token.isEmpty()) && !retried && allowRefresh) {
             qishuiRefreshSignerConfig(true, false);
             return qishuiApplySignature(requestUrl, headers, bodyBytes, allowRefresh, true);
         }
-        if (base.isEmpty() || token.isEmpty()) return false;
-        while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+        if (bases.isEmpty() || token.isEmpty()) return false;
         try {
             JSONObject payload = new JSONObject()
                     .put("url", requestUrl)
@@ -1418,26 +1529,41 @@ final class DurationReporter {
             Map<String, String> signHeaders = new HashMap<>();
             signHeaders.put("Content-Type", "application/json");
             signHeaders.put("x-signer-token", token);
-            HttpResult res = httpPost("qishui", base + "/sign", signHeaders, payloadBytes, allowRefresh ? 20000 : 8000);
-            JSONObject signedHeaders = null;
-            if (res.error == null && res.status == 200 && res.data != null && res.data.length > 0) {
-                JSONObject parsed = new JSONObject(new String(res.data, StandardCharsets.UTF_8));
-                signedHeaders = parsed.optJSONObject("headers");
-            }
-            if (signedHeaders == null || signedHeaders.optString("X-Helios").isEmpty()
-                    || signedHeaders.optString("X-Medusa").isEmpty()) {
-                if (allowRefresh && !retried && qishuiRefreshSignerConfig(true, true)) {
-                    return qishuiApplySignature(requestUrl, headers, bodyBytes, allowRefresh, true);
+            int timeoutMs = allowRefresh ? 15000 : 8000;
+            for (int i = 0; i < bases.size(); i++) {
+                String base = bases.get(i).trim();
+                while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+                HttpResult res = httpPost("qishui", base + "/sign", signHeaders, payloadBytes, timeoutMs);
+                JSONObject signedHeaders = null;
+                if (res.error == null && res.status == 200 && res.data != null && res.data.length > 0) {
+                    try {
+                        JSONObject parsed = new JSONObject(new String(res.data, StandardCharsets.UTF_8));
+                        signedHeaders = parsed.optJSONObject("headers");
+                    } catch (Exception ignored) {}
                 }
-                return false;
+                if (signedHeaders != null && !signedHeaders.optString("X-Helios").isEmpty()
+                        && !signedHeaders.optString("X-Medusa").isEmpty()) {
+                    Iterator<String> it = signedHeaders.keys();
+                    while (it.hasNext()) {
+                        String k = it.next();
+                        String v = signedHeaders.optString(k, "");
+                        if (!v.isEmpty()) headers.put(k, v);
+                    }
+                    if (i > 0) {
+                        List<String> reordered = new ArrayList<>();
+                        reordered.add(bases.get(i));
+                        for (int j = 0; j < bases.size(); j++) {
+                            if (j != i) reordered.add(bases.get(j));
+                        }
+                        saveQishuiSignerUrls(reordered);
+                    }
+                    return true;
+                }
             }
-            Iterator<String> it = signedHeaders.keys();
-            while (it.hasNext()) {
-                String k = it.next();
-                String v = signedHeaders.optString(k, "");
-                if (!v.isEmpty()) headers.put(k, v);
+            if (allowRefresh && !retried && qishuiRefreshSignerConfig(true, true)) {
+                return qishuiApplySignature(requestUrl, headers, bodyBytes, allowRefresh, true);
             }
-            return true;
+            return false;
         } catch (Exception e) {
             return false;
         }
@@ -2034,11 +2160,42 @@ final class DurationReporter {
         SimpleDateFormat clockFmt = new SimpleDateFormat("HH:mm", Locale.US);
         SimpleDateFormat dateFmt = new SimpleDateFormat("MM/dd HH:mm", Locale.US);
         String[] platforms = {"netease", "qq", "qishui", "kugou"};
+        File qDir = new File(ctx.getApplicationContext().getFilesDir(), "duration-reporter");
         for (String p : platforms) {
             int sec = today.equals(sp.getString("dailyDate." + p, "")) ? sp.getInt("dailySec." + p, 0) : 0;
             long lastMs = sp.getLong("lastReportedAt." + p, 0L);
+            int pendingSec = 0;
+            try {
+                File f = new File(qDir, "pending-" + p + ".json");
+                if (f.exists()) {
+                    try (FileInputStream fis = new FileInputStream(f)) {
+                        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                        byte[] buf = new byte[4096]; int n;
+                        while ((n = fis.read(buf)) > 0) bos.write(buf, 0, n);
+                        JSONArray arr = new JSONArray(bos.toString("UTF-8"));
+                        for (int i = 0; i < arr.length(); i++) {
+                            JSONObject seg = arr.optJSONObject(i);
+                            if (seg != null && "duration".equals(seg.optString("kind")) && seg.optInt("seconds", 0) > 0) {
+                                pendingSec += seg.optInt("seconds", 0);
+                            }
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
             String text;
-            if (sec > 0) {
+            if (pendingSec > 0) {
+                int ph = pendingSec / 3600, pm = (pendingSec % 3600) / 60, ps = pendingSec % 60;
+                String pd = ph > 0 ? (pm > 0 ? ph + "小时" + pm + "分" : ph + "小时")
+                        : (pm > 0 ? (ps > 0 ? pm + "分" + ps + "秒" : pm + "分") : ps + "秒");
+                if (sec > 0) {
+                    int h = sec / 3600, m = (sec % 3600) / 60, s = sec % 60;
+                    String dur = h > 0 ? (m > 0 ? h + "小时" + m + "分" : h + "小时")
+                            : (m > 0 ? (s > 0 ? m + "分" + s + "秒" : m + "分") : s + "秒");
+                    text = dur + " · 待补报 " + pd;
+                } else {
+                    text = "待补报 " + pd;
+                }
+            } else if (sec > 0) {
                 int h = sec / 3600, m = (sec % 3600) / 60, s = sec % 60;
                 String dur = h > 0 ? (m > 0 ? h + "小时" + m + "分" : h + "小时")
                         : (m > 0 ? (s > 0 ? m + "分" + s + "秒" : m + "分") : s + "秒");

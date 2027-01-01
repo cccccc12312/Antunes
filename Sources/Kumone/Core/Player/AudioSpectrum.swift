@@ -77,6 +77,13 @@ final class AudioSpectrum: ObservableObject {
         nodeDeadline = nil
     }
 
+    func peekOnsets() -> SpectrumOnsetMailbox.Peaks {
+        let now = ProcessInfo.processInfo.systemUptime
+        let deadline = flowNode == nil ? store.artworkDeadline : (nodeDeadline ?? store.artworkDeadline)
+        deadline.withLock { $0 = now + 0.3 }
+        return activeArtwork.onsets.peek(now: now)
+    }
+
     func takeOnsets() -> SpectrumOnsetMailbox.Peaks {
         let now = ProcessInfo.processInfo.systemUptime
         let deadline = flowNode == nil ? store.artworkDeadline : (nodeDeadline ?? store.artworkDeadline)
@@ -660,6 +667,15 @@ final class SpectrumOnsetMailbox: @unchecked Sendable {
             peaks.sampleTime = now
             return true
         } == true
+    }
+
+    func peek(now: TimeInterval) -> Peaks {
+        storage.withLock { peaks in
+            if now - peaks.sampleTime > 0.15 { return Peaks() }
+            var copy = peaks
+            if now - peaks.timestamp > 0.15 { copy.bass = 0; copy.melody = 0 }
+            return copy
+        }
     }
 
     func take(now: TimeInterval) -> Peaks {

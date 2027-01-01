@@ -793,7 +793,28 @@ struct QQPlaylistDetailView: View {
     private var selectionBar: some View {
         PlaylistSelectionBar(isSelecting: $isSelecting, selectedIDs: $selectedIDs,
                              selectedTrackList: { selectedTrackList }, toggleSelectAll: toggleSelectAll,
-                             downloadSelection: downloadSelection, likeSelection: likeSelection)
+                             downloadSelection: downloadSelection, likeSelection: likeSelection,
+                             deleteSelection: isOwnPlaylist ? deleteSelection : nil)
+    }
+
+    private func deleteSelection() {
+        let picked = selectedTrackList
+        guard !picked.isEmpty else { return }
+        let ids = picked.map(\.id)
+        let idSet = Set(ids)
+        Task {
+            do {
+                try await qqAuth.modifyPlaylistSongs(dirid: playlist.dirid, songIDs: ids, add: false)
+                tracks.removeAll { idSet.contains($0.id) }
+                withAnimation(AppAnimation.standard) {
+                    selectedIDs = []
+                    isSelecting = false
+                }
+                ToastCenter.shared.show("已删除 \(ids.count) 首")
+            } catch {
+                ToastCenter.shared.show("\(error.localizedDescription)，请检查登录态是否过期")
+            }
+        }
     }
 
     private func toggleSelectAll() {
@@ -833,7 +854,7 @@ struct QQPlaylistDetailView: View {
                 try await qqAuth.modifyPlaylistSongs(dirid: 201, songIDs: picked.map(\.id), add: true)
                 ToastCenter.shared.show("已收藏 \(picked.count) 首")
             } catch {
-                ToastCenter.shared.show(error.localizedDescription)
+                ToastCenter.shared.show("\(error.localizedDescription)，请检查登录态是否过期")
             }
         }
     }

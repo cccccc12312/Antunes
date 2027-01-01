@@ -144,7 +144,12 @@ export function parseVerbatim(text) {
   const lines=[];
   for(const line of String(text||'').split(/\r?\n/)) {
     const m=line.match(/^\[(\d+),(\d+)\](.*)$/);if(!m)continue;
-    const words=[...m[3].matchAll(/\((\d+),(\d+),\d+\)([^()]*)/g)].map(w=>({at:Number(w[1]),duration:Number(w[2]),text:w[3]}));
+    const body=m[3],tags=[...body.matchAll(/\((\d+),(\d+),\d+\)/g)];
+    const words=tags.map((w,i)=>{
+      const start=w.index+w[0].length;
+      const end=i+1<tags.length?tags[i+1].index:body.length;
+      return {at:Number(w[1]),duration:Number(w[2]),text:body.slice(start,end)};
+    });
     lines.push({at:Number(m[1]),duration:Number(m[2]),text:words.map(w=>w.text).join(''),words});
   }return lines;
 }

@@ -214,6 +214,7 @@ fileprivate enum SettingsCategory: String, CaseIterable, Codable {
             ("听歌时长上报", "网易云 QQ 汽水 酷狗 官方 时长 同步 打卡"),
             ("点击搜索自动弹出键盘", "搜索 键盘 自动聚焦"),
             ("播放时播放器页面屏幕常亮", "常亮 息屏 锁屏"),
+            ("音乐触感", "震动 触感 节奏 实验性功能"),
             ("CarPlay", "车载 车机"),
             ("iCloud 同步", "数据同步 登录同步")
         ]
@@ -1798,23 +1799,43 @@ struct SettingsView: View {
                 }
             }
             .id("冷启动板块")
-            Toggle(isOn: $settings.durationReportEnabled) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("听歌时长上报")
-                    Text("向所选平台同步听歌时长和最近播放。波点仅同步最近播放。关闭后保留本地记录。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .id("听歌时长上报")
+            carPlaySetting
+                .id("CarPlay")
+        }
+        Section {
+            DurationReportHeaderRow(isOn: $settings.durationReportEnabled)
+                .id("听歌时长上报")
             if settings.durationReportEnabled {
                 DurationReportPlatformRow(title: "网易云音乐", platform: .netease, isOn: $settings.durationReportNetease)
                 DurationReportPlatformRow(title: "QQ 音乐", platform: .qq, isOn: $settings.durationReportQQ)
                 DurationReportPlatformRow(title: "汽水音乐", platform: .qishui, isOn: $settings.durationReportQishui)
                 DurationReportPlatformRow(title: "酷狗音乐", platform: .kugou, isOn: $settings.durationReportKugou)
             }
-            carPlaySetting
-                .id("CarPlay")
+        }
+        if MusicHapticsEngine.isSupported {
+            Section("实验性功能") {
+                Toggle(isOn: $settings.musicHapticsEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("音乐触感")
+                        Text("播放时跟随人声、伴奏与节奏震动（仅 iPhone）")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .id("音乐触感")
+                if settings.musicHapticsEnabled {
+                    Picker("触感内容", selection: $settings.musicHapticsMode) {
+                        ForEach(MusicHapticsMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    Picker("触感强度", selection: $settings.musicHapticsIntensity) {
+                        ForEach(MusicHapticsIntensity.allCases) { level in
+                            Text(level.title).tag(level)
+                        }
+                    }
+                }
+            }
         }
         SyncSettingsSection()
             .id("iCloud 同步")
@@ -2926,6 +2947,64 @@ private struct IOS16NativeSlider: UIViewRepresentable {
     }
 }
 #endif
+
+private struct DurationReportHeaderRow: View {
+    @Binding var isOn: Bool
+    @State private var refreshing = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("听歌时长上报")
+                Text("向所选平台同步听歌时长和最近播放。波点仅同步最近播放。关闭后保留本地记录。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button {
+                guard !refreshing else { return }
+                refreshing = true
+                Task { @MainActor in
+                    let res = await DurationReporter.shared.manualRefreshAndFlush()
+                    refreshing = false
+                    if res.uploadedSegments > 0 {
+                        let mins = max(1, res.uploadedSeconds / 60)
+                        if res.remainingSegments > 0 {
+                            ToastCenter.shared.show("已补报 \(res.uploadedSegments) 条（约 \(mins) 分），尚有 \(res.remainingSegments) 条待补报")
+                        } else {
+                            ToastCenter.shared.show("已补报 \(res.uploadedSegments) 条记录（约 \(mins) 分）")
+                        }
+                    } else if res.remainingSegments > 0 {
+                        ToastCenter.shared.show("仍有 \(res.remainingSegments) 条待补报，请检查网络或登录态")
+                    } else {
+                        ToastCenter.shared.show("已是最新，暂无待补报记录")
+                    }
+                }
+            } label: {
+                Group {
+                    if refreshing {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(width: 30, height: 30)
+                .background(.primary.opacity(0.06), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!isOn || refreshing)
+            .opacity(isOn ? 1 : 0.4)
+            .accessibilityLabel("手动刷新并补报听歌时长")
+
+            Toggle("", isOn: $isOn)
+                .labelsHidden()
+        }
+    }
+}
 
 private struct DurationReportPlatformRow: View {
     let title: LocalizedStringKey

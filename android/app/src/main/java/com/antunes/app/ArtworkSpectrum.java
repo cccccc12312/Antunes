@@ -30,7 +30,7 @@ final class ArtworkSpectrum implements TeeAudioProcessor.AudioBufferSink {
         c.setConnectTimeout(6000); c.setReadTimeout(9000);
         c.setRequestProperty("Referer","https://music.163.com/");
         try(java.io.InputStream in=c.getInputStream()){
-            byte[] data=in.readNBytes(10*1024*1024+1);
+            byte[] data=Compat.readNBytes(in,10*1024*1024+1);
             if(data.length>10*1024*1024)return "";
             android.graphics.BitmapFactory.Options o=new android.graphics.BitmapFactory.Options();
             o.inJustDecodeBounds=true;

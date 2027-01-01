@@ -92,8 +92,8 @@ enum MusicPlatform: String, Codable, CaseIterable, Identifiable, Sendable {
 
 /// 统一多账号槽位策略：五大平台共享 5 个槽位，允许同一平台重复登录多个账号。
 enum AccountSlotPolicy {
-    static let maxAccounts = 5
-    static let limitReachedMessage = "最多保存五个账号，请先移除一个"
+    static let maxAccounts = 10
+    static let limitReachedMessage = "最多保存十个账号，请先移除一个"
 }
 
 enum MusicProviderError: LocalizedError {

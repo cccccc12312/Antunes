@@ -7,7 +7,10 @@ import SwiftUI
 /// 由它反算 Hex，避免「输入框和滑杆各说各话」。
 struct LyricColorPickerSheet: View {
     /// 这次要改的是哪一个颜色：单色歌词 / 流光起始 / 流光末尾。
-    enum Target { case lyric, flowFrom, flowTo }
+    enum Target: Hashable, Identifiable {
+        case lyric, flowFrom, flowTo
+        var id: Self { self }
+    }
     var target: Target = .lyric
 
     @Binding private var storedHex: String

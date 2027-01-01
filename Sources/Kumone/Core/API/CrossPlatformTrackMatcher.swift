@@ -29,10 +29,17 @@ enum CrossPlatformTrackMatcher {
         QQMusicAuth.shared.isActivePlatform ? .qq : AccountStore.shared.activePlatform
     }
 
+    @MainActor
+    private static var matchCache: [String: MatchOutcome] = [:]
+
     static func match(track: Track, targetPlatform: MusicPlatform) async -> MatchOutcome {
         let origin = await originPlatform(for: track)
         if origin == targetPlatform {
             return .samePlatform(track)
+        }
+        let cacheKey = "\(origin.rawValue):\(track.id)->\(targetPlatform.rawValue)"
+        if let cached = await MainActor.run(body: { matchCache[cacheKey] }) {
+            return cached
         }
 
         let artistHint = track.artists.first?.name ?? track.artistNames
@@ -51,11 +58,23 @@ enum CrossPlatformTrackMatcher {
             for hit in hits where seen.insert(hit.id).inserted { candidates.append(hit) }
             let result = rank(track, candidates, targetPlatform)
             switch result {
-            case .unique, .multiple: return result
+            case .unique, .multiple:
+                await MainActor.run {
+                    if matchCache.count >= 256 { matchCache.removeAll(keepingCapacity: true) }
+                    matchCache[cacheKey] = result
+                }
+                return result
             default: continue
             }
         }
-        return succeeded ? rank(track, candidates, targetPlatform) : .searchFailed
+        let finalResult = succeeded ? rank(track, candidates, targetPlatform) : .searchFailed
+        if case .unique = finalResult {
+            await MainActor.run {
+                if matchCache.count >= 256 { matchCache.removeAll(keepingCapacity: true) }
+                matchCache[cacheKey] = finalResult
+            }
+        }
+        return finalResult
     }
 
     static func rank(_ source: Track, _ candidates: [Track], _ platform: MusicPlatform) -> MatchOutcome {
@@ -65,28 +84,43 @@ enum CrossPlatformTrackMatcher {
         }
         func artists(_ track: Track) -> Set<String> {
             let parts = track.artistNames.components(separatedBy: CharacterSet(charactersIn: "、/,，;；&"))
-            return Set(parts.map(normalized).filter { !$0.isEmpty })
+            var set = Set(parts.map(normalized).filter { !$0.isEmpty })
+            for artist in track.artists {
+                let n = normalized(artist.name)
+                if !n.isEmpty { set.insert(n) }
+            }
+            return set
         }
         func edition(_ track: Track) -> String {
             let name = track.name.lowercased()
-            guard let range = name.range(of: "live|现场|伴奏|纯音乐|remix|dj|翻唱|cover", options: .regularExpression) else { return "" }
+            guard let range = name.range(of: "live|现场|伴奏|纯音乐|remix|dj|翻唱|cover|instrumental|acoustic", options: .regularExpression) else { return "" }
             return String(name[range])
         }
-        let title = normalized(PlaybackTrackMatch.strippedTitle(source.name))
+        func mainTitle(_ raw: String) -> String {
+            // 剥离括号内的合作歌手/影视插曲说明，避免不同歌曲仅因括号说明相同被误认，
+            // 同时要求剥离后的主歌名必须严格一致。
+            let stripped = PlaybackTrackMatch.strippedTitle(raw)
+            let base = stripped.isEmpty ? raw : stripped
+            return normalized(base)
+        }
+        let title = mainTitle(source.name)
         guard !title.isEmpty else { return .notFound(platform) }
         let names = artists(source)
         let sourceEdition = edition(source)
         var blocked = false
         var ranked: [(track: Track, score: Int)] = []
         for item in candidates {
-            guard normalized(PlaybackTrackMatch.strippedTitle(item.name)) == title else { continue }
+            guard mainTitle(item.name) == title else { continue }
+            // 避免原曲与伴奏/Live/Remix 混淆
+            let itemEdition = edition(item)
+            if !sourceEdition.isEmpty && !itemEdition.isEmpty && sourceEdition != itemEdition { continue }
             let other = artists(item)
             let shared = !names.isDisjoint(with: other)
             if !names.isEmpty && !other.isEmpty && !shared { continue }
             let delta = source.durationMS > 0 && item.durationMS > 0 ? abs(source.durationMS - item.durationMS) : 0
             if delta > 10_000 { continue }
             if item.noCopyright { blocked = true; continue }
-            let exact = sourceEdition == edition(item) && delta <= 3_500
+            let exact = sourceEdition == itemEdition && delta <= 3_500
             ranked.append((item, (shared ? 2 : 0) + (exact ? 1 : 0)))
         }
         guard !ranked.isEmpty else { return blocked ? .noCopyright(platform) : .notFound(platform) }
