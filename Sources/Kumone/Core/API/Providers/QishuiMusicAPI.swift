@@ -34,7 +34,7 @@ enum QishuiError: LocalizedError {
         case .previewOnly: return "汽水音乐当前仅返回试听片段，暂时无法播放完整歌曲"
         case .encryptedAudio: return "汽水音乐返回的音频密钥或加密文件无法读取"
         case .signerFailed: return "汽水音乐请求签名失败，请检查签名服务、访问令牌和设备参数"
-        case .invalidPlaylistName: return String(localized: "汽水歌单名称须为 1 到 30 个字符")
+        case .invalidPlaylistName: return String(localized: "汽水歌单名称须为 1 到 30 个字符", bundle: AppLanguage.bundle)
         case .unavailable: return "汽水音乐当前未提供可用的完整音频"
         }
     }

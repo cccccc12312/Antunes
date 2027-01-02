@@ -134,7 +134,7 @@ struct SectionHeader: View {
                     .font(titleFont)
             }
             if let subtitle {
-                Text(subtitle)
+                Text(L(subtitle))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }

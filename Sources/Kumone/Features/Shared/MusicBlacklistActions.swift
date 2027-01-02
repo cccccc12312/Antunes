@@ -60,7 +60,7 @@ struct MusicBlacklistButton: View {
                 defer { pendingTargets.remove(target) }
                 do {
                     try await MusicAPI.addToMusicBlacklist(target)
-                    ToastCenter.shared.show(String(localized: "已加入音乐黑名单"))
+                    ToastCenter.shared.show(String(localized: "已加入音乐黑名单", bundle: AppLanguage.bundle))
                 } catch is CancellationError {
                     return
                 } catch {

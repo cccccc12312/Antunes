@@ -20,23 +20,23 @@ final class DockMenu: NSObject, NSMenuDelegate {
         menu.autoenablesItems = false
 
         add(to: menu,
-            title: player.isPlaying ? String(localized: "暂停") : String(localized: "播放"),
+            title: player.isPlaying ? String(localized: "暂停", bundle: AppLanguage.bundle) : String(localized: "播放", bundle: AppLanguage.bundle),
             action: #selector(togglePlayPause),
             enabled: player.hasCurrentTrack)
         menu.addItem(.separator())
 
-        add(to: menu, title: String(localized: "下一首"),
+        add(to: menu, title: String(localized: "下一首", bundle: AppLanguage.bundle),
             action: #selector(next), enabled: player.hasCurrentTrack)
-        add(to: menu, title: String(localized: "上一首"),
+        add(to: menu, title: String(localized: "上一首", bundle: AppLanguage.bundle),
             action: #selector(previous), enabled: player.hasCurrentTrack)
         menu.addItem(.separator())
 
-        let shuffle = add(to: menu, title: String(localized: "随机播放"),
+        let shuffle = add(to: menu, title: String(localized: "随机播放", bundle: AppLanguage.bundle),
                           action: #selector(toggleShuffle), enabled: !player.isFMMode)
         shuffle.state = player.shuffleEnabled ? .on : .off
 
         // Three-way repeat reads better as a submenu than as one checkmark.
-        let repeatItem = NSMenuItem(title: String(localized: "循环模式"),
+        let repeatItem = NSMenuItem(title: String(localized: "循环模式", bundle: AppLanguage.bundle),
                                     action: nil, keyEquivalent: "")
         let repeatMenu = NSMenu()
         repeatMenu.autoenablesItems = false
@@ -51,7 +51,7 @@ final class DockMenu: NSObject, NSMenuDelegate {
 
         if !player.recentContexts.isEmpty {
             menu.addItem(.separator())
-            let header = NSMenuItem(title: String(localized: "最近播放"),
+            let header = NSMenuItem(title: String(localized: "最近播放", bundle: AppLanguage.bundle),
                                     action: nil, keyEquivalent: "")
             header.isEnabled = false
             menu.addItem(header)
@@ -98,9 +98,9 @@ final class DockMenu: NSObject, NSMenuDelegate {
 private extension RepeatMode {
     var menuTitle: String {
         switch self {
-        case .off: return String(localized: "不循环")
-        case .all: return String(localized: "列表循环")
-        case .one: return String(localized: "单曲循环")
+        case .off: return String(localized: "不循环", bundle: AppLanguage.bundle)
+        case .all: return String(localized: "列表循环", bundle: AppLanguage.bundle)
+        case .one: return String(localized: "单曲循环", bundle: AppLanguage.bundle)
         }
     }
 }

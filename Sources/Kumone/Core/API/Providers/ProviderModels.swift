@@ -38,6 +38,8 @@ enum ProviderSongSource: String, Codable, Sendable {
     case kugou
     case qishui
     case bodian
+    case spotify
+    case appleMusic = "applemusic"
 
     /// 兼容旧版本地收藏：未知或已下线来源统一回退为网易云
     init(from decoder: Decoder) throws {
@@ -48,13 +50,13 @@ enum ProviderSongSource: String, Codable, Sendable {
     /// 与 `MusicPlatform` 互转：取值一致。
     var platform: MusicPlatform { MusicPlatform(rawValue: rawValue) ?? .netease }
 
-    /// 音源缓存/文件名前缀（ne / qq / kg / qs / bd）。
+    /// 音源缓存/文件名前缀（ne / qq / kg / qs / bd / sp）。
     var scopePrefix: String { platform.scopePrefix }
 
-    /// 是否属于「第三方平台」（酷狗 / 汽水 / 波点）。网易云与 QQ 走各自的原生实现。
+    /// 是否属于「第三方平台」（酷狗 / 汽水 / 波点 / Spotify / Apple Music）。网易云与 QQ 走各自的原生实现。
     var isExtraPlatform: Bool {
         switch self {
-        case .kugou, .qishui, .bodian: return true
+        case .kugou, .qishui, .bodian, .spotify, .appleMusic: return true
         case .netease, .qq: return false
         }
     }
@@ -67,8 +69,36 @@ enum ProviderSongSource: String, Codable, Sendable {
         case .kugou: return "酷狗"
         case .qishui: return "汽水"
         case .bodian: return "波点"
+        case .spotify: return "Spotify"
+        case .appleMusic: return "Apple Music"
         }
     }
+}
+
+struct SpotifyTrackReference: Hashable, Codable, Sendable {
+    let trackID: String
+    let albumID: String?
+    let artists: [ProviderArtist]?
+}
+
+struct SpotifyPlaylistReference: Hashable, Codable, Sendable {
+    let playlistID: String
+    let description: String?
+    let isLiked: Bool
+}
+
+struct AppleMusicTrackReference: Hashable, Codable, Sendable {
+    let rawID: String
+    let catalogID: String
+    let albumID: String?
+    let artists: [ProviderArtist]?
+}
+
+struct AppleMusicPlaylistReference: Hashable, Codable, Sendable {
+    let playlistID: String
+    let catalogID: String
+    let description: String?
+    let isLiked: Bool
 }
 
 struct KugouCloudReference: Hashable, Codable, Sendable {
@@ -104,6 +134,8 @@ struct ProviderSong: Identifiable, Hashable, Codable, Sendable {
     let kugouQualityHashes: [String: String]?
     let qishui: QishuiTrackReference?
     var bodian: BodianTrackReference? = nil
+    var spotify: SpotifyTrackReference? = nil
+    var appleMusic: AppleMusicTrackReference? = nil
     let kugouCloud: KugouCloudReference?
     /// 付费/VIP 标记（网易云：0 免费、1 VIP、4 付费单曲；QQ：0 免费、非 0 付费）
     let fee: Int
@@ -114,12 +146,14 @@ struct ProviderSong: Identifiable, Hashable, Codable, Sendable {
         case .qq: return "qq-\(qqMid ?? String(id))"
         case .qishui: return "qishui-\(qishui?.trackID ?? String(id))"
         case .bodian: return "bodian-\(bodian?.musicID ?? String(id))"
+        case .spotify: return "spotify-\(spotify?.trackID ?? String(id))"
+        case .appleMusic: return "applemusic-\(appleMusic?.catalogID.isEmpty == false ? appleMusic!.catalogID : (appleMusic?.rawID ?? String(id)))"
         case .kugou: return "kugou-\(id)"
         case .netease: return "netease-\(id)"
         }
     }
 
-    init(id: Int, name: String, artists: String, album: String, coverURL: URL?, duration: TimeInterval, source: ProviderSongSource = .netease, qqMid: String? = nil, qqMediaMid: String? = nil, qqAlbumMID: String? = nil, qqArtistReferences: [ProviderArtist]? = nil, kugouHash: String? = nil, kugouAlbumAudioId: String? = nil, kugouMixSongID: String? = nil, kugouAlbumId: String? = nil, kugouQualityHashes: [String: String]? = nil, kugouCloud: KugouCloudReference? = nil, qishui: QishuiTrackReference? = nil, bodian: BodianTrackReference? = nil, fee: Int = 0) {
+    init(id: Int, name: String, artists: String, album: String, coverURL: URL?, duration: TimeInterval, source: ProviderSongSource = .netease, qqMid: String? = nil, qqMediaMid: String? = nil, qqAlbumMID: String? = nil, qqArtistReferences: [ProviderArtist]? = nil, kugouHash: String? = nil, kugouAlbumAudioId: String? = nil, kugouMixSongID: String? = nil, kugouAlbumId: String? = nil, kugouQualityHashes: [String: String]? = nil, kugouCloud: KugouCloudReference? = nil, qishui: QishuiTrackReference? = nil, bodian: BodianTrackReference? = nil, spotify: SpotifyTrackReference? = nil, appleMusic: AppleMusicTrackReference? = nil, fee: Int = 0) {
         self.id = id
         self.name = name
         self.artists = artists
@@ -138,6 +172,8 @@ struct ProviderSong: Identifiable, Hashable, Codable, Sendable {
         self.kugouQualityHashes = kugouQualityHashes
         self.qishui = qishui
         self.bodian = bodian
+        self.spotify = spotify
+        self.appleMusic = appleMusic
         self.kugouCloud = kugouCloud
         self.fee = fee
     }
@@ -177,7 +213,7 @@ struct ProviderSong: Identifiable, Hashable, Codable, Sendable {
         fee = json["fee"] as? Int ?? 0
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, artists, album, coverURL, duration, source, qqMid, qqMediaMid, qqAlbumMID, qqArtistReferences, kugouHash, kugouAlbumAudioId, kugouMixSongID, kugouAlbumId, kugouQualityHashes, kugouCloud, qishui, bodian, fee }
+    private enum CodingKeys: String, CodingKey { case id, name, artists, album, coverURL, duration, source, qqMid, qqMediaMid, qqAlbumMID, qqArtistReferences, kugouHash, kugouAlbumAudioId, kugouMixSongID, kugouAlbumId, kugouQualityHashes, kugouCloud, qishui, bodian, spotify, appleMusic, fee }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -199,6 +235,8 @@ struct ProviderSong: Identifiable, Hashable, Codable, Sendable {
         kugouQualityHashes = try c.decodeIfPresent([String: String].self, forKey: .kugouQualityHashes)
         qishui = try c.decodeIfPresent(QishuiTrackReference.self, forKey: .qishui)
         bodian = try c.decodeIfPresent(BodianTrackReference.self, forKey: .bodian)
+        spotify = try c.decodeIfPresent(SpotifyTrackReference.self, forKey: .spotify)
+        appleMusic = try c.decodeIfPresent(AppleMusicTrackReference.self, forKey: .appleMusic)
         kugouCloud = try c.decodeIfPresent(KugouCloudReference.self, forKey: .kugouCloud)
         fee = try c.decodeIfPresent(Int.self, forKey: .fee) ?? 0
     }
@@ -223,6 +261,8 @@ struct ProviderSong: Identifiable, Hashable, Codable, Sendable {
         try c.encodeIfPresent(kugouQualityHashes, forKey: .kugouQualityHashes)
         try c.encodeIfPresent(qishui, forKey: .qishui)
         try c.encodeIfPresent(bodian, forKey: .bodian)
+        try c.encodeIfPresent(spotify, forKey: .spotify)
+        try c.encodeIfPresent(appleMusic, forKey: .appleMusic)
         try c.encodeIfPresent(kugouCloud, forKey: .kugouCloud)
         try c.encode(fee, forKey: .fee)
     }
@@ -253,6 +293,8 @@ struct ProviderPlaylist: Identifiable, Hashable, Codable, Sendable {
     var isQQRadio: Bool? = nil
     var qishui: QishuiPlaylistReference? = nil
     var bodian: BodianPlaylistReference? = nil
+    var spotify: SpotifyPlaylistReference? = nil
+    var appleMusic: AppleMusicPlaylistReference? = nil
     // Cloud-list IDs belong to an account; public collection IDs identify the source.
     var kugouGlobalCollectionID: String? = nil
     var kugouCreateUserID: String? = nil

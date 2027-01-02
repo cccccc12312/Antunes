@@ -22,16 +22,16 @@ enum PlayerBottomAction: String, CaseIterable, Codable, Identifiable, Hashable, 
 
     var title: String {
         switch self {
-        case .lyrics: return String(localized: "歌词显示")
-        case .comments: return String(localized: "查看评论")
-        case .queue: return String(localized: "播放列表")
-        case .source: return String(localized: "播放来源")
-        case .playNext: return String(localized: "下一首播放")
-        case .addToPlaylist: return String(localized: "加入歌单")
-        case .soundEffects: return String(localized: "音效")
-        case .playMode: return String(localized: "播放方式")
-        case .sleep: return String(localized: "定时睡眠")
-        case .download: return String(localized: "下载")
+        case .lyrics: return String(localized: "歌词显示", bundle: AppLanguage.bundle)
+        case .comments: return String(localized: "查看评论", bundle: AppLanguage.bundle)
+        case .queue: return String(localized: "播放列表", bundle: AppLanguage.bundle)
+        case .source: return String(localized: "播放来源", bundle: AppLanguage.bundle)
+        case .playNext: return String(localized: "下一首播放", bundle: AppLanguage.bundle)
+        case .addToPlaylist: return String(localized: "加入歌单", bundle: AppLanguage.bundle)
+        case .soundEffects: return String(localized: "音效", bundle: AppLanguage.bundle)
+        case .playMode: return String(localized: "播放方式", bundle: AppLanguage.bundle)
+        case .sleep: return String(localized: "定时睡眠", bundle: AppLanguage.bundle)
+        case .download: return String(localized: "下载", bundle: AppLanguage.bundle)
         }
     }
 

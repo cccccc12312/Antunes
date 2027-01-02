@@ -242,7 +242,7 @@ struct TrackRow: View {
 
     private func playSelectedTrack() {
         if isPlayable || needsNetwork { AppTouchFeedback.perform() }
-        if needsNetwork { ToastCenter.shared.show(String(localized: "此歌曲需要联网播放")) }
+        if needsNetwork { ToastCenter.shared.show(String(localized: "此歌曲需要联网播放", bundle: AppLanguage.bundle)) }
         else if isPlayable { onPlay() }
     }
 
@@ -864,7 +864,7 @@ struct TrackContextMenu: ViewModifier {
         let targets = savedRemovals(track)
         if !targets.contains(where: { $0.playlistID == nil }) {
             let liked = account.isLiked(track)
-            Button(liked ? String(localized: "从「我喜欢」中移除") : String(localized: "添加到「我喜欢」")) {
+            Button(liked ? String(localized: "从「我喜欢」中移除", bundle: AppLanguage.bundle) : String(localized: "添加到「我喜欢」", bundle: AppLanguage.bundle)) {
                 Task { await account.toggleLike(track: track) }
             }
         }
@@ -886,7 +886,7 @@ struct TrackContextMenu: ViewModifier {
                     do {
                         try await MusicAPI.playlistTracks(op: "del", playlistID: pid, trackIDs: [track.id])
                         onRemoved?()
-                        ToastCenter.shared.show(String(localized: "已从歌单中删除"))
+                        ToastCenter.shared.show(String(localized: "已从歌单中删除", bundle: AppLanguage.bundle))
                     } catch {
                         ToastCenter.shared.show(error.localizedDescription)
                     }
@@ -894,7 +894,7 @@ struct TrackContextMenu: ViewModifier {
             }
         }
         if !account.isLiked(track), let onRecommendationReplaced {
-            Button(String(localized: "不感兴趣")) {
+            Button(String(localized: "不感兴趣", bundle: AppLanguage.bundle)) {
                 guard !isReplacingRecommendation else { return }
                 let trackID = track.id
                 replacingRecommendationIDs.insert(trackID)
@@ -903,7 +903,7 @@ struct TrackContextMenu: ViewModifier {
                     do {
                         let replacement = try await MusicAPI.dislikeRecommendedSong(id: track.id)
                         onRecommendationReplaced(replacement)
-                        ToastCenter.shared.show(String(localized: "已减少推荐"))
+                        ToastCenter.shared.show(String(localized: "已减少推荐", bundle: AppLanguage.bundle))
                     } catch {
                         ToastCenter.shared.show(error.localizedDescription)
                     }
@@ -1497,7 +1497,7 @@ struct AddToPlaylistSheet: View {
         switch platform {
         case .netease: return account.authenticatedAccountID.map(String.init)
         case .qq: return qqAuth.isLoggedIn ? qqAuth.uin : nil
-        case .kugou, .qishui, .bodian: return extraAuth.activeAccountID
+        case .kugou, .qishui, .bodian, .spotify, .appleMusic: return extraAuth.activeAccountID
         }
     }
 
@@ -1951,7 +1951,7 @@ struct AddToPlaylistSheet: View {
 
     @MainActor
     private func finishSuccess(playlistName: String) async {
-        let message = String(localized: "已收藏到「\(playlistName)」")
+        let message = String(localized: "已收藏到「\(playlistName)」", bundle: AppLanguage.bundle)
         // Dismiss first so the toast is not trapped behind this sheet or the
         // Now Playing cover (see #182).
         dismiss()
@@ -1963,7 +1963,7 @@ struct AddToPlaylistSheet: View {
     @MainActor
     private func finishFailure(_ error: Error) async {
         if PlaylistAddError.isAlreadyInPlaylist(error) {
-            let message = String(localized: "歌单中已有此歌曲")
+            let message = String(localized: "歌单中已有此歌曲", bundle: AppLanguage.bundle)
             dismiss()
             ToastCenter.shared.show(message)
             return

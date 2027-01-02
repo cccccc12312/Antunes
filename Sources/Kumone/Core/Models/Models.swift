@@ -515,7 +515,7 @@ struct RecentPlay: Decodable, Hashable {
 
 enum Formatters {
     private static var usesChineseUnits: Bool {
-        Locale.current.language.languageCode?.identifier == "zh"
+        AppLanguage.isChinese
     }
 
     static func playCount(_ count: Int) -> String {
@@ -549,9 +549,9 @@ enum Formatters {
     static func longDuration(_ seconds: TimeInterval) -> String {
         let total = Int(seconds)
         if total >= 3600 {
-            return String(localized: "\(total / 3600) 小时 \((total % 3600) / 60) 分钟")
+            return String(localized: "\(total / 3600) 小时 \((total % 3600) / 60) 分钟", bundle: AppLanguage.bundle)
         }
-        return String(localized: "\(total / 60) 分钟")
+        return String(localized: "\(total / 60) 分钟", bundle: AppLanguage.bundle)
     }
 
     static func date(fromMS ms: Int) -> String {

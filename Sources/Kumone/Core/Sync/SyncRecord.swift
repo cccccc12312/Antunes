@@ -51,16 +51,16 @@ enum SyncError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unavailable: return String(localized: "同步目录不可用")
-        case .downloading: return String(localized: "等待 iCloud 下载")
-        case .identityChanged: return String(localized: "iCloud 账号已更改")
-        case .invalidRecord: return String(localized: "同步数据损坏")
-        case .newerVersion: return String(localized: "同步数据需要更新版本的 Antunes")
-        case .accountMismatch: return String(localized: "接续需要登录同一账号")
-        case .loginLocked: return String(localized: "需要输入同步密码")
-        case .wrongPassphrase: return String(localized: "同步密码不正确")
-        case .weakPassphrase: return String(localized: "同步密码至少需要 8 个字符")
-        case .passphraseMismatch: return String(localized: "两次输入的同步密码不一致")
+        case .unavailable: return String(localized: "同步目录不可用", bundle: AppLanguage.bundle)
+        case .downloading: return String(localized: "等待 iCloud 下载", bundle: AppLanguage.bundle)
+        case .identityChanged: return String(localized: "iCloud 账号已更改", bundle: AppLanguage.bundle)
+        case .invalidRecord: return String(localized: "同步数据损坏", bundle: AppLanguage.bundle)
+        case .newerVersion: return String(localized: "同步数据需要更新版本的 Antunes", bundle: AppLanguage.bundle)
+        case .accountMismatch: return String(localized: "接续需要登录同一账号", bundle: AppLanguage.bundle)
+        case .loginLocked: return String(localized: "需要输入同步密码", bundle: AppLanguage.bundle)
+        case .wrongPassphrase: return String(localized: "同步密码不正确", bundle: AppLanguage.bundle)
+        case .weakPassphrase: return String(localized: "同步密码至少需要 8 个字符", bundle: AppLanguage.bundle)
+        case .passphraseMismatch: return String(localized: "两次输入的同步密码不一致", bundle: AppLanguage.bundle)
         }
     }
 }

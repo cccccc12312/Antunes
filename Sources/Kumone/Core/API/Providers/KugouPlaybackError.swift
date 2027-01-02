@@ -34,15 +34,15 @@ enum KugouPlaybackError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .missingHash: return String(localized: "歌曲缺少文件标识，请重新搜索后播放")
-        case .needsLogin: return String(localized: "需要登录会员账号")
-        case .needsMembership: return String(localized: "当前账号没有播放权限，需要会员")
-        case .needsPurchase: return String(localized: "需要购买单曲或专辑")
-        case .loginExpired: return String(localized: "登录已失效，请重新登录")
-        case .verification: return String(localized: "账号触发了平台安全验证，请稍后再试")
-        case .noRights: return String(localized: "暂无版权")
-        case .refused(0): return String(localized: "没有返回播放地址")
-        case .refused(let code): return String(localized: "播放请求被拒绝（\(code)）")
+        case .missingHash: return String(localized: "歌曲缺少文件标识，请重新搜索后播放", bundle: AppLanguage.bundle)
+        case .needsLogin: return String(localized: "需要登录会员账号", bundle: AppLanguage.bundle)
+        case .needsMembership: return String(localized: "当前账号没有播放权限，需要会员", bundle: AppLanguage.bundle)
+        case .needsPurchase: return String(localized: "需要购买单曲或专辑", bundle: AppLanguage.bundle)
+        case .loginExpired: return String(localized: "登录已失效，请重新登录", bundle: AppLanguage.bundle)
+        case .verification: return String(localized: "账号触发了平台安全验证，请稍后再试", bundle: AppLanguage.bundle)
+        case .noRights: return String(localized: "暂无版权", bundle: AppLanguage.bundle)
+        case .refused(0): return String(localized: "没有返回播放地址", bundle: AppLanguage.bundle)
+        case .refused(let code): return String(localized: "播放请求被拒绝（\(code)）", bundle: AppLanguage.bundle)
         }
     }
 }

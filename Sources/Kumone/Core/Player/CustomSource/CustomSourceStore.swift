@@ -44,11 +44,11 @@ final class CustomSourceStore: ObservableObject {
 
         var errorDescription: String? {
             switch self {
-            case .empty: return String(localized: "文件为空")
-            case .tooLarge: return String(localized: "脚本超过 5 MB")
-            case .notScript: return String(localized: "不是有效的音源脚本")
-            case .invalidURL: return String(localized: "请输入 http 或 https 链接")
-            case .download(let status): return String(localized: "下载失败（HTTP \(status)）")
+            case .empty: return String(localized: "文件为空", bundle: AppLanguage.bundle)
+            case .tooLarge: return String(localized: "脚本超过 5 MB", bundle: AppLanguage.bundle)
+            case .notScript: return String(localized: "不是有效的音源脚本", bundle: AppLanguage.bundle)
+            case .invalidURL: return String(localized: "请输入 http 或 https 链接", bundle: AppLanguage.bundle)
+            case .download(let status): return String(localized: "下载失败（HTTP \(status)）", bundle: AppLanguage.bundle)
             }
         }
     }
@@ -152,7 +152,7 @@ final class CustomSourceStore: ObservableObject {
             || text.contains("EVENT_NAMES")
             || text.contains("musicUrl")
         guard isRecognized else { throw ImportError.notScript }
-        let name = header["name"].flatMap { $0.isEmpty ? nil : $0 } ?? (fallbackName.isEmpty ? String(localized: "未命名音源") : fallbackName)
+        let name = header["name"].flatMap { $0.isEmpty ? nil : $0 } ?? (fallbackName.isEmpty ? String(localized: "未命名音源", bundle: AppLanguage.bundle) : fallbackName)
         let existing = sources.firstIndex { $0.name == String(name.prefix(48)) }
         let source = CustomSource(
             id: existing.map { sources[$0].id } ?? UUID().uuidString,
@@ -300,7 +300,7 @@ final class CustomSourceStore: ObservableObject {
             guard loading[id]?.token == token else { throw LXScriptRuntime.RuntimeError.notLoaded }
             loading[id] = nil
             runtimes[id] = runtime
-            statuses[id] = capabilities.isEmpty ? .failed(String(localized: "脚本没有声明可用的平台")) : .ready
+            statuses[id] = capabilities.isEmpty ? .failed(String(localized: "脚本没有声明可用的平台", bundle: AppLanguage.bundle)) : .ready
             if let index = sources.firstIndex(where: { $0.id == id }), sources[index].capabilities != capabilities {
                 sources[index].capabilities = capabilities
                 save()

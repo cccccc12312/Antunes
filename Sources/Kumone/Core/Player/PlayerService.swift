@@ -66,11 +66,11 @@ struct PlayContext: Codable, Hashable {
         .init(kind: .artist, id: id, name: name)
     }
 
-    static var daily: PlayContext { .init(kind: .daily, id: 0, name: String(localized: "每日推荐")) }
-    static var cloud: PlayContext { .init(kind: .cloud, id: 0, name: String(localized: "音乐云盘")) }
-    static var recents: PlayContext { .init(kind: .recents, id: 0, name: String(localized: "最近播放")) }
-    static var heartbeat: PlayContext { .init(kind: .heartbeat, id: 0, name: String(localized: "心动模式")) }
-    static var fm: PlayContext { .init(kind: .fm, id: 0, name: String(localized: "私人漫游")) }
+    static var daily: PlayContext { .init(kind: .daily, id: 0, name: String(localized: "每日推荐", bundle: AppLanguage.bundle)) }
+    static var cloud: PlayContext { .init(kind: .cloud, id: 0, name: String(localized: "音乐云盘", bundle: AppLanguage.bundle)) }
+    static var recents: PlayContext { .init(kind: .recents, id: 0, name: String(localized: "最近播放", bundle: AppLanguage.bundle)) }
+    static var heartbeat: PlayContext { .init(kind: .heartbeat, id: 0, name: String(localized: "心动模式", bundle: AppLanguage.bundle)) }
+    static var fm: PlayContext { .init(kind: .fm, id: 0, name: String(localized: "私人漫游", bundle: AppLanguage.bundle)) }
 
     /// Identity is the place, not its current title — a renamed playlist is
     /// still the same entry in the recents list.
@@ -530,7 +530,7 @@ final class PlayerService: ObservableObject {
         if playNow || currentTrack == nil {
             advanceToNext(userInitiated: true)
         } else {
-            ToastCenter.shared.show(String(localized: "已添加到下一首播放"))
+            ToastCenter.shared.show(String(localized: "已添加到下一首播放", bundle: AppLanguage.bundle))
             schedulePrefetch()
         }
     }
@@ -940,7 +940,7 @@ final class PlayerService: ObservableObject {
                     break
                 }
                 if attempt == 2 {
-                    ToastCenter.shared.show(String(localized: "获取私人漫游数据失败"))
+                    ToastCenter.shared.show(String(localized: "获取私人漫游数据失败", bundle: AppLanguage.bundle))
                     return
                 }
                 try? await Task.sleep(for: .seconds(1))
@@ -981,7 +981,7 @@ final class PlayerService: ObservableObject {
         if idx >= activeQueue.count {
             guard repeatMode == .all else {
                 if userInitiated {
-                    ToastCenter.shared.show(String(localized: "已经是最后一首了"))
+                    ToastCenter.shared.show(String(localized: "已经是最后一首了", bundle: AppLanguage.bundle))
                 } else {
                     isPlaying = false
                     NowPlayingManager.shared.updateElapsed(progress, rate: 0)
@@ -1231,6 +1231,8 @@ final class PlayerService: ObservableObject {
                                                                                 durationMS: $0.duration * 1_000) })?.bodian else { return nil }
             let result = try await api.playback(reference, quality: wantedQuality)
             source = (result.url, result.quality.rawValue)
+        case .spotify, .appleMusic:
+            return nil
         case .qishui:
             let api = QishuiMusicAPI()
             try api.restore(account.credentials)
@@ -1309,7 +1311,7 @@ final class PlayerService: ObservableObject {
         guard !Task.isCancelled else { return nil }
         if mode == .qualityPriority {
             // 音质优先：档位从用户所选降到 standard，每档内 官方 → 账号 → 自定义，低档结果视为失败。
-            for tier in AudioQuality.descendingTiers(from: SettingsManager.shared.audioQuality.normalized) {
+            for tier in AudioQuality.descendingTiers(from: SettingsManager.shared.audioQuality) {
                 guard !Task.isCancelled, PlaybackSources.shared.mode == mode else { return nil }
                 if let resolved = await resolveSource(for: track, at: tier, strict: true) { return resolved }
             }
@@ -1422,7 +1424,7 @@ final class PlayerService: ObservableObject {
             let reason = lastResolveFailure ?? track.playability(privilege: nil,
                                                                  isLoggedIn: AccountStore.shared.isLoggedIn,
                                                                  vipType: AccountStore.shared.vipType).reason
-            ToastCenter.shared.show(String(localized: "《\(track.name)》无法播放\(reason.map { "：\($0)" } ?? "")"))
+            ToastCenter.shared.show(String(localized: "《\(track.name)》无法播放\(reason.map { "：\($0)" } ?? "")", bundle: AppLanguage.bundle))
             guard isPlaying else { return }
             if consecutiveFailures < 5 {
                 advanceToNext(userInitiated: false)
@@ -1447,11 +1449,11 @@ final class PlayerService: ObservableObject {
         scheduleAudioUnitReadback()
         unblockSource = resolved.unblockSource
         if let source = resolved.unblockSource {
-            ToastCenter.shared.show(String(localized: "已使用第三方音源：\(source)"))
+            ToastCenter.shared.show(String(localized: "已使用第三方音源：\(source)", bundle: AppLanguage.bundle))
         }
         if resolved.isTrial {
             isTrial = true
-            ToastCenter.shared.show(String(localized: "VIP 歌曲，当前为试听片段"))
+            ToastCenter.shared.show(String(localized: "VIP 歌曲，当前为试听片段", bundle: AppLanguage.bundle))
         }
 
         let key = resolved.key
@@ -1651,7 +1653,7 @@ final class PlayerService: ObservableObject {
     private func streamFallbackFailed() {
         isBuffering = false
         consecutiveFailures += 1
-        ToastCenter.shared.show(String(localized: "播放失败，已跳过"))
+        ToastCenter.shared.show(String(localized: "播放失败，已跳过", bundle: AppLanguage.bundle))
         if consecutiveFailures < 5 {
             advanceToNext(userInitiated: false)
         } else {
@@ -3582,7 +3584,7 @@ final class PlayerService: ObservableObject {
             let skipped = initialSkipped + selected.skipped
             self.pendingAutoAdvance = true
             self.startPlaying(selected.candidate.track, localLease: selected.lease)
-            if skipped > 0 { ToastCenter.shared.show(String(localized: "已跳过 \(skipped) 首未下载歌曲")) }
+            if skipped > 0 { ToastCenter.shared.show(String(localized: "已跳过 \(skipped) 首未下载歌曲", bundle: AppLanguage.bundle)) }
         }
     }
 

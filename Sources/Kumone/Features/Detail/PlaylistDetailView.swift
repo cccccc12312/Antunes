@@ -303,7 +303,7 @@ struct PlaylistDetailView: View {
             }
         }
         .clipped()
-        .navigationTitle(model.detail?.name ?? String(localized: "歌单"))
+        .navigationTitle(model.detail?.name ?? String(localized: "歌单", bundle: AppLanguage.bundle))
         #else
         let isLandscape = HomeView.splitsLandscape(containerSize)
         let style = coverPreference.style(landscape: containerSize.width > containerSize.height)
@@ -343,7 +343,7 @@ struct PlaylistDetailView: View {
             } else {
                 ToolbarItem(placement: .principal) {
                     Text(isSearchActive
-                         ? String(localized: "搜索歌单内歌曲")
+                         ? String(localized: "搜索歌单内歌曲", bundle: AppLanguage.bundle)
                          : (model.detail?.name ?? ""))
                         .id(isSearchActive ? "search" : "title")
                         .font(.headline)
@@ -517,7 +517,7 @@ struct PlaylistDetailView: View {
                 locateRequest += 1
             },
             canLocateCurrent: player.currentTrack.map { track in playable.contains { $0.id == track.id } } ?? false,
-            title: isLikedList ? String(localized: "我喜欢的音乐") : detail.name,
+            title: isLikedList ? String(localized: "我喜欢的音乐", bundle: AppLanguage.bundle) : detail.name,
             author: detail.creator?.nickname,
             description: detail.description,
             editDescription: isOwnPlaylist ? { showFullDescription = true } : nil,
@@ -823,7 +823,7 @@ struct PlaylistDetailView: View {
             }
             .padding(.vertical, 12)
         } else if model.tracks.isEmpty {
-            Text(detail.trackCount == 0 ? String(localized: "歌单暂无歌曲") : String(localized: "联网后载入歌曲"))
+            Text(detail.trackCount == 0 ? String(localized: "歌单暂无歌曲", bundle: AppLanguage.bundle) : String(localized: "联网后载入歌曲", bundle: AppLanguage.bundle))
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 32)
@@ -890,7 +890,7 @@ struct PlaylistDetailView: View {
                     .shadow(color: .black.opacity(0.2), radius: 10, y: 4)
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(isLikedList ? String(localized: "我喜欢的音乐") : detail.name)
+                    Text(isLikedList ? String(localized: "我喜欢的音乐", bundle: AppLanguage.bundle) : detail.name)
                         .font(.system(size: 16, weight: .bold))
                         .lineLimit(3)
 
@@ -1091,7 +1091,7 @@ struct PlaylistDetailView: View {
                 .shadow(color: .black.opacity(0.25), radius: 16, y: 8)
 
             VStack(alignment: .leading, spacing: 8) {
-                Text(isLikedList ? String(localized: "我喜欢的音乐") : String(localized: "歌单"))
+                Text(isLikedList ? String(localized: "我喜欢的音乐", bundle: AppLanguage.bundle) : String(localized: "歌单", bundle: AppLanguage.bundle))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .textCase(.uppercase)
@@ -1224,7 +1224,7 @@ struct PlaylistDetailView: View {
                 Button {
                     toggleSubscribe(detail)
                 } label: {
-                    Label(detail.subscribed ? String(localized: "已收藏") : String(localized: "收藏"),
+                    Label(detail.subscribed ? String(localized: "已收藏", bundle: AppLanguage.bundle) : String(localized: "收藏", bundle: AppLanguage.bundle),
                           systemImage: detail.subscribed ? "star.fill" : "star")
                         .font(.system(size: 13, weight: .medium))
                         .padding(.horizontal, 14)
@@ -1273,11 +1273,11 @@ struct PlaylistDetailView: View {
             do {
                 let tracks = try await MusicAPI.intelligenceList(songID: seed.id, playlistID: playlistID)
                 guard !tracks.isEmpty else {
-                    ToastCenter.shared.show(String(localized: "心动模式暂时不可用"))
+                    ToastCenter.shared.show(String(localized: "心动模式暂时不可用", bundle: AppLanguage.bundle))
                     return
                 }
                 player.play(tracks: tracks, source: .playlist(playlistID), origin: queueOrigin, context: .heartbeat)
-                ToastCenter.shared.show(String(localized: "已开启心动模式"))
+                ToastCenter.shared.show(String(localized: "已开启心动模式", bundle: AppLanguage.bundle))
             } catch {
                 ToastCenter.shared.show(error.localizedDescription)
             }
@@ -1382,7 +1382,7 @@ struct PlaylistDetailView: View {
                     selectedIDs = []
                     isSelecting = false
                 }
-                ToastCenter.shared.show(String(localized: "已删除 \(ids.count) 首"))
+                ToastCenter.shared.show(String(localized: "已删除 \(ids.count) 首", bundle: AppLanguage.bundle))
             } catch {
                 ToastCenter.shared.show("\(error.localizedDescription)，请检查登录态是否过期")
             }
@@ -1401,7 +1401,7 @@ struct PlaylistDetailView: View {
     private func downloadSelection(_ detail: PlaylistDetail) {
         let tracks = selectedTrackList
         guard !tracks.isEmpty else {
-            ToastCenter.shared.show(String(localized: "先选几首"))
+            ToastCenter.shared.show(String(localized: "先选几首", bundle: AppLanguage.bundle))
             return
         }
         let owner = "playlist:\(playlistID)"
@@ -1418,11 +1418,11 @@ struct PlaylistDetailView: View {
     private func likeSelection() {
         let tracks = selectedTrackList
         guard !tracks.isEmpty else {
-            ToastCenter.shared.show(String(localized: "先选几首"))
+            ToastCenter.shared.show(String(localized: "先选几首", bundle: AppLanguage.bundle))
             return
         }
         guard account.isLoggedIn else {
-            ToastCenter.shared.show(String(localized: "登录后才能收藏"))
+            ToastCenter.shared.show(String(localized: "登录后才能收藏", bundle: AppLanguage.bundle))
             return
         }
         Task {
@@ -1430,7 +1430,7 @@ struct PlaylistDetailView: View {
                 try? await MusicAPI.likeTrack(id: track.id, like: true)
             }
             await account.refreshLibrary()
-            ToastCenter.shared.show(String(localized: "已收藏 \(tracks.count) 首"))
+            ToastCenter.shared.show(String(localized: "已收藏 \(tracks.count) 首", bundle: AppLanguage.bundle))
         }
     }
 
@@ -1538,9 +1538,9 @@ struct PlaylistActionSettingsSheet: View {
                                     .foregroundStyle(Theme.accent)
                                     .frame(width: 26)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(option.title)
+                                    Text(L(option.title))
                                         .font(.system(size: 16, weight: .medium))
-                                    Text(option.detail)
+                                    Text(L(option.detail))
                                         .font(.system(size: 12))
                                         .foregroundStyle(.secondary)
                                 }

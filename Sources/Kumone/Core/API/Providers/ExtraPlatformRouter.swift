@@ -129,6 +129,18 @@ final class ExtraPlatformRouter {
                 catalog.artists[aid] = ref
                 return ArtistRef(id: aid, name: ref.name)
             }
+        } else if let refs = song.spotify?.artists, !refs.isEmpty {
+            artists = refs.map { ref in
+                let aid = PlatformMusicAPI.identifier(provider: .spotify, kind: "artist", value: ref.id.isEmpty ? ref.name : ref.id)
+                catalog.artists[aid] = ref
+                return ArtistRef(id: aid, name: ref.name)
+            }
+        } else if let refs = song.appleMusic?.artists, !refs.isEmpty {
+            artists = refs.map { ref in
+                let aid = PlatformMusicAPI.identifier(provider: .appleMusic, kind: "artist", value: ref.id.isEmpty ? ref.name : ref.id)
+                catalog.artists[aid] = ref
+                return ArtistRef(id: aid, name: ref.name)
+            }
         } else {
             let names = song.artists.components(separatedBy: CharacterSet(charactersIn: "/、&"))
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -157,6 +169,16 @@ final class ExtraPlatformRouter {
             albumID = PlatformMusicAPI.identifier(provider: .bodian, kind: "album", value: bAlbumID)
             if catalog.albums[albumID] == nil {
                 catalog.albums[albumID] = ProviderAlbum(id: bAlbumID, name: song.album, artistName: song.artists, coverURL: song.coverURL, source: .bodian)
+            }
+        } else if let spAlbumID = song.spotify?.albumID, !spAlbumID.isEmpty {
+            albumID = PlatformMusicAPI.identifier(provider: .spotify, kind: "album", value: spAlbumID)
+            if catalog.albums[albumID] == nil {
+                catalog.albums[albumID] = ProviderAlbum(id: spAlbumID, name: song.album, artistName: song.artists, coverURL: song.coverURL, source: .spotify)
+            }
+        } else if let amAlbumID = song.appleMusic?.albumID, !amAlbumID.isEmpty {
+            albumID = PlatformMusicAPI.identifier(provider: .appleMusic, kind: "album", value: amAlbumID)
+            if catalog.albums[albumID] == nil {
+                catalog.albums[albumID] = ProviderAlbum(id: amAlbumID, name: song.album, artistName: song.artists, coverURL: song.coverURL, source: .appleMusic)
             }
         } else if let kgAlbumID = song.kugouAlbumId, !kgAlbumID.isEmpty {
             albumID = PlatformMusicAPI.identifier(provider: .kugou, kind: "album", value: kgAlbumID)
@@ -187,6 +209,12 @@ final class ExtraPlatformRouter {
         }
         if let bid = item.bodian?.playlistID, !bid.isEmpty {
             return PlatformMusicAPI.identifier(provider: .bodian, kind: "playlist", value: bid)
+        }
+        if let spid = item.spotify?.playlistID, !spid.isEmpty {
+            return PlatformMusicAPI.identifier(provider: .spotify, kind: "playlist", value: spid)
+        }
+        if let amid = item.appleMusic?.playlistID, !amid.isEmpty {
+            return PlatformMusicAPI.identifier(provider: .appleMusic, kind: "playlist", value: amid)
         }
         let kgKey = item.kugouGlobalCollectionID ?? item.kugouCreateListID ?? String(item.id)
         return item.id > 0 ? item.id : PlatformMusicAPI.identifier(provider: provider, kind: "playlist", value: kgKey)
@@ -299,6 +327,22 @@ final class ExtraPlatformRouter {
                 let isOwned = isLiked || item.isOwned == true || item.isSubscribed != true
                 result.append(try registerPlaylist(item, owned: isOwned, liked: isLiked))
             }
+        case .spotify:
+            let lists = try await SpotifyMusicAPI.shared.getUserPlaylists()
+            try MusicProviderContext.shared.check(ticket)
+            for item in lists {
+                let isLiked = item.spotify?.isLiked == true
+                let isOwned = isLiked || item.isOwned == true
+                result.append(try registerPlaylist(item, owned: isOwned, liked: isLiked))
+            }
+        case .appleMusic:
+            let lists = try await AppleMusicAPI.shared.getUserPlaylists()
+            try MusicProviderContext.shared.check(ticket)
+            for item in lists {
+                let isLiked = item.appleMusic?.isLiked == true
+                let isOwned = isLiked || item.isOwned == true
+                result.append(try registerPlaylist(item, owned: isOwned, liked: isLiked))
+            }
         case .netease, .qq:
             throw MusicProviderError.unsupported
         }
@@ -370,6 +414,10 @@ final class ExtraPlatformRouter {
             guard let liked = try await BodianMusicAPI.shared.favoritesPlaylist(),
                   let ref = liked.bodian else { return [] }
             songs = try await BodianMusicAPI.shared.playlistDetail(ref).songs
+        case .spotify:
+            songs = try await SpotifyMusicAPI.shared.getLikedSongs()
+        case .appleMusic:
+            songs = try await AppleMusicAPI.shared.getLikedSongs()
         case .netease, .qq:
             return []
         }
@@ -395,6 +443,14 @@ final class ExtraPlatformRouter {
             return try items.map(registerAlbum)
         case .bodian:
             let items = try await BodianMusicAPI.shared.collectedAlbums()
+            try MusicProviderContext.shared.check(ticket)
+            return try items.map(registerAlbum)
+        case .spotify:
+            let items = try await SpotifyMusicAPI.shared.getUserAlbums()
+            try MusicProviderContext.shared.check(ticket)
+            return try items.map(registerAlbum)
+        case .appleMusic:
+            let items = try await AppleMusicAPI.shared.getUserAlbums()
             try MusicProviderContext.shared.check(ticket)
             return try items.map(registerAlbum)
         case .qishui:
@@ -424,6 +480,10 @@ final class ExtraPlatformRouter {
             try MusicProviderContext.shared.check(ticket)
             let items = raw.compactMap { QishuiMusicAPI.artistMetadata($0) }
             return try items.map(registerArtist)
+        case .appleMusic:
+            let items = try await AppleMusicAPI.shared.getFollowedArtists()
+            try MusicProviderContext.shared.check(ticket)
+            return try items.map(registerArtist)
         default:
             return []
         }
@@ -452,6 +512,13 @@ final class ExtraPlatformRouter {
         case .bodian:
             guard let musicID = item.bodian?.musicID else { throw MusicProviderError.missingTrack }
             try await BodianMusicAPI.shared.setLiked(musicID: musicID, liked: like)
+        case .spotify:
+            guard let trackID = item.spotify?.trackID else { throw MusicProviderError.missingTrack }
+            try await SpotifyMusicAPI.shared.likeSong(trackID: trackID, liked: like)
+        case .appleMusic:
+            let cid = item.appleMusic?.catalogID.isEmpty == false ? item.appleMusic!.catalogID : (item.appleMusic?.rawID ?? "")
+            guard !cid.isEmpty else { throw MusicProviderError.missingTrack }
+            try await AppleMusicAPI.shared.likeSong(catalogID: cid, liked: like)
         case .netease, .qq:
             throw MusicProviderError.unsupported
         }
@@ -475,6 +542,15 @@ final class ExtraPlatformRouter {
             lists = try await QishuiMusicAPI.shared.discoveryPlaylists(excluding: []).items
         case .bodian:
             lists = try await BodianMusicAPI.shared.homePlaylists()
+        case .spotify:
+            if let creds = ProviderPlatformOverride.homeCredentials(for: .spotify), !creds.isEmpty {
+                try? SpotifyMusicAPI.shared.restore(creds)
+            }
+            lists = try await SpotifyMusicAPI.shared.getRecommendedPlaylists(limit: limit)
+        case .appleMusic:
+            let creds = ProviderPlatformOverride.homeCredentials(for: .appleMusic)
+            let home = try await AppleMusicAPI.shared.getHomeDiscovery(credentials: creds)
+            lists = home.sections.flatMap(\.playlists) + home.playlists
         case .netease, .qq:
             throw MusicProviderError.unsupported
         }
@@ -540,6 +616,8 @@ final class ExtraPlatformRouter {
                     "trackCount": pl.trackCount,
                 ])
             }
+        case .spotify, .appleMusic:
+            return []
         case .netease, .qq:
             throw MusicProviderError.unsupported
         }
@@ -561,6 +639,10 @@ final class ExtraPlatformRouter {
             }
         case .bodian:
             songs = fm ? try await BodianMusicAPI.shared.personalFM() : try await BodianMusicAPI.shared.homeSongs()
+        case .spotify:
+            songs = fm ? try await SpotifyMusicAPI.shared.getPersonalFM() : try await SpotifyMusicAPI.shared.getDailySongs()
+        case .appleMusic:
+            songs = fm ? try await AppleMusicAPI.shared.getPersonalFM() : try await AppleMusicAPI.shared.getDailySongs()
         case .netease, .qq:
             throw MusicProviderError.unsupported
         }
@@ -569,8 +651,16 @@ final class ExtraPlatformRouter {
     }
 
     func newAlbums(limit: Int = 30, offset: Int = 0) async throws -> [AlbumSummary] {
-        guard activePlatform == .kugou else { return [] }
-        return try await KugouMusicAPI.shared.newAlbums(limit: limit).map(registerAlbum)
+        if activePlatform == .kugou {
+            return try await KugouMusicAPI.shared.newAlbums(limit: limit).map(registerAlbum)
+        }
+        if activePlatform == .spotify {
+            return try await SpotifyMusicAPI.shared.getNewAlbums(limit: limit, offset: offset).map(registerAlbum)
+        }
+        if activePlatform == .appleMusic {
+            return try await AppleMusicAPI.shared.getHomeDiscovery().albums.prefix(limit).map(registerAlbum)
+        }
+        return []
     }
 
     func topArtists(limit: Int = 50) async throws -> [ArtistSummary] {
@@ -624,6 +714,22 @@ final class ExtraPlatformRouter {
             } else {
                 throw MusicProviderError.missingTrack
             }
+        case .spotify:
+            if let creds = ownerCredentials ?? ProviderPlatformOverride.homeCredentials(for: .spotify), !creds.isEmpty {
+                try? SpotifyMusicAPI.shared.restore(creds)
+            }
+            if let ref = item?.spotify {
+                songs = try await SpotifyMusicAPI.shared.getPlaylistDetail(playlistID: ref.playlistID, isLiked: ref.isLiked).songs
+            } else {
+                throw MusicProviderError.missingTrack
+            }
+        case .appleMusic:
+            let creds = ownerCredentials ?? ProviderPlatformOverride.homeCredentials(for: .appleMusic)
+            if let ref = item?.appleMusic {
+                songs = try await AppleMusicAPI.shared.getPlaylistDetail(playlistID: ref.playlistID, credentials: creds).songs
+            } else {
+                throw MusicProviderError.missingTrack
+            }
         case .netease, .qq:
             throw MusicProviderError.unsupported
         }
@@ -635,7 +741,7 @@ final class ExtraPlatformRouter {
             return obj
         }
         let name = item?.name ?? provider.displayName
-        let isLiked = name == "我喜欢" || name == "我喜欢的音乐" || item?.qishui?.type == 1
+        let isLiked = name == "我喜欢" || name == "我喜欢的音乐" || item?.qishui?.type == 1 || item?.spotify?.isLiked == true || item?.appleMusic?.isLiked == true
         let isOwned = (item?.isOwned == true) || isLiked
         let ownerUID = isOwned ? (AccountStore.shared.profile?.userId ?? 0) : 0
         let resolvedCover = ExtraPlatformAuthStore.shared.resolvePlaylistCoverURL(
@@ -688,6 +794,14 @@ final class ExtraPlatformRouter {
             songs = try await QishuiMusicAPI.shared.albumDetail(item.id).2
         case .bodian:
             songs = try await BodianMusicAPI.shared.albumDetail(item.id).songs
+        case .spotify:
+            if let creds = ProviderPlatformOverride.homeCredentials(for: .spotify), !creds.isEmpty {
+                try? SpotifyMusicAPI.shared.restore(creds)
+            }
+            songs = try await SpotifyMusicAPI.shared.getAlbumDetail(id: item.id).songs
+        case .appleMusic:
+            let creds = ProviderPlatformOverride.homeCredentials(for: .appleMusic)
+            songs = try await AppleMusicAPI.shared.getAlbumDetail(id: item.id, credentials: creds).songs
         case .netease, .qq:
             throw MusicProviderError.unsupported
         }
@@ -745,6 +859,14 @@ final class ExtraPlatformRouter {
         case .bodian:
             let resolvedID = try await resolveBodianArtistID(catalogID: id, item: item)
             songs = try await BodianMusicAPI.shared.artistDetail(resolvedID).songs
+        case .spotify:
+            if let creds = ProviderPlatformOverride.homeCredentials(for: .spotify), !creds.isEmpty {
+                try? SpotifyMusicAPI.shared.restore(creds)
+            }
+            songs = try await SpotifyMusicAPI.shared.getArtistDetail(id: item.id).songs
+        case .appleMusic:
+            let creds = ProviderPlatformOverride.homeCredentials(for: .appleMusic)
+            songs = try await AppleMusicAPI.shared.getArtistDetail(id: item.id, credentials: creds).songs
         case .netease, .qq:
             throw MusicProviderError.unsupported
         }
@@ -786,6 +908,12 @@ final class ExtraPlatformRouter {
             let page = try await BodianMusicAPI.shared.artistAlbums(resolvedID, limit: limit, offset: offset)
             albums = page.albums
             hasMore = page.hasMore && !albums.isEmpty
+        case .spotify:
+            albums = try await SpotifyMusicAPI.shared.getArtistAlbums(id: item.id, limit: limit, offset: offset)
+            hasMore = albums.count >= limit
+        case .appleMusic:
+            albums = offset == 0 ? (try await AppleMusicAPI.shared.getArtistDetail(id: item.id).albums) : []
+            hasMore = false
         case .netease, .qq:
             albums = []
             hasMore = false
@@ -819,6 +947,12 @@ final class ExtraPlatformRouter {
             let page = try await BodianMusicAPI.shared.artistSongs(resolvedID, limit: limit, offset: offset)
             songs = page.songs
             hasMore = page.hasMore && !songs.isEmpty
+        case .spotify:
+            songs = offset == 0 ? (try await SpotifyMusicAPI.shared.getArtistDetail(id: item.id).songs) : []
+            hasMore = false
+        case .appleMusic:
+            songs = offset == 0 ? (try await AppleMusicAPI.shared.getArtistDetail(id: item.id).songs) : []
+            hasMore = false
         case .netease, .qq:
             songs = []
             hasMore = false
@@ -859,6 +993,8 @@ final class ExtraPlatformRouter {
             case .kugou: songs = try await KugouMusicAPI.shared.searchSongs(keyword: keyword, limit: limit)
             case .qishui: songs = try await QishuiMusicAPI.shared.search(keyword: keyword, type: .songs, limit: limit, offset: offset).songs
             case .bodian: songs = try await BodianMusicAPI.shared.searchSongs(keyword: keyword, limit: limit, offset: offset).songs
+            case .spotify: songs = try await SpotifyMusicAPI.shared.searchSongs(keyword: keyword, limit: limit, offset: offset)
+            case .appleMusic: songs = try await AppleMusicAPI.shared.search(keyword: keyword, limit: limit, offset: offset).songs
             default: songs = []
             }
             try MusicProviderContext.shared.check(ticket)
@@ -871,6 +1007,8 @@ final class ExtraPlatformRouter {
             case .kugou: lists = try await KugouMusicAPI.shared.searchPlaylists(keyword: keyword, page: page, limit: limit)
             case .qishui: lists = try await QishuiMusicAPI.shared.search(keyword: keyword, type: .playlists, limit: limit, offset: offset).playlists
             case .bodian: lists = try await BodianMusicAPI.shared.searchPlaylists(keyword: keyword, limit: limit, offset: offset).playlists
+            case .spotify: lists = offset == 0 ? (try await SpotifyMusicAPI.shared.searchPlaylists(keyword: keyword)) : []
+            case .appleMusic: lists = try await AppleMusicAPI.shared.search(keyword: keyword, limit: limit, offset: offset).playlists
             default: lists = []
             }
             try MusicProviderContext.shared.check(ticket)
@@ -883,6 +1021,7 @@ final class ExtraPlatformRouter {
             case .kugou: albums = try await KugouMusicAPI.shared.searchAlbums(keyword: keyword, limit: limit)
             case .qishui: albums = try await QishuiMusicAPI.shared.search(keyword: keyword, type: .albums, limit: limit, offset: offset).albums
             case .bodian: albums = try await BodianMusicAPI.shared.searchAlbums(keyword: keyword, limit: limit, offset: offset).albums
+            case .appleMusic: albums = try await AppleMusicAPI.shared.search(keyword: keyword, limit: limit, offset: offset).albums
             default: albums = []
             }
             try MusicProviderContext.shared.check(ticket)
@@ -894,6 +1033,7 @@ final class ExtraPlatformRouter {
             case .kugou: artists = try await KugouMusicAPI.shared.searchArtists(keyword: keyword, limit: limit)
             case .qishui: artists = try await QishuiMusicAPI.shared.search(keyword: keyword, type: .artists, limit: limit, offset: offset).artists
             case .bodian: artists = try await BodianMusicAPI.shared.searchArtists(keyword: keyword, limit: limit, offset: offset).artists
+            case .appleMusic: artists = try await AppleMusicAPI.shared.search(keyword: keyword, limit: limit, offset: offset).artists
             default: artists = []
             }
             try MusicProviderContext.shared.check(ticket)
@@ -988,6 +1128,9 @@ final class ExtraPlatformRouter {
                 obj["level"] = actualLevel
                 if isPreview { obj["freeTrialInfo"] = [String: Int]() }
                 result.append(try PlatformMusicAPI.decode(SongURLData.self, obj))
+            case .spotify, .appleMusic:
+                let obj: [String: Any] = ["id": id, "time": Int(item.duration * 1000), "code": 404]
+                result.append(try PlatformMusicAPI.decode(SongURLData.self, obj))
             case .netease, .qq:
                 throw MusicProviderError.unsupported
             }
@@ -1014,6 +1157,22 @@ final class ExtraPlatformRouter {
             let raw = await KugouMusicAPI.shared.lyric(song: item)
             try MusicProviderContext.shared.check(ticket)
             return try PlatformMusicAPI.decode(LyricResponse.self, ["lrc": ["lyric": raw], "nolyric": raw.isEmpty])
+        case .spotify:
+            guard let trackID = item.spotify?.trackID else { throw MusicProviderError.missingTrack }
+            let raw = (try? await SpotifyMusicAPI.shared.getLyrics(trackID: trackID)) ?? ""
+            try MusicProviderContext.shared.check(ticket)
+            return try PlatformMusicAPI.decode(LyricResponse.self, ["lrc": ["lyric": raw], "nolyric": raw.isEmpty])
+        case .appleMusic:
+            let rawID = item.appleMusic?.rawID ?? ""
+            let catalogID = item.appleMusic?.catalogID ?? ""
+            guard !rawID.isEmpty || !catalogID.isEmpty else { throw MusicProviderError.missingTrack }
+            let parsed = (try? await AppleMusicAPI.shared.getLyrics(rawID: rawID, catalogID: catalogID)) ?? (lrc: "", yrc: "")
+            try MusicProviderContext.shared.check(ticket)
+            var payload: [String: Any] = ["lrc": ["lyric": parsed.lrc], "nolyric": parsed.lrc.isEmpty]
+            if !parsed.yrc.isEmpty {
+                payload["yrc"] = ["lyric": parsed.yrc]
+            }
+            return try PlatformMusicAPI.decode(LyricResponse.self, payload)
         case .netease, .qq:
             throw MusicProviderError.unsupported
         }
@@ -1115,6 +1274,13 @@ final class ExtraPlatformRouter {
                 "total": total,
                 "more": offset + mapped.count < total && !mapped.isEmpty,
             ])
+        case .spotify, .appleMusic:
+            return try PlatformMusicAPI.decode(SongCommentsPage.self, [
+                "hotComments": [],
+                "comments": [],
+                "total": 0,
+                "more": false,
+            ])
         case .netease, .qq:
             throw MusicProviderError.unsupported
         }
@@ -1190,6 +1356,13 @@ final class ExtraPlatformRouter {
                 "total": total,
                 "more": offset + mapped.count < total && !mapped.isEmpty,
             ])
+        case .spotify, .appleMusic:
+            return try PlatformMusicAPI.decode(SongCommentsPage.self, [
+                "hotComments": [],
+                "comments": [],
+                "total": 0,
+                "more": false,
+            ])
         case .netease, .qq:
             throw MusicProviderError.unsupported
         }
@@ -1214,6 +1387,13 @@ final class ExtraPlatformRouter {
             try MusicProviderContext.shared.check(ticket)
             let now = Date()
             return songs.enumerated().map { RecentPlay(song: register($0.element), playedAt: now.addingTimeInterval(-Double($0.offset))) }
+        case .spotify:
+            return []
+        case .appleMusic:
+            let songs = try await AppleMusicAPI.shared.getDailySongs()
+            try MusicProviderContext.shared.check(ticket)
+            let now = Date()
+            return songs.enumerated().map { RecentPlay(song: register($0.element), playedAt: now.addingTimeInterval(-Double($0.offset))) }
         case .netease, .qq:
             throw MusicProviderError.unsupported
         }
@@ -1227,7 +1407,7 @@ final class ExtraPlatformRouter {
             return try await QishuiMusicAPI.shared.hotSearchWords(limit: limit)
         case .bodian:
             return Array(try await BodianMusicAPI.shared.hotSearchWords().prefix(max(limit, 1)))
-        case .netease, .qq:
+        case .spotify, .appleMusic, .netease, .qq:
             return []
         }
     }
@@ -1357,6 +1537,12 @@ final class ExtraPlatformRouter {
         case .bodian:
             let created = try await BodianMusicAPI.shared.createPlaylist(name: name, isPrivate: isPrivate)
             return try registerPlaylist(created, owned: true).id
+        case .spotify:
+            let created = try await SpotifyMusicAPI.shared.createPlaylist(name: name)
+            return try registerPlaylist(created, owned: true).id
+        case .appleMusic:
+            let created = try await AppleMusicAPI.shared.createPlaylist(name: name)
+            return try registerPlaylist(created, owned: true).id
         default:
             throw MusicProviderError.unsupported
         }
@@ -1429,6 +1615,16 @@ final class ExtraPlatformRouter {
             let mids = songs.compactMap { $0.bodian?.musicID }.filter { !$0.isEmpty }
             guard !mids.isEmpty else { throw MusicProviderError.missingTrack }
             try await BodianMusicAPI.shared.editPlaylist(pid, musicIDs: mids, adding: adding)
+        case .spotify:
+            guard let ref = playlist.spotify else { throw MusicProviderError.missingTrack }
+            let tids = songs.compactMap { $0.spotify?.trackID }.filter { !$0.isEmpty }
+            guard !tids.isEmpty else { throw MusicProviderError.missingTrack }
+            try await SpotifyMusicAPI.shared.updatePlaylistTracks(playlistID: ref.playlistID, isLiked: ref.isLiked, trackIDs: tids, adding: adding)
+        case .appleMusic:
+            guard let ref = playlist.appleMusic, adding else { throw MusicProviderError.unsupported }
+            let cids = songs.compactMap { $0.appleMusic?.catalogID.isEmpty == false ? $0.appleMusic?.catalogID : $0.appleMusic?.rawID }.filter { !$0.isEmpty }
+            guard !cids.isEmpty else { throw MusicProviderError.missingTrack }
+            try await AppleMusicAPI.shared.addTracksToPlaylist(playlistID: ref.playlistID, catalogIDs: cids)
         default:
             throw MusicProviderError.unsupported
         }
@@ -1461,6 +1657,16 @@ final class ExtraPlatformRouter {
             let mids = songs.compactMap { $0.bodian?.musicID }.filter { !$0.isEmpty }
             guard !mids.isEmpty else { throw MusicProviderError.missingTrack }
             try await BodianMusicAPI.shared.updatePlaylist(pid, musicIDs: mids, remove: false, credentials: credentials)
+        case .spotify:
+            guard let ref = playlist.spotify else { throw MusicProviderError.missingTrack }
+            let tids = songs.compactMap { $0.spotify?.trackID }.filter { !$0.isEmpty }
+            guard !tids.isEmpty else { throw MusicProviderError.missingTrack }
+            try await SpotifyMusicAPI.shared.updatePlaylistTracks(playlistID: ref.playlistID, isLiked: ref.isLiked, trackIDs: tids, adding: true)
+        case .appleMusic:
+            guard let ref = playlist.appleMusic else { throw MusicProviderError.missingTrack }
+            let cids = songs.compactMap { $0.appleMusic?.catalogID.isEmpty == false ? $0.appleMusic?.catalogID : $0.appleMusic?.rawID }.filter { !$0.isEmpty }
+            guard !cids.isEmpty else { throw MusicProviderError.missingTrack }
+            try await AppleMusicAPI.shared.addTracksToPlaylist(playlistID: ref.playlistID, catalogIDs: cids, credentials: credentials)
         default:
             throw MusicProviderError.unsupported
         }
@@ -1497,6 +1703,11 @@ final class ExtraPlatformRouter {
             let mids = songs.compactMap { $0.bodian?.musicID }.filter { !$0.isEmpty }
             guard mids.count == songs.count else { throw MusicProviderError.missingTrack }
             try await BodianMusicAPI.shared.updatePlaylist(pid, musicIDs: mids, remove: true, credentials: credentials)
+        case .spotify:
+            guard let ref = playlist.spotify else { throw MusicProviderError.missingTrack }
+            let tids = songs.compactMap { $0.spotify?.trackID }.filter { !$0.isEmpty }
+            guard tids.count == songs.count else { throw MusicProviderError.missingTrack }
+            try await SpotifyMusicAPI.shared.updatePlaylistTracks(playlistID: ref.playlistID, isLiked: ref.isLiked, trackIDs: tids, adding: false)
         default:
             throw MusicProviderError.unsupported
         }
@@ -1658,6 +1869,13 @@ final class ExtraPlatformRouter {
         case .bodian:
             guard let ref = item.bodian else { throw MusicProviderError.missingTrack }
             try await BodianMusicAPI.shared.setCollected(.playlist, id: ref.playlistID, source: ref.source, saved: subscribe)
+        case .spotify:
+            guard let pid = item.spotify?.playlistID else { throw MusicProviderError.missingTrack }
+            try await SpotifyMusicAPI.shared.subscribePlaylist(playlistID: pid, subscribed: subscribe)
+        case .appleMusic:
+            let cid = item.appleMusic?.catalogID.isEmpty == false ? item.appleMusic!.catalogID : (item.appleMusic?.playlistID ?? "")
+            guard !cid.isEmpty else { throw MusicProviderError.missingTrack }
+            try await AppleMusicAPI.shared.subscribePlaylist(catalogID: cid, subscribe: subscribe)
         default:
             throw MusicProviderError.unsupported
         }
@@ -1671,6 +1889,10 @@ final class ExtraPlatformRouter {
             try await QishuiMusicAPI.shared.setCollection(.album, id: item.id, saved: subscribe)
         case .bodian:
             try await BodianMusicAPI.shared.setCollected(.album, id: item.id, saved: subscribe)
+        case .spotify:
+            try await SpotifyMusicAPI.shared.subscribeAlbum(albumID: item.id, saved: subscribe)
+        case .appleMusic:
+            try await AppleMusicAPI.shared.subscribeAlbum(catalogID: item.id, subscribe: subscribe)
         default:
             throw MusicProviderError.unsupported
         }
@@ -1690,5 +1912,106 @@ final class ExtraPlatformRouter {
         default:
             throw MusicProviderError.unsupported
         }
+    }
+
+    struct SpotifyHomeShelf: Identifiable {
+        let id: String
+        let title: String
+        let playlists: [PlaylistSummary]
+    }
+
+    struct SpotifyHomeData {
+        var madeSections: [SpotifyHomeShelf] = []
+        var homeSections: [SpotifyHomeShelf] = []
+        var madeForYou: [PlaylistSummary] = []
+        var playlists: [PlaylistSummary] = []
+        var similarSongs: [Track] = []
+        var newAlbums: [AlbumSummary] = []
+    }
+
+    func spotifyHomeDiscovery(refresh: Bool = false) async throws -> SpotifyHomeData {
+        guard activePlatform == .spotify else { throw MusicProviderError.unsupported }
+        if let creds = ProviderPlatformOverride.homeCredentials(for: .spotify), !creds.isEmpty {
+            try? SpotifyMusicAPI.shared.restore(creds)
+        }
+        let ticket = MusicProviderContext.shared.ticket
+        async let feedTask = try SpotifyMusicAPI.shared.getHomeFeed(refresh: refresh)
+        async let albumsTask = try? SpotifyMusicAPI.shared.getNewAlbums(limit: 20, offset: 0)
+        let feed = try await feedTask
+        let whatsNew = (await albumsTask) ?? []
+        try MusicProviderContext.shared.check(ticket)
+
+        var seenAlbumIDs = Set<String>()
+        var mergedAlbums: [ProviderAlbum] = []
+        for al in whatsNew + feed.homeAlbums {
+            if seenAlbumIDs.insert(al.id).inserted { mergedAlbums.append(al) }
+        }
+        let madeShelves: [SpotifyHomeShelf] = try feed.madeSections.enumerated().compactMap { idx, sec in
+            let mapped = try sec.playlists.map { try registerPlaylist($0) }
+            guard !mapped.isEmpty else { return nil }
+            let cleanTitle = sec.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return SpotifyHomeShelf(
+                id: sec.uri.isEmpty ? "made-\(idx)" : sec.uri,
+                title: cleanTitle.isEmpty ? L("为你打造") : cleanTitle,
+                playlists: mapped
+            )
+        }
+        let homeShelves: [SpotifyHomeShelf] = try feed.homeSections.enumerated().compactMap { idx, sec in
+            let mapped = try sec.playlists.map { try registerPlaylist($0) }
+            guard !mapped.isEmpty else { return nil }
+            let cleanTitle = sec.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return SpotifyHomeShelf(
+                id: sec.uri.isEmpty ? "home-\(idx)" : sec.uri,
+                title: cleanTitle.isEmpty ? L("精选歌单") : cleanTitle,
+                playlists: mapped
+            )
+        }
+        return SpotifyHomeData(
+            madeSections: madeShelves,
+            homeSections: homeShelves,
+            madeForYou: try feed.madeForYou.map { try registerPlaylist($0) },
+            playlists: try feed.playlists.map { try registerPlaylist($0) },
+            similarSongs: tracks(feed.similarSongs),
+            newAlbums: try mergedAlbums.map(registerAlbum)
+        )
+    }
+
+    struct AppleMusicHomeShelf: Identifiable {
+        let id: String
+        let title: String
+        let playlists: [PlaylistSummary]
+    }
+
+    struct AppleMusicHomeData {
+        var sections: [AppleMusicHomeShelf] = []
+        var playlistSections: [AppleMusicHomeShelf] = []
+        var playlists: [PlaylistSummary] = []
+        var songs: [Track] = []
+        var albums: [AlbumSummary] = []
+    }
+
+    func appleMusicHomeDiscovery(refresh: Bool = false) async throws -> AppleMusicHomeData {
+        guard activePlatform == .appleMusic else { throw MusicProviderError.unsupported }
+        let creds = ProviderPlatformOverride.homeCredentials(for: .appleMusic)
+        let ticket = MusicProviderContext.shared.ticket
+        let bundle = try await AppleMusicAPI.shared.getHomeDiscovery(credentials: creds)
+        try MusicProviderContext.shared.check(ticket)
+        let shelves: [AppleMusicHomeShelf] = try bundle.sections.compactMap { sec in
+            let mapped = try sec.playlists.map { try registerPlaylist($0) }
+            guard !mapped.isEmpty else { return nil }
+            return AppleMusicHomeShelf(id: sec.id, title: sec.title, playlists: mapped)
+        }
+        let plShelves: [AppleMusicHomeShelf] = try bundle.playlistSections.compactMap { sec in
+            let mapped = try sec.playlists.map { try registerPlaylist($0) }
+            guard !mapped.isEmpty else { return nil }
+            return AppleMusicHomeShelf(id: sec.id, title: sec.title, playlists: mapped)
+        }
+        return AppleMusicHomeData(
+            sections: shelves,
+            playlistSections: plShelves,
+            playlists: try bundle.playlists.map { try registerPlaylist($0) },
+            songs: tracks(bundle.songs),
+            albums: try bundle.albums.map(registerAlbum)
+        )
     }
 }

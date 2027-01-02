@@ -51,13 +51,18 @@ final class PlaybackSources {
 
     Mode mode() {
         String current = scope();
-        return parseMode(selection().optString(current.isEmpty() ? "default" : current, "path"));
+        String fallback = prefs.getString("default.mode.v1", "path");
+        return parseMode(selection().optString(current.isEmpty() ? "default" : current, fallback));
     }
     void setOptions(JSONObject input) throws Exception {
         JSONObject map = selection();
         String current = scope();
         map.put(current.isEmpty() ? "default" : current, parseMode(input.getString("mode")).name().toLowerCase(Locale.ROOT));
         prefs.edit().putString("selection.v3", map.toString()).apply();
+    }
+    void setImportedDefaultMode(String raw) {
+        String normalized = parseMode(raw).name().toLowerCase(Locale.ROOT);
+        prefs.edit().putString("default.mode.v1", normalized).remove("selection.v3").apply();
     }
 
     /// 旧持久化值（automatic / auto / 空）表示「旧的自动模式」，迁移为路径优先；未知值也按路径优先。
@@ -142,8 +147,30 @@ final class PlaybackSources {
         if (track.has("pc")) return null;
         var artists = artistNames(track);
         if (artists.isEmpty()) return null;
-        String query = track.optString("name") + " " + artists.get(0);
-        for (Account account : rankedAccounts(mode == Mode.ACCOUNTS ? active : original, api, qqAuth, extraAuth)) {
+        var accounts = rankedAccounts(mode == Mode.ACCOUNTS ? active : original, api, qqAuth, extraAuth);
+        String baseQuery = track.optString("name") + " " + artists.get(0);
+        AccountStream strictHit = resolveAccountAudioPass(track, mode, quality, session, api, qqAuth, extraAuth, exactLevel, accounts, baseQuery, false);
+        if (strictHit != null) return strictHit;
+        if ("spotify".equals(original) || "applemusic".equals(original)) {
+            String title = track.optString("name", "").trim();
+            JSONObject alObj = track.optJSONObject("album");
+            String albumName = alObj != null ? alObj.optString("name", "").trim() : "";
+            if (!albumName.isEmpty() && !key(albumName).equals(key(title))) {
+                AccountStream hit = resolveAccountAudioPass(track, mode, quality, session, api, qqAuth, extraAuth, exactLevel, accounts, title + " " + albumName, true);
+                if (hit != null) return hit;
+            }
+            if (!title.isEmpty()) {
+                return resolveAccountAudioPass(track, mode, quality, session, api, qqAuth, extraAuth, exactLevel, accounts, title, true);
+            }
+        }
+        return null;
+    }
+
+    private static AccountStream resolveAccountAudioPass(JSONObject track, Mode mode, String quality, long session,
+                                                         MusicApi api, QQMusicAuth qqAuth, ExtraPlatformAuth extraAuth,
+                                                         boolean exactLevel, java.util.List<Account> accounts,
+                                                         String query, boolean allowCrossScriptArtist) {
+        for (Account account : accounts) {
             if (session != api.sessionEpoch()) return null;
             if (mode == Mode.ACCOUNTS && !Boolean.TRUE.equals(account.member())) continue;
             try {
@@ -156,7 +183,7 @@ final class PlaybackSources {
                 JSONArray songs = response == null ? null : response.optJSONArray("songs");
                 for (int i = 0; songs != null && i < songs.length(); i++) {
                     JSONObject candidate = songs.optJSONObject(i);
-                    if (candidate == null || !matches(track, candidate)) continue;
+                    if (candidate == null || !matches(track, candidate, allowCrossScriptArtist)) continue;
                     if ("netease".equals(account.platform())) {
                         for (String tier : exactLevel ? Compat.listOf(MusicApi.normalizeQuality(quality))
                                 : MusicApi.qualityFallbacks(quality)) {
@@ -167,14 +194,16 @@ final class PlaybackSources {
                                 JSONArray list = api.savedPlaybackRequest(account, "/song/enhance/player/url/v1", params).optJSONArray("data");
                                 JSONObject result = list == null ? null : list.optJSONObject(0);
                                 if (result == null || result.optInt("code") != 200 || !result.isNull("freeTrialInfo")) continue;
-                                String url = mediaURL(result.optString("url"));
+                                String rawUrl = result.optString("url");
+                                String url = mediaURL(rawUrl.startsWith("http://") ? "https://" + rawUrl.substring(7) : rawUrl);
                                 if (url != null) return new AccountStream(url, MusicApi.servedLevel(result.optInt("br", 0),
                                         result.optString("type"), result.optString("level"), tier), result.optString("type"), "netease", Compat.mapOf(), null);
                             } catch (Exception ignored) {}
                         }
                     } else if ("qq".equals(account.platform())) {
                         var result = qqAuth.resolveAudio(candidate.optString("mid"), candidate.optString("mediaMid"), quality, account);
-                        String url = mediaURL(result.url);
+                        String rawUrl = result.url == null ? "" : result.url;
+                        String url = mediaURL(rawUrl.startsWith("http://") ? "https://" + rawUrl.substring(7) : rawUrl);
                         if (url != null && !URI.create(url).getPath().toLowerCase(Locale.ROOT).contains("trial"))
                             return new AccountStream(url, result.level, result.type, "qq", Compat.mapOf("Referer", "https://y.qq.com/"), QQMusicAuth.cookieHeaderFor(account));
                     } else {
@@ -254,17 +283,45 @@ final class PlaybackSources {
      * 酷狗歌名里用 "、"），时长只在两边都已知时才用来排除翻唱/现场版。
      */
     static boolean matches(JSONObject original, JSONObject candidate) {
+        return matches(original, candidate, false);
+    }
+
+    static boolean matches(JSONObject original, JSONObject candidate, boolean allowCrossScriptArtist) {
         String title = key(original.optString("name"));
         if (title.isEmpty()) return false;
         if (candidate.has("pc") || candidate.optBoolean("noCopyright")) return false;
         if (!sameTitle(original.optString("name"), candidate.optString("name"))) return false;
         var wanted = artistNames(original);
         var found = artistNames(candidate);
-        // 歌手信息可能一端缺失（搜索结果里常见），此时靠歌名+时长认；两端都有时只要有交集即可，
-        // 不再要求整串一致（酷狗用「、」、QQ/网易云用「/」，跨平台拼写的歌手表几乎不可能完全相同）。
-        if (!wanted.isEmpty() && !found.isEmpty() && !shareArtist(wanted, found)) return false;
+        if (!wanted.isEmpty() && !found.isEmpty() && !shareArtist(wanted, found)) {
+            String origPlat = original.optString("platform");
+            if (!allowCrossScriptArtist || (!"spotify".equals(origPlat) && !"applemusic".equals(origPlat))) return false;
+            String origArtist = String.join(" ", wanted), candArtist = String.join(" ", found);
+            if (hasCJK(origArtist) == hasCJK(candArtist)) return false;
+            String origAlbum = albumNameOf(original), candAlbum = albumNameOf(candidate);
+            boolean albumMatched = !origAlbum.isEmpty() && !candAlbum.isEmpty() && sameTitle(origAlbum, candAlbum);
+            long a = durationMs(original), b = durationMs(candidate);
+            boolean tightDuration = a > 0 && b > 0 && Math.abs((double) a - b) <= 3_000;
+            if (!albumMatched && !tightDuration) return false;
+        }
         long a = durationMs(original), b = durationMs(candidate);
         return a <= 0 || b <= 0 || Math.abs((double) a - b) <= 10_000;
+    }
+
+    private static String albumNameOf(JSONObject track) {
+        JSONObject al = track.optJSONObject("album");
+        if (al == null) al = track.optJSONObject("al");
+        return al == null ? "" : al.optString("name", "");
+    }
+
+    private static boolean hasCJK(String s) {
+        if (s == null) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if ((c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF)
+                || (c >= 0x3040 && c <= 0x30FF) || (c >= 0xAC00 && c <= 0xD7AF)) return true;
+        }
+        return false;
     }
 
     /**
@@ -287,8 +344,53 @@ final class PlaybackSources {
         return x <= 0 || y <= 0 || Math.abs((double) x - y) <= 10_000;
     }
 
+    private static final String[][] ARTIST_ALIAS_GROUPS = {
+            {"jaychou", "周杰伦"}, {"easonchan", "陈奕迅"}, {"jjlin", "林俊杰"},
+            {"g.e.m.", "gem", "gemtang", "邓紫棋", "g.e.m.邓紫棋"}, {"mayday", "五月天"},
+            {"fayewong", "王菲"}, {"stefaniesun", "孙燕姿"}, {"khalilfong", "方大同"},
+            {"davidtao", "陶喆"}, {"leehomwang", "王力宏"}, {"jolintsai", "蔡依林"},
+            {"amei", "a-mei", "changhuimei", "张惠妹"}, {"jokerxue", "薛之谦"},
+            {"lironghao", "李荣浩"}, {"ericchou", "周兴哲"}, {"silencewang", "汪苏泷"},
+            {"tanyachua", "蔡健雅"}, {"fishleong", "梁静茹"}, {"hebetien", "田馥甄"},
+            {"yogalin", "林宥嘉"}, {"sodagreen", "苏打绿", "鱼丁糸"}, {"lalahsu", "徐佳莹"},
+            {"hinscheung", "张敬轩"}, {"terencelam", "林家谦"}, {"gareth.t", "garetht", "汤令山"},
+            {"mccheung", "张天赋", "mc张天赋"}, {"alantam", "谭咏麟"}, {"ekincheng", "郑伊健"},
+            {"lesliecheung", "张国荣"}, {"jackycheung", "张学友"}, {"andylau", "刘德华"},
+            {"aaronkwok", "郭富城"}, {"leonlai", "黎明"}, {"sammicheng", "郑秀文"},
+            {"miriamyeung", "杨千嬅"}, {"joeyyung", "容祖儿"}, {"kellychen", "陈慧琳"},
+            {"karenmok", "莫文蔚"}, {"reneliu", "reneeliu", "刘若英"}, {"cyndiwang", "王心凌"},
+            {"rainieyang", "杨丞琳"}, {"angelachang", "张韶涵"}, {"janezhang", "张靓颖"},
+            {"zhoushen", "charliezhou", "周深"}, {"maobuyi", "毛不易"}, {"xusong", "vae", "许嵩"},
+            {"huachenyu", "华晨宇"}, {"taylorswift", "泰勒斯威夫特"}, {"edsheeran", "艾德希兰"},
+            {"justinbieber", "贾斯汀比伯"}, {"adele", "阿黛尔"}, {"coldplay", "酷玩乐队"},
+            {"maroon5", "魔力红"}, {"brunomars", "火星哥"}, {"billieeilish", "碧梨"},
+            {"kenshiyonezu", "米津玄师"}, {"hikaruutada", "utadahikaru", "宇多田光"},
+            {"iu", "李知恩"}, {"g-dragon", "gdragon", "权志龙"}
+    };
+
+    private static java.util.Set<String> expandArtists(java.util.List<String> list) {
+        java.util.HashSet<String> out = new java.util.HashSet<>(list);
+        for (String name : list) {
+            for (String[] group : ARTIST_ALIAS_GROUPS) {
+                for (String alias : group) {
+                    if (alias.equals(name)) {
+                        java.util.Collections.addAll(out, group);
+                        break;
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
     private static boolean shareArtist(java.util.List<String> a, java.util.List<String> b) {
-        for (String name : a) if (b.contains(name)) return true;
+        java.util.Set<String> ea = expandArtists(a), eb = expandArtists(b);
+        for (String x : ea) {
+            if (eb.contains(x)) return true;
+            for (String y : eb) {
+                if ((x.length() >= 2 && y.contains(x)) || (y.length() >= 2 && x.contains(y))) return true;
+            }
+        }
         return false;
     }
 
@@ -318,7 +420,9 @@ final class PlaybackSources {
     }
 
     private static final String[] VERSION_TAGS = {
-            "remix", "dj", "instrumental", "karaoke", "伴奏", "纯音乐", "cover", "翻唱", "女声版", "男声版", "片段"
+            "remix", "dj", "instrumental", "karaoke", "伴奏", "纯音乐",
+            "cover", "翻唱", "女声版", "男声版", "片段", "live", "现场",
+            "吉他版", "钢琴版", "加快", "降调", "speedup", "slowed"
     };
 
     private static boolean addsVersionTag(String shorter, String longer) {

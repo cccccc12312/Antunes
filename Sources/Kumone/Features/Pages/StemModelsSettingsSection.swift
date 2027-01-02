@@ -61,13 +61,13 @@ struct StemModelsSettingsSection: View {
     private func statusText(_ state: StemModelState) -> String {
         switch state {
         case .notInstalled:
-            return String(localized: "未下载")
+            return String(localized: "未下载", bundle: AppLanguage.bundle)
         case .downloading(let progress):
-            return String(localized: "下载中 \(Int(progress * 100))%")
+            return String(localized: "下载中 \(Int(progress * 100))%", bundle: AppLanguage.bundle)
         case .verifying:
-            return String(localized: "校验中…")
+            return String(localized: "校验中…", bundle: AppLanguage.bundle)
         case .installed:
-            return String(localized: "已安装")
+            return String(localized: "已安装", bundle: AppLanguage.bundle)
         case .failed(let message):
             return message
         }

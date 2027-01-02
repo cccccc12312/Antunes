@@ -147,7 +147,7 @@ struct RecentsView: View {
             }
             let local = LocalPlayStatsStore.shared.playRecords(accountScope: scope, week: week)
             let ranking = LocalPlayStatsStore.mergeRank(remote: remote, local: local)
-            loaded = ranking.map { Record(song: $0.song, detail: String(localized: "\($0.playCount) 次")) }
+            loaded = ranking.map { Record(song: $0.song, detail: String(localized: "\($0.playCount) 次", bundle: AppLanguage.bundle)) }
         }
         guard !Task.isCancelled, requested == mode else { return }
         records = loaded
@@ -185,7 +185,7 @@ struct CloudView: View {
     var body: some View {
         ScrollViewReader { proxy in
             list
-                .navigationTitle(isSearchActive ? String(localized: "搜索云盘歌曲") : String(localized: "音乐云盘"))
+                .navigationTitle(isSearchActive ? String(localized: "搜索云盘歌曲", bundle: AppLanguage.bundle) : String(localized: "音乐云盘", bundle: AppLanguage.bundle))
                 #if os(iOS)
                 .scrollDismissesKeyboard(.interactively)
                 .toolbar {
@@ -251,8 +251,8 @@ struct CloudView: View {
         #if os(iOS)
         if isSearchActive {
             ListSearchBar(text: $model.filter, isFocused: $searchFocused,
-                          placeholder: String(localized: "搜索云盘歌曲"),
-                          hint: String(localized: "按歌名、歌手、专辑或文件名搜索"),
+                          placeholder: String(localized: "搜索云盘歌曲", bundle: AppLanguage.bundle),
+                          hint: String(localized: "按歌名、歌手、专辑或文件名搜索", bundle: AppLanguage.bundle),
                           identifier: "cloudSearch") {
                 model.filter = ""
                 searchFocused = false
@@ -328,8 +328,8 @@ struct CloudView: View {
                 HStack(spacing: 8) {
                     Spacer()
                     ProgressView().controlSize(.small)
-                    Text(isFiltering ? String(localized: "正在加载云盘，搜索结果会继续更新…")
-                                     : String(localized: "正在加载云盘…"))
+                    Text(isFiltering ? String(localized: "正在加载云盘，搜索结果会继续更新…", bundle: AppLanguage.bundle)
+                                     : String(localized: "正在加载云盘…", bundle: AppLanguage.bundle))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -356,6 +356,6 @@ struct CloudView: View {
         guard let size = model.usedBytes, let max = model.maxBytes, max > 0 else { return nil }
         let used = String(format: "%.1f", Double(size) / 1_073_741_824)
         let total = String(format: "%.0f", Double(max) / 1_073_741_824)
-        return String(localized: "已使用 \(used) GB / \(total) GB")
+        return String(localized: "已使用 \(used) GB / \(total) GB", bundle: AppLanguage.bundle)
     }
 }

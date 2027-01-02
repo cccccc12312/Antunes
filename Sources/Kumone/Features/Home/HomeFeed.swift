@@ -25,11 +25,11 @@ enum HomeSupplement: String {
 
     var title: String {
         switch self {
-        case .daily: return String(localized: "每日推荐")
-        case .privateFM: return String(localized: "私人漫游")
-        case .heartbeat: return String(localized: "心动模式")
-        case .newAlbums: return String(localized: "新碟上架")
-        case .topArtists: return String(localized: "推荐歌手")
+        case .daily: return String(localized: "每日推荐", bundle: AppLanguage.bundle)
+        case .privateFM: return String(localized: "私人漫游", bundle: AppLanguage.bundle)
+        case .heartbeat: return String(localized: "心动模式", bundle: AppLanguage.bundle)
+        case .newAlbums: return String(localized: "新碟上架", bundle: AppLanguage.bundle)
+        case .topArtists: return String(localized: "推荐歌手", bundle: AppLanguage.bundle)
         }
     }
 }
@@ -125,7 +125,7 @@ enum HomeFeed {
         let name = resource.title?.trimmingCharacters(in: .whitespacesAndNewlines)
         return HomeFeedPlaylist(
             id: resource.id,
-            name: (name?.isEmpty == false ? name : nil) ?? String(localized: "歌单"),
+            name: (name?.isEmpty == false ? name : nil) ?? String(localized: "歌单", bundle: AppLanguage.bundle),
             coverURL: resource.coverURL,
             playCount: resource.resourceExtInfo?.playCount ?? 0,
             subtitle: resource.subtitle
@@ -154,15 +154,15 @@ enum HomeFeed {
 
     static func defaultTitle(for slot: HomeFeedSlot) -> String {
         switch slot {
-        case .recommendedPlaylists: return String(localized: "推荐歌单")
-        case .recentlyTrending: return String(localized: "近期云村热播")
-        case .tailoredRecommendation: return String(localized: "根据你的口味为你推荐")
-        case .charts: return String(localized: "排行榜")
-        case .personalPlaylists: return String(localized: "你的歌单")
-        case .radarPlaylists: return String(localized: "雷达歌单")
-        case .regionalHits: return String(localized: "最近的热门歌曲")
-        case .likedSongRoaming: return String(localized: "从你喜欢的歌开始漫游")
-        case .likedSongRecommendations: return String(localized: "根据你喜爱的歌曲推荐")
+        case .recommendedPlaylists: return String(localized: "推荐歌单", bundle: AppLanguage.bundle)
+        case .recentlyTrending: return String(localized: "近期云村热播", bundle: AppLanguage.bundle)
+        case .tailoredRecommendation: return String(localized: "根据你的口味为你推荐", bundle: AppLanguage.bundle)
+        case .charts: return String(localized: "排行榜", bundle: AppLanguage.bundle)
+        case .personalPlaylists: return String(localized: "你的歌单", bundle: AppLanguage.bundle)
+        case .radarPlaylists: return String(localized: "雷达歌单", bundle: AppLanguage.bundle)
+        case .regionalHits: return String(localized: "最近的热门歌曲", bundle: AppLanguage.bundle)
+        case .likedSongRoaming: return String(localized: "从你喜欢的歌开始漫游", bundle: AppLanguage.bundle)
+        case .likedSongRecommendations: return String(localized: "根据你喜爱的歌曲推荐", bundle: AppLanguage.bundle)
         }
     }
 }

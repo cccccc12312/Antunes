@@ -134,7 +134,7 @@ struct AlbumDetailView: View {
         .background(Platform.windowBackgroundColor.ignoresSafeArea())
         #else
         portraitContents
-            .navigationTitle(album?.name ?? String(localized: "专辑"))
+            .navigationTitle(album?.name ?? String(localized: "专辑", bundle: AppLanguage.bundle))
         #endif
     }
 
@@ -506,7 +506,7 @@ struct AlbumDetailView: View {
                 .shadow(color: .black.opacity(0.25), radius: 16, y: 8)
 
             VStack(alignment: .leading, spacing: 8) {
-                Text(album.subType?.isEmpty == false ? album.subType! : String(localized: "专辑"))
+                Text(album.subType?.isEmpty == false ? album.subType! : String(localized: "专辑", bundle: AppLanguage.bundle))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .textCase(.uppercase)
@@ -581,7 +581,7 @@ struct AlbumDetailView: View {
                         Button {
                             toggleSubscribe()
                         } label: {
-                            Label(isSubscribed ? String(localized: "已收藏") : String(localized: "收藏"),
+                            Label(isSubscribed ? String(localized: "已收藏", bundle: AppLanguage.bundle) : String(localized: "收藏", bundle: AppLanguage.bundle),
                                   systemImage: isSubscribed ? "checkmark" : "plus")
                                 .font(.system(size: 13, weight: .medium))
                                 .padding(.horizontal, 14)
@@ -608,7 +608,7 @@ struct AlbumDetailView: View {
             do {
                 try await MusicAPI.subscribeAlbum(id: albumID, subscribe: !isSubscribed)
                 isSubscribed.toggle()
-                ToastCenter.shared.show(isSubscribed ? String(localized: "已收藏专辑") : String(localized: "已取消收藏"))
+                ToastCenter.shared.show(isSubscribed ? String(localized: "已收藏专辑", bundle: AppLanguage.bundle) : String(localized: "已取消收藏", bundle: AppLanguage.bundle))
             } catch {
                 ToastCenter.shared.show(error.localizedDescription)
             }

@@ -62,8 +62,8 @@ final class AudioOutputController: ObservableObject {
            let device = devices.first(where: { $0.uid == uid }) {
             return device.name
         }
-        guard let name = systemDefaultName else { return String(localized: "系统默认") }
-        return String(localized: "系统默认 · \(name)")
+        guard let name = systemDefaultName else { return String(localized: "系统默认", bundle: AppLanguage.bundle) }
+        return String(localized: "系统默认 · \(name)", bundle: AppLanguage.bundle)
     }
 
     /// True when the button should light up; see
@@ -129,7 +129,7 @@ final class AudioOutputController: ObservableObject {
             resolvedDeviceID = nil
             lost = true
             ToastCenter.shared.show(
-                String(localized: "“\(name)”已断开，已切换到系统默认输出"))
+                String(localized: "“\(name)”已断开，已切换到系统默认输出", bundle: AppLanguage.bundle))
         }
         selection = state.selection
         SettingsManager.shared.outputDeviceUID = selection.storageValue

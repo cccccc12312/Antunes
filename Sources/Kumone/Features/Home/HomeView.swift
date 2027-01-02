@@ -137,7 +137,7 @@ final class HomeViewModel: ObservableObject {
             self.topArtists = nextArtists
             self.radarPlaylists = radar
             self.state = playlists.isEmpty && nextAlbums.isEmpty && filledSections.isEmpty
-                ? .error(String(localized: "网络连接失败")) : .loaded
+                ? .error(String(localized: "网络连接失败", bundle: AppLanguage.bundle)) : .loaded
         }
         if wasLoaded {
             withAnimation(.easeInOut(duration: 0.22)) {
@@ -191,7 +191,7 @@ final class HomeViewModel: ObservableObject {
             guard let brief = briefs[id] else { return nil }
             // Names arrive as "今天从《…》听起|私人雷达" — split into title/subtitle.
             let parts = (brief.name ?? "").components(separatedBy: "|")
-            let title = parts.count > 1 ? parts.last! : (brief.name ?? String(localized: "雷达歌单"))
+            let title = parts.count > 1 ? parts.last! : (brief.name ?? String(localized: "雷达歌单", bundle: AppLanguage.bundle))
             let subtitle = parts.count > 1 ? parts.dropLast().joined(separator: "|") : nil
             return RadarPlaylist(id: id, title: title, subtitle: subtitle, coverURL: brief.coverImgUrl)
         }
@@ -251,6 +251,10 @@ struct HomeView: View {
             KugouHomeView()
         } else if extraAuth.activePlatform == .bodian && !account.hasAuthCookie {
             BodianHomeView()
+        } else if extraAuth.activePlatform == .spotify && !account.hasAuthCookie {
+            SpotifyHomeView()
+        } else if extraAuth.activePlatform == .appleMusic && !account.hasAuthCookie {
+            AppleMusicHomeView()
         } else {
         Group {
         #if os(iOS)
@@ -663,18 +667,18 @@ struct HomeView: View {
         guard let likedList = account.likedSongsPlaylist else { return }
         Task {
             guard let seed = account.likedTrackIDs.randomElement() else {
-                ToastCenter.shared.show(String(localized: "先收藏一些喜欢的歌曲吧"))
+                ToastCenter.shared.show(String(localized: "先收藏一些喜欢的歌曲吧", bundle: AppLanguage.bundle))
                 return
             }
             do {
                 let tracks = try await MusicAPI.intelligenceList(songID: seed, playlistID: likedList.id)
                 guard !tracks.isEmpty else {
-                    ToastCenter.shared.show(String(localized: "心动模式暂时不可用"))
+                    ToastCenter.shared.show(String(localized: "心动模式暂时不可用", bundle: AppLanguage.bundle))
                     return
                 }
                 player.play(tracks: tracks, source: .playlist(likedList.id),
                             context: .heartbeat)
-                ToastCenter.shared.show(String(localized: "已开启心动模式"))
+                ToastCenter.shared.show(String(localized: "已开启心动模式", bundle: AppLanguage.bundle))
             } catch {
                 ToastCenter.shared.show(error.localizedDescription)
             }

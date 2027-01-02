@@ -35,8 +35,8 @@ enum LoginTransferService {
 
         var errorDescription: String? {
             switch self {
-            case .empty: return "没有可导出的登录数据，请先登录账号。"
-            case .invalid: return "剪贴板中没有有效的 Antunes 登录数据，或数据版本不受支持。"
+            case .empty: return String(localized: "没有可导出的登录数据，请先登录账号。", bundle: AppLanguage.bundle)
+            case .invalid: return String(localized: "剪贴板中没有有效的 Antunes 登录数据，或数据版本不受支持。", bundle: AppLanguage.bundle)
             case .limit: return AccountSlotPolicy.limitReachedMessage
             }
         }
@@ -120,7 +120,7 @@ enum LoginTransferService {
             guard uin.isEmpty || uin == item.userID else { return false }
             let keys = ["qm_keyst", "qqmusic_key", "p_skey", "skey", "wxrefresh_token"]
             return item.credentials.keys.contains { keys.contains($0) }
-        case .kugou, .qishui, .bodian:
+        case .kugou, .qishui, .bodian, .spotify, .appleMusic:
             return ExtraPlatformAuthStore.transferUserID(platform: item.platform, credentials: item.credentials) == item.userID
         }
     }

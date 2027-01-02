@@ -157,7 +157,7 @@ final class AccountStore: ObservableObject {
         switch activePlatform {
         case .qq:
             await QQMusicAuth.shared.refreshActiveNickname()
-        case .kugou, .qishui, .bodian:
+        case .kugou, .qishui, .bodian, .spotify, .appleMusic:
             await ExtraPlatformAuthStore.shared.refreshActiveProfile()
         case .netease:
             guard let old = profile, let binding = MusicClient.shared.authenticationFingerprint,
@@ -292,7 +292,7 @@ final class AccountStore: ObservableObject {
             return
         }
         if target == .netease && !hasAuthCookie {
-            ToastCenter.shared.show(String(localized: "登录后即可收藏歌曲"))
+            ToastCenter.shared.show(String(localized: "登录后即可收藏歌曲", bundle: AppLanguage.bundle))
             return
         }
         ToastCenter.shared.show("正在匹配\(target.shortBadge)音源…")
@@ -341,7 +341,7 @@ final class AccountStore: ObservableObject {
             return
         }
         guard isLoggedIn else {
-            ToastCenter.shared.show(String(localized: "登录后即可收藏歌曲"))
+            ToastCenter.shared.show(String(localized: "登录后即可收藏歌曲", bundle: AppLanguage.bundle))
             return
         }
         let like = !likedTrackIDs.contains(trackID)
@@ -700,7 +700,7 @@ enum SavedMusicAccounts {
         let status = SecItemCopyMatching(query.merging([kSecReturnData as String: true]) { _, new in new } as CFDictionary, &result)
         if status == errSecItemNotFound { return [] }
         guard status == errSecSuccess, let data = result as? Data else {
-            throw MusicAPIError.business(code: -1, message: String(localized: "读取本机账号失败，请解锁设备后重试"))
+            throw MusicAPIError.business(code: -1, message: String(localized: "读取本机账号失败，请解锁设备后重试", bundle: AppLanguage.bundle))
         }
         return try JSONDecoder().decode([Record].self, from: data)
     }
@@ -716,7 +716,7 @@ enum SavedMusicAccounts {
             ) { _, new in new }
             if SecItemAdd(item as CFDictionary, nil) == errSecSuccess { return }
         }
-        throw MusicAPIError.business(code: -1, message: String(localized: "保存本机账号失败，请重试"))
+        throw MusicAPIError.business(code: -1, message: String(localized: "保存本机账号失败，请重试", bundle: AppLanguage.bundle))
     }
 }
 

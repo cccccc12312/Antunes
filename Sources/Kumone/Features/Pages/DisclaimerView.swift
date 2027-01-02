@@ -53,16 +53,16 @@ struct DisclaimerView: View {
                         Text("免责声明")
                             .font(.system(size: 26, weight: .bold))
                             .accessibilityAddTraits(.isHeader)
-                        Text(Disclaimer.summary)
+                        Text(L(Disclaimer.summary))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     ForEach(Disclaimer.clauses) { clause in
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("\(clause.id). \(clause.title)")
+                            Text("\(clause.id). \(L(clause.title))")
                                 .font(.headline)
-                            Text(clause.body)
+                            Text(L(clause.body))
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)

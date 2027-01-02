@@ -12,11 +12,11 @@ enum MusicAPIError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .http(let status): return String(localized: "网络错误 (\(status))")
-        case .business(let code, let message): return message ?? String(localized: "接口错误 (\(code))")
-        case .needLogin: return String(localized: "需要登录")
-        case .decoding: return String(localized: "数据加载失败，请稍后重试")
-        case .notConfigured: return String(localized: "请先完成首次使用的设置")
+        case .http(let status): return String(localized: "网络错误 (\(status))", bundle: AppLanguage.bundle)
+        case .business(let code, let message): return message ?? String(localized: "接口错误 (\(code))", bundle: AppLanguage.bundle)
+        case .needLogin: return String(localized: "需要登录", bundle: AppLanguage.bundle)
+        case .decoding: return String(localized: "数据加载失败，请稍后重试", bundle: AppLanguage.bundle)
+        case .notConfigured: return String(localized: "请先完成首次使用的设置", bundle: AppLanguage.bundle)
         }
     }
 }

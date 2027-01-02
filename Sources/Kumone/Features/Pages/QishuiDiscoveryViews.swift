@@ -1118,7 +1118,7 @@ private enum ExtraDiscoveryPlayback {
     }
 }
 
-private struct ExtraFeatureShortcutsRow: View {
+struct ExtraFeatureShortcutsRow: View {
     let platform: MusicPlatform
     let showsDaily: Bool
     let showsFM: Bool
@@ -1158,7 +1158,7 @@ private struct ExtraFeatureShortcutsRow: View {
     }
 }
 
-private struct ExtraSongShelf: View {
+struct ExtraSongShelf: View {
     let title: LocalizedStringKey
     let tracks: [Track]
     @EnvironmentObject private var player: PlayerService
@@ -1246,7 +1246,7 @@ private struct ExtraToplistShelf: View {
     }
 }
 
-private struct ExtraPlaylistShelf: View {
+struct ExtraPlaylistShelf: View {
     let title: LocalizedStringKey
     let playlists: [PlaylistSummary]
     let platform: MusicPlatform
@@ -1285,7 +1285,7 @@ private struct ExtraPlaylistShelf: View {
     }
 }
 
-private struct ExtraAlbumShelf: View {
+struct ExtraAlbumShelf: View {
     let title: LocalizedStringKey
     let albums: [AlbumSummary]
     @Environment(\.openDestination) private var openDestination

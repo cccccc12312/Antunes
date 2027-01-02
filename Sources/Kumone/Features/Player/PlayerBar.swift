@@ -35,7 +35,7 @@ struct PlayerBar: View {
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 6) {
                     MarqueeText(
-                        text: player.currentTrack?.name ?? String(localized: "未在播放"),
+                        text: player.currentTrack?.name ?? String(localized: "未在播放", bundle: AppLanguage.bundle),
                         hugsText: true
                     )
                     .frame(height: 17)
@@ -199,7 +199,7 @@ struct PlayerBar: View {
             }
             #if os(macOS)
             if !compact, quality == nil, let source = player.borrowedPlatform {
-                QualityTag(text: String(localized: "音源"))
+                QualityTag(text: String(localized: "音源", bundle: AppLanguage.bundle))
                     .padding(.trailing, 2)
                     .help("来自 \(source)")
             }
@@ -271,9 +271,9 @@ extension QueueOrder {
     /// a button standing in one, so `listed` gets a word of its own.
     var menuTitle: String {
         switch self {
-        case .listed: return String(localized: "列表顺序")
-        case .shuffled: return String(localized: "随机播放")
-        case .autoMix: return String(localized: "AutoMix 顺序")
+        case .listed: return String(localized: "列表顺序", bundle: AppLanguage.bundle)
+        case .shuffled: return String(localized: "随机播放", bundle: AppLanguage.bundle)
+        case .autoMix: return String(localized: "AutoMix 顺序", bundle: AppLanguage.bundle)
         }
     }
 }
@@ -341,7 +341,7 @@ struct LikeButton: View {
                 }
             }
         }
-        .help(liked ? String(localized: "取消喜欢") : String(localized: "喜欢"))
+        .help(liked ? String(localized: "取消喜欢", bundle: AppLanguage.bundle) : String(localized: "喜欢", bundle: AppLanguage.bundle))
     }
 }
 

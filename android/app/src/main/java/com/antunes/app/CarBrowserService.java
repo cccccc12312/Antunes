@@ -2,30 +2,32 @@ package com.antunes.app;
 
 import android.content.*;
 import android.content.pm.PackageManager;
-import android.media.MediaDescription;
-import android.media.browse.MediaBrowser.MediaItem;
+import android.support.v4.media.MediaDescriptionCompat;
+import android.support.v4.media.MediaBrowserCompat.MediaItem;
 import android.os.*;
-import android.service.media.MediaBrowserService;
+import androidx.media.MediaBrowserServiceCompat;
 import org.json.*;
 import java.io.File;
 import java.util.*;
 import java.util.concurrent.*;
 
 /** Android Auto browses metadata only. Playback and audio focus stay in PlaybackService. */
-public final class CarBrowserService extends MediaBrowserService {
+public final class CarBrowserService extends MediaBrowserServiceCompat {
     private static final String ROOT = "root", STORE = "car-library";
-    private static volatile CarBrowserService live;
-    private final Handler main = new Handler(Looper.getMainLooper());
-    private final ExecutorService worker = Executors.newFixedThreadPool(2);
+    static volatile CarBrowserService live;
+    final Handler main = new Handler(Looper.getMainLooper());
+    final ExecutorService worker = Executors.newFixedThreadPool(2);
     private final Map<String, Batch> batches = new LinkedHashMap<>();
-    private record Batch(String owner, JSONArray tracks, int current, long position) {}
+    private record Batch(String owner, JSONArray tracks, int current, long position, boolean sources) {
+        Batch(String owner, JSONArray tracks, int current, long position) { this(owner, tracks, current, position, false); }
+    }
     private record Selection(Batch batch, int index, String token) {}
     private Selection pending;
-    private PlaybackService.Engine player;
+    PlaybackService.Engine player;
     private boolean bound;
     private JSONArray lastQueue;
     private int lastIndex = -1, lastCount;
-    private int generation;
+    volatile int generation;
 
     void changeDeck(PlaybackService.Engine deck) { player = deck; accountChanged(); }
 
@@ -57,9 +59,9 @@ public final class CarBrowserService extends MediaBrowserService {
             notifyChildrenChanged(key);
         }
     }
-    private MusicApi api;
-    private QQMusicAuth qq;
-    private ExtraPlatformAuth extra;
+    MusicApi api;
+    QQMusicAuth qq;
+    ExtraPlatformAuth extra;
 
     // 车机独立于手机页面工作。每次账号会话只加载一次收藏，未知状态先查询再决定是否取消。
     private Set<Long> favoriteIds;
@@ -202,7 +204,7 @@ public final class CarBrowserService extends MediaBrowserService {
         android.content.res.Configuration config = getResources().getConfiguration();
         boolean car = (config.uiMode & android.content.res.Configuration.UI_MODE_TYPE_MASK)
             == android.content.res.Configuration.UI_MODE_TYPE_CAR;
-        float width = car && config.screenWidthDp > 0 ? Math.max(140, config.screenWidthDp * .46f - 18) : 210;
+        float width = car && config.screenWidthDp > 0 ? Math.max(140, config.screenWidthDp * .46f - 18) : 512;
         if (!text.equals(measuredText) || width != measuredWidth) {
             measuredText = text;
             measuredWidth = width;
@@ -228,7 +230,10 @@ public final class CarBrowserService extends MediaBrowserService {
         long start = row.optLong(0);
         long span = next == null ? 5000 : Math.max(250, Math.min(6000, next.optLong(0) - start));
         double fraction = Math.max(0, Math.min(1, ((position - start) / (double) span - .10) / .76));
-        return lyricFrames.get((int)Math.round(fraction * (lyricFrames.size() - 1)));
+        String frame = lyricFrames.get((int)Math.round(fraction * (lyricFrames.size() - 1)));
+        String preview = row.length() == 2 && next != null ? next.optString(1) : row.optString(2);
+        if (preview.startsWith("\n")) return frame + preview;
+        return preview.isEmpty() ? frame : frame + (char)31 + preview;
     }
 
     static boolean enabled(Context context) {
@@ -282,7 +287,7 @@ public final class CarBrowserService extends MediaBrowserService {
             player = ((PlaybackService.SessionBinder) binder).service();
             if (enabled(CarBrowserService.this)) player.carBrowser = CarBrowserService.this;
             player.updateSession();
-            setSessionToken(player.session.getSessionToken());
+            setSessionToken(android.support.v4.media.session.MediaSessionCompat.Token.fromToken(player.session.getSessionToken()));
         }
         @Override public void onServiceDisconnected(ComponentName name) { player = null; }
     };
@@ -297,7 +302,9 @@ public final class CarBrowserService extends MediaBrowserService {
             if (!bound) return null;
             live = this;
         }
-        return new BrowserRoot(ROOT, null);
+        Bundle options = new Bundle();
+        options.putBoolean(androidx.media.utils.MediaConstants.BROWSER_SERVICE_EXTRAS_KEY_SEARCH_SUPPORTED, true);
+        return new BrowserRoot(ROOT, options);
     }
 
     @Override public void onDestroy() {
@@ -317,20 +324,110 @@ public final class CarBrowserService extends MediaBrowserService {
     private String platform() { return extra.isLoggedIn() ? extra.activePlatform() : qq.isLoggedIn() ? "qq" : "netease"; }
 
     private static MediaItem item(String id, String title, String subtitle, boolean folder) {
-        MediaDescription description = new MediaDescription.Builder().setMediaId(id)
+        MediaDescriptionCompat description = new MediaDescriptionCompat.Builder().setMediaId(id)
             .setTitle(title).setSubtitle(subtitle).build();
         return new MediaItem(description, folder ? MediaItem.FLAG_BROWSABLE : MediaItem.FLAG_PLAYABLE);
+    }
+
+    private enum SearchScope { ONLINE, LIKED, ALL_LIKED }
+    private SearchScope searchScope = SearchScope.ONLINE;
+    private static String sourceLabel(JSONObject song) {
+        return switch (song.optString("platform")) {
+            case "qq" -> I18n.tr("QQ音乐", "QQ Music");
+            case "netease" -> I18n.tr("网易云", "NetEase");
+            case "qishui" -> I18n.tr("汽水音乐", "Soda Music");
+            case "kugou" -> I18n.tr("酷狗", "KuGou");
+            case "bodian" -> I18n.tr("波点", "Bodian");
+            case "spotify" -> "Spotify";
+            case "applemusic" -> "Apple Music";
+            default -> song.optString("platform", I18n.tr("其他", "Other"));
+        };
+    }
+    private int searchSerial;
+
+    private JSONArray currentLikes(String p, long epoch, String scope) throws Exception {
+        if ("netease".equals(p)) {
+            long uid = api.activeAccountId();
+            if (uid <= 0 || !scope.equals("ne:" + uid)) throw new IllegalStateException();
+            JSONArray ids = api.request("/song/like/get", new JSONObject().put("uid", uid), epoch).getJSONArray("ids");
+            JSONArray songs = new JSONArray();
+            for (int start = 0; start < ids.length(); start += 400) {
+                if (!scope.equals(owner()) || Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                JSONArray chunk = new JSONArray();
+                for (int i = start; i < Math.min(start + 400, ids.length()); i++)
+                    chunk.put(new JSONObject().put("id", ids.getLong(i)));
+                JSONArray rows = api.request("/v3/song/detail", new JSONObject().put("c", chunk.toString()), epoch).getJSONArray("songs");
+                for (int j = 0; j < rows.length(); j++) songs.put(rows.get(j));
+            }
+            return normalized(songs, p);
+        }
+        boolean isQQ = "qq".equals(p);
+        JSONObject list = (isQQ ? qq.fetchLibrary() : extra.fetchLibrary()).getJSONObject("likedPlaylist");
+        if (!scope.equals(owner())) throw new IllegalStateException();
+        String id = list.getString("id");
+        JSONObject data = isQQ ? qq.fetchPlaylistDetail(id).getJSONObject("playlist") :
+            extra.fetchPlaylistDetail(id, false, list.optString("listId"), list.optString("specialId"), list.optInt("sourceType"), p);
+        return normalized(data.getJSONArray("tracks"), p);
+    }
+
+    private JSONArray online(String p, String query, long epoch) throws Exception {
+        JSONObject data = switch (p) {
+            case "netease" -> api.request("/cloudsearch/pc", new JSONObject().put("s", query)
+                .put("type", 1).put("limit", 30).put("offset", 0).put("total", true), epoch).getJSONObject("result");
+            case "qq" -> qq.search(query, 1, 30).getJSONObject("result");
+            default -> extra.search(query, 1, 30, p);
+        };
+        JSONArray songs = data.optJSONArray("songs");
+        if (songs == null && data.optJSONObject("result") != null) songs = data.optJSONObject("result").optJSONArray("songs");
+        return normalized(songs, p);
+    }
+
+    @Override public void onSearch(String query, Bundle extras, Result<List<MediaItem>> result) {
+        if (live != this || !enabled(this) || query == null || query.trim().isEmpty() || query.length() > 256) {
+            result.sendResult(Collections.emptyList());
+            return;
+        }
+        String scope = owner(), p = platform();
+        if ("guest".equals(scope)) { result.sendResult(Collections.emptyList()); return; }
+        SearchScope mode = searchScope;
+        int serial = ++searchSerial, gen = generation;
+        long epoch = api.sessionEpoch();
+        result.detach();
+        worker.execute(() -> {
+            JSONArray found = null;
+            try {
+                if (scope.equals(owner()) && generation == gen)
+                    found = switch (mode) {
+                        case ONLINE -> online(p, query.trim(), epoch);
+                        case LIKED -> SearchFilter.matching(currentLikes(p, epoch, scope), query);
+                        case ALL_LIKED -> SearchFilter.matching(browse("liked", new ArrayList<>()), query);
+                    };
+            } catch (Exception unavailable) { /* No fallback to other accounts or search scopes. */ }
+            JSONArray songs = found;
+            main.post(() -> {
+                if (live != this || !enabled(this) || serial != searchSerial || generation != gen ||
+                        !scope.equals(owner()) || !p.equals(platform()) || songs == null || songs.length() == 0) {
+                    result.sendResult(Collections.emptyList());
+                    return;
+                }
+                Batch batch = new Batch(scope, songs, -1, 0, mode == SearchScope.ALL_LIKED);
+                result.sendResult(page(remember(batch), batch, 0));
+            });
+        });
     }
 
     @Override public void onLoadChildren(String parent, Result<List<MediaItem>> result) {
         if (!enabled(this) || live != this) { result.sendResult(Collections.emptyList()); return; }
         if (ROOT.equals(parent)) {
-            result.sendResult(Arrays.asList(
-                item("queue","播放列表",null,true), item("recent","最近播放",null,true),
-                item("daily","每日推荐",null,true), item("radio","私人漫游",null,false),
-                item("charts","排行榜",null,true), item("library","我的歌单",null,true),
-                item("liked","全平台收藏",null,true), item("local","本地聚合",null,true),
-                item("downloads","已下载",null,true)));
+            result.sendResult(CarPlatforms.root(Arrays.asList(
+                item("findOnline", I18n.tr("在线搜索", "Online Search") + (searchScope == SearchScope.ONLINE ? " ✓" : ""), I18n.tr("当前平台 · 选中后点放大镜", "Active platform · Tap search icon"), false),
+                item("findLiked", I18n.tr("收藏搜索", "Liked Search") + (searchScope == SearchScope.LIKED ? " ✓" : ""), I18n.tr("当前账号 · 选中后点放大镜", "Current account · Tap search icon"), false),
+                item("queue", I18n.tr("播放列表", "Queue"), null, true), item("recent", I18n.tr("最近播放", "Recently Played"), null, true),
+                item("daily", I18n.tr("每日推荐", "Daily Recs"), null, true), item("radio", I18n.tr("私人漫游", "Personal FM"), null, false),
+                item("charts", I18n.tr("排行榜", "Charts"), null, true), item("library", I18n.tr("我的歌单", "My Playlists"), null, true),
+                item("liked", I18n.tr("全平台收藏", "All-Platform Liked"), searchScope == SearchScope.ALL_LIKED ? I18n.tr("全平台收藏搜索 ✓", "All-Liked Search ✓") : null, true),
+                item("local", I18n.tr("本地聚合", "Local Collection"), null, true),
+                item("downloads", I18n.tr("已下载", "Downloaded"), null, true))));
             return;
         }
         if (parent.startsWith("more:")) {
@@ -360,7 +457,7 @@ public final class CarBrowserService extends MediaBrowserService {
                 if ("queue".equals(parent)) batch = savedQueue(scope);
                 else {
                     JSONArray tracks = browse(parent, rows);
-                    if (tracks != null) batch = new Batch(scope, tracks, -1, 0);
+                    if (tracks != null) batch = new Batch(scope, tracks, -1, 0, "liked".equals(parent));
                 }
             } catch (Exception unavailable) { rows.clear(); }
             Batch loaded = batch;
@@ -370,7 +467,9 @@ public final class CarBrowserService extends MediaBrowserService {
                 } else if (loaded == null) result.sendResult(rows);
                 else {
                     String id = remember(loaded);
-                    result.sendResult(page(id, loaded, 0));
+                    List<MediaItem> items = page(id, loaded, 0);
+                    if ("liked".equals(parent)) items.add(0, item("findAllLiked", I18n.tr("搜索全部收藏", "Search All Liked"), I18n.tr("所有平台和账号 · 选中后点放大镜", "All platforms & accounts · Tap search icon"), false));
+                    result.sendResult(items);
                 }
             });
         });
@@ -389,7 +488,7 @@ public final class CarBrowserService extends MediaBrowserService {
         for (int i = offset; i < end; i++) {
             JSONObject t = batch.tracks.optJSONObject(i);
             if (t == null) continue;
-            rows.add(item("song:"+id+":"+i, t.optString("name"), t.optString("artist"), false));
+            rows.add(item("song:" + id + ":" + i, t.optString("name"), t.optString("artist") + (batch.sources ? " · " + sourceLabel(t) : ""), false));
         }
         if (end < batch.tracks.length()) rows.add(item("more:"+id+":"+end, "下一页", null, true));
         return rows;
@@ -428,6 +527,15 @@ public final class CarBrowserService extends MediaBrowserService {
 
     void select(String id) {
         if (id == null || live != this || !enabled(this)) return;
+        if ("findOnline".equals(id) || "findLiked".equals(id) || "findAllLiked".equals(id)) {
+            searchScope = "findAllLiked".equals(id) ? SearchScope.ALL_LIKED :
+                "findLiked".equals(id) ? SearchScope.LIKED : SearchScope.ONLINE;
+            searchSerial++;
+            notifyChildrenChanged(ROOT);
+            android.widget.Toast.makeText(this, (searchScope == SearchScope.ALL_LIKED ? I18n.tr("全平台收藏搜索", "All-Liked Search") : searchScope == SearchScope.LIKED ? I18n.tr("收藏搜索", "Liked Search") : I18n.tr("在线搜索", "Online Search")) + I18n.tr("已选中，请点放大镜", " selected — tap search"), android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (CarPlatforms.select(this, id)) return;
         if ("radio".equals(id)) {
             try {
                 startForegroundService(new Intent(this,PlaybackService.class)
@@ -488,7 +596,12 @@ public final class CarBrowserService extends MediaBrowserService {
         }
     }
 
+    String carOwner() { return owner(); }
+    JSONArray carDaily() throws Exception { return browse("daily", new ArrayList<>()); }
+    void carSubmit(String scope, JSONArray tracks) { submit(new Batch(scope, tracks, -1, 0), 0); }
+
     private JSONArray browse(String parent, List<MediaItem> rows) throws Exception {
+        if (CarPlatforms.menu(this, parent, rows)) return null;
         SharedPreferences store = getSharedPreferences(STORE, MODE_PRIVATE);
         String p = platform(), scope = owner();
         switch (parent) {

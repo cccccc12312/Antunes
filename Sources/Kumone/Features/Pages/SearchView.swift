@@ -132,7 +132,7 @@ final class SearchViewModel: ObservableObject {
                                                          track: hotMetaByKey[key]?.track)
                     }
                 }
-            case .kugou, .qishui, .bodian:
+            case .kugou, .qishui, .bodian, .spotify, .appleMusic:
                 fetched = try await ExtraPlatformRouter.shared.hotSearchWords(for: target, limit: Self.hotLimit)
             }
         } catch {
@@ -581,7 +581,7 @@ struct SearchView: View {
             }
         }
         #endif
-        .navigationTitle(searchText.isEmpty ? "搜索" : String(localized: "搜索：\(searchText)"))
+        .navigationTitle(searchText.isEmpty ? "搜索" : String(localized: "搜索：\(searchText)", bundle: AppLanguage.bundle))
         #if os(iOS)
         .toolbar {
             GlassToolbarItem {
@@ -962,7 +962,7 @@ struct SearchView: View {
     @ViewBuilder
     private var resultStatus: some View {
         if model.failedTabs.contains(model.tab) {
-            ErrorStateView(message: String(localized: "搜索失败，请重试")) {
+            ErrorStateView(message: String(localized: "搜索失败，请重试", bundle: AppLanguage.bundle)) {
                 Task { await model.load(tab: model.tab) }
             }
         } else if currentEmpty {

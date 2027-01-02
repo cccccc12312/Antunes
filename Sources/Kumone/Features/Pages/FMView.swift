@@ -187,7 +187,7 @@ struct FMView: View {
 
                 VStack(spacing: 6) {
                     HStack(spacing: 8) {
-                        Text(track?.name ?? String(localized: "私人漫游"))
+                        Text(track?.name ?? String(localized: "私人漫游", bundle: AppLanguage.bundle))
                             .font(
                                 .system(
                                     size: isPhone && geo.size.height < 520 ? 18 : 22,
@@ -199,7 +199,7 @@ struct FMView: View {
                             VIPBadge()
                         }
                     }
-                    Text(track?.artistNames ?? String(localized: "根据你的口味漫游好音乐"))
+                    Text(track?.artistNames ?? String(localized: "根据你的口味漫游好音乐", bundle: AppLanguage.bundle))
                         .font(.system(size: 14))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)

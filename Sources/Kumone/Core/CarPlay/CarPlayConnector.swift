@@ -294,21 +294,21 @@ public final class CarPlayConnector: NSObject {
 
     /// Builds the CPTabBarTemplate (Recommend / Curated / Roaming / Library) — mirrors the App's IOSTab layout 1:1.
     private func makeRootTemplate() -> CPTabBarTemplate {
-        let recommend = CPListTemplate(title: String(localized: "推荐"), sections: [])
+        let recommend = CPListTemplate(title: String(localized: "推荐", bundle: AppLanguage.bundle), sections: [])
         recommend.tabImage = UIImage(systemName: "house")
-        recommend.emptyViewTitleVariants = [String(localized: "正在加载推荐…")]
+        recommend.emptyViewTitleVariants = [String(localized: "正在加载推荐…", bundle: AppLanguage.bundle)]
 
-        let curated = CPListTemplate(title: String(localized: "精选"), sections: [])
+        let curated = CPListTemplate(title: String(localized: "精选", bundle: AppLanguage.bundle), sections: [])
         curated.tabImage = UIImage(systemName: "square.grid.2x2")
-        curated.emptyViewTitleVariants = [String(localized: "正在加载精选…")]
+        curated.emptyViewTitleVariants = [String(localized: "正在加载精选…", bundle: AppLanguage.bundle)]
 
-        let fm = CPListTemplate(title: String(localized: "漫游"), sections: [])
+        let fm = CPListTemplate(title: String(localized: "漫游", bundle: AppLanguage.bundle), sections: [])
         fm.tabImage = UIImage(systemName: "dot.radiowaves.left.and.right")
-        fm.emptyViewTitleVariants = [String(localized: "请先登录账号")]
+        fm.emptyViewTitleVariants = [String(localized: "请先登录账号", bundle: AppLanguage.bundle)]
 
-        let library = CPListTemplate(title: String(localized: "我的"), sections: [])
+        let library = CPListTemplate(title: String(localized: "我的", bundle: AppLanguage.bundle), sections: [])
         library.tabImage = UIImage(systemName: "person.crop.circle")
-        library.emptyViewTitleVariants = [String(localized: "请先登录账号")]
+        library.emptyViewTitleVariants = [String(localized: "请先登录账号", bundle: AppLanguage.bundle)]
 
         self.recommendTab = recommend
         self.curatedTab = curated
@@ -389,7 +389,7 @@ public final class CarPlayConnector: NSObject {
 
     private func loadRecommendTab(for platform: MusicPlatform) {
         recommendLoadTask?.cancel()
-        recommendTab?.emptyViewTitleVariants = [String(localized: "正在加载推荐…")]
+        recommendTab?.emptyViewTitleVariants = [String(localized: "正在加载推荐…", bundle: AppLanguage.bundle)]
         recommendTab?.updateSections([])
         let generation = loadGeneration
         recommendLoadTask = Task { @MainActor [weak self] in
@@ -443,13 +443,27 @@ public final class CarPlayConnector: NSObject {
                 }
                 guard !Task.isCancelled, generation == loadGeneration, activeRecommendPlatform == .bodian else { return }
                 updateBodianRecommend(data)
+
+            case .spotify:
+                let data = try? await ProviderPlatformOverride.runHome(as: .spotify) {
+                    try await ExtraPlatformRouter.shared.spotifyHomeDiscovery()
+                }
+                guard !Task.isCancelled, generation == loadGeneration, activeRecommendPlatform == .spotify else { return }
+                updateExtraCurated(playlists: (data?.madeForYou ?? []) + (data?.playlists ?? []), toplists: [], platform: .spotify)
+
+            case .appleMusic:
+                let data = try? await ProviderPlatformOverride.runHome(as: .appleMusic) {
+                    try await ExtraPlatformRouter.shared.appleMusicHomeDiscovery()
+                }
+                guard !Task.isCancelled, generation == loadGeneration, activeRecommendPlatform == .appleMusic else { return }
+                updateExtraCurated(playlists: (data?.sections.flatMap(\.playlists) ?? []) + (data?.playlists ?? []), toplists: [], platform: .appleMusic)
             }
         }
     }
 
     private func loadCuratedTab(for platform: MusicPlatform) {
         curatedLoadTask?.cancel()
-        curatedTab?.emptyViewTitleVariants = [String(localized: "正在加载精选…")]
+        curatedTab?.emptyViewTitleVariants = [String(localized: "正在加载精选…", bundle: AppLanguage.bundle)]
         curatedTab?.updateSections([])
         let generation = loadGeneration
         curatedLoadTask = Task { @MainActor [weak self] in
@@ -501,6 +515,20 @@ public final class CarPlayConnector: NSObject {
                 }
                 guard !Task.isCancelled, generation == loadGeneration, activeCuratedPlatform == .bodian else { return }
                 updateExtraCurated(playlists: result.0, toplists: result.1, platform: .bodian)
+
+            case .spotify:
+                let playlists = await ProviderPlatformOverride.runHome(as: .spotify) {
+                    (try? await ExtraPlatformRouter.shared.recommendedPlaylists(for: .spotify, limit: 30)) ?? []
+                }
+                guard !Task.isCancelled, generation == loadGeneration, activeCuratedPlatform == .spotify else { return }
+                updateExtraCurated(playlists: playlists, toplists: [], platform: .spotify)
+
+            case .appleMusic:
+                let playlists = await ProviderPlatformOverride.runHome(as: .appleMusic) {
+                    (try? await ExtraPlatformRouter.shared.recommendedPlaylists(for: .appleMusic, limit: 30)) ?? []
+                }
+                guard !Task.isCancelled, generation == loadGeneration, activeCuratedPlatform == .appleMusic else { return }
+                updateExtraCurated(playlists: playlists, toplists: [], platform: .appleMusic)
             }
         }
     }
@@ -519,7 +547,7 @@ public final class CarPlayConnector: NSObject {
                 }
                 return item
             }
-            sections.append(CPListSection(items: modeItems, header: String(localized: "听歌模式"), sectionIndexTitle: nil))
+            sections.append(CPListSection(items: modeItems, header: String(localized: "听歌模式", bundle: AppLanguage.bundle), sectionIndexTitle: nil))
         }
         if !toplists.isEmpty {
             let chartItems = toplists.prefix(20).map { chart -> CPListItem in
@@ -532,7 +560,7 @@ public final class CarPlayConnector: NSObject {
                 CarPlayTemplateFactory.fillArtwork(item, from: chart.coverImgUrl)
                 return item
             }
-            sections.append(CPListSection(items: chartItems, header: String(localized: "排行榜"), sectionIndexTitle: nil))
+            sections.append(CPListSection(items: chartItems, header: String(localized: "排行榜", bundle: AppLanguage.bundle), sectionIndexTitle: nil))
         }
         if !radios.isEmpty {
             let radioItems = radios.prefix(20).map { radio -> CPListItem in
@@ -545,9 +573,9 @@ public final class CarPlayConnector: NSObject {
                 CarPlayTemplateFactory.fillArtwork(item, from: radio.coverURL)
                 return item
             }
-            sections.append(CPListSection(items: radioItems, header: String(localized: "推荐电台"), sectionIndexTitle: nil))
+            sections.append(CPListSection(items: radioItems, header: String(localized: "推荐电台", bundle: AppLanguage.bundle), sectionIndexTitle: nil))
         }
-        recommendTab.emptyViewTitleVariants = [String(localized: "暂无推荐")]
+        recommendTab.emptyViewTitleVariants = [String(localized: "暂无推荐", bundle: AppLanguage.bundle)]
         recommendTab.updateSections(sections)
     }
 
@@ -565,7 +593,7 @@ public final class CarPlayConnector: NSObject {
                     CarPlayTemplateFactory.fillArtwork(item, from: pl.coverURL)
                     return item
                 }
-                sections.append(CPListSection(items: items, header: String(localized: "推荐歌单"), sectionIndexTitle: nil))
+                sections.append(CPListSection(items: items, header: String(localized: "推荐歌单", bundle: AppLanguage.bundle), sectionIndexTitle: nil))
             }
             if !data.toplists.isEmpty {
                 let items = data.toplists.prefix(15).map { chart -> CPListItem in
@@ -577,10 +605,10 @@ public final class CarPlayConnector: NSObject {
                     CarPlayTemplateFactory.fillArtwork(item, from: chart.coverImgUrl)
                     return item
                 }
-                sections.append(CPListSection(items: items, header: String(localized: "排行榜"), sectionIndexTitle: nil))
+                sections.append(CPListSection(items: items, header: String(localized: "排行榜", bundle: AppLanguage.bundle), sectionIndexTitle: nil))
             }
         }
-        recommendTab.emptyViewTitleVariants = [String(localized: "暂无推荐")]
+        recommendTab.emptyViewTitleVariants = [String(localized: "暂无推荐", bundle: AppLanguage.bundle)]
         recommendTab.updateSections(sections)
     }
 
@@ -599,7 +627,7 @@ public final class CarPlayConnector: NSObject {
                     CarPlayTemplateFactory.fillArtwork(item, from: pl.coverURL)
                     return item
                 }
-                sections.append(CPListSection(items: items, header: String(localized: "推荐歌单"), sectionIndexTitle: nil))
+                sections.append(CPListSection(items: items, header: String(localized: "推荐歌单", bundle: AppLanguage.bundle), sectionIndexTitle: nil))
             }
             if !data.toplists.isEmpty {
                 let items = data.toplists.prefix(15).map { chart -> CPListItem in
@@ -611,10 +639,10 @@ public final class CarPlayConnector: NSObject {
                     CarPlayTemplateFactory.fillArtwork(item, from: chart.coverImgUrl)
                     return item
                 }
-                sections.append(CPListSection(items: items, header: String(localized: "排行榜"), sectionIndexTitle: nil))
+                sections.append(CPListSection(items: items, header: String(localized: "排行榜", bundle: AppLanguage.bundle), sectionIndexTitle: nil))
             }
         }
-        recommendTab.emptyViewTitleVariants = [String(localized: "暂无推荐")]
+        recommendTab.emptyViewTitleVariants = [String(localized: "暂无推荐", bundle: AppLanguage.bundle)]
         recommendTab.updateSections(sections)
     }
 
@@ -631,7 +659,7 @@ public final class CarPlayConnector: NSObject {
                 CarPlayTemplateFactory.fillArtwork(item, from: pl.coverURL)
                 return item
             }
-            sections.append(CPListSection(items: items, header: String(localized: "精选歌单"), sectionIndexTitle: nil))
+            sections.append(CPListSection(items: items, header: String(localized: "精选歌单", bundle: AppLanguage.bundle), sectionIndexTitle: nil))
         }
         if !toplists.isEmpty {
             let items = toplists.prefix(20).map { chart -> CPListItem in
@@ -643,9 +671,9 @@ public final class CarPlayConnector: NSObject {
                 CarPlayTemplateFactory.fillArtwork(item, from: chart.coverImgUrl)
                 return item
             }
-            sections.append(CPListSection(items: items, header: String(localized: "排行榜"), sectionIndexTitle: nil))
+            sections.append(CPListSection(items: items, header: String(localized: "排行榜", bundle: AppLanguage.bundle), sectionIndexTitle: nil))
         }
-        curatedTab.emptyViewTitleVariants = [String(localized: "暂无精选歌单")]
+        curatedTab.emptyViewTitleVariants = [String(localized: "暂无精选歌单", bundle: AppLanguage.bundle)]
         curatedTab.updateSections(sections)
     }
 
@@ -1103,7 +1131,7 @@ public final class CarPlayConnector: NSObject {
                 CarPlayTemplateFactory.fillArtwork(item, from: toplist.coverImgUrl)
                 return item
             }
-            sections.append(CPListSection(items: toplistItems, header: String(localized: "排行榜"), sectionIndexTitle: nil))
+            sections.append(CPListSection(items: toplistItems, header: String(localized: "排行榜", bundle: AppLanguage.bundle), sectionIndexTitle: nil))
         }
 
         // 5. New albums
@@ -1124,7 +1152,7 @@ public final class CarPlayConnector: NSObject {
 
         recommendTab.updateSections(sections)
         if sections.isEmpty {
-            recommendTab.emptyViewTitleVariants = [String(localized: "暂无推荐歌单")]
+            recommendTab.emptyViewTitleVariants = [String(localized: "暂无推荐歌单", bundle: AppLanguage.bundle)]
         }
     }
 
@@ -1149,20 +1177,20 @@ public final class CarPlayConnector: NSObject {
     private func startHeartbeatMode() {
         let account = AccountStore.shared
         guard let likedList = account.likedSongsPlaylist else {
-            ToastCenter.shared.show(String(localized: "未找到我喜欢的音乐"))
+            ToastCenter.shared.show(String(localized: "未找到我喜欢的音乐", bundle: AppLanguage.bundle))
             return
         }
         let scope = account.offlineScope
         Task {
             guard let seed = account.likedTrackIDs.randomElement() else {
-                ToastCenter.shared.show(String(localized: "先收藏一些喜欢的歌曲吧"))
+                ToastCenter.shared.show(String(localized: "先收藏一些喜欢的歌曲吧", bundle: AppLanguage.bundle))
                 return
             }
             do {
                 let tracks = try await MusicAPI.intelligenceList(songID: seed, playlistID: likedList.id)
                 guard interfaceController != nil, scope == account.offlineScope else { return }
                 guard !tracks.isEmpty else {
-                    ToastCenter.shared.show(String(localized: "心动模式暂时不可用"))
+                    ToastCenter.shared.show(String(localized: "心动模式暂时不可用", bundle: AppLanguage.bundle))
                     return
                 }
                 PlayerService.shared.play(
@@ -1171,7 +1199,7 @@ public final class CarPlayConnector: NSObject {
                     context: .heartbeat,
                     preferCurrentOfficial: false
                 )
-                ToastCenter.shared.show(String(localized: "已开启心动模式"))
+                ToastCenter.shared.show(String(localized: "已开启心动模式", bundle: AppLanguage.bundle))
             } catch {
                 ToastCenter.shared.show(error.localizedDescription)
             }
@@ -1199,7 +1227,7 @@ public final class CarPlayConnector: NSObject {
                 CarPlayTemplateFactory.fillArtwork(item, from: playlist.coverURL)
                 return item
             }
-            sections.append(CPListSection(items: hotItems, header: String(localized: "热门歌单"), sectionIndexTitle: nil))
+            sections.append(CPListSection(items: hotItems, header: String(localized: "热门歌单", bundle: AppLanguage.bundle), sectionIndexTitle: nil))
         }
         // Toplists get their own section below.
         if !content.toplists.isEmpty {
@@ -1213,14 +1241,14 @@ public final class CarPlayConnector: NSObject {
                 CarPlayTemplateFactory.fillArtwork(item, from: toplist.coverImgUrl)
                 return item
             }
-            sections.append(CPListSection(items: toplistItems, header: String(localized: "排行榜"), sectionIndexTitle: nil))
+            sections.append(CPListSection(items: toplistItems, header: String(localized: "排行榜", bundle: AppLanguage.bundle), sectionIndexTitle: nil))
         }
         // Official playlists — backs the "Official" chip in App ExploreView.
         if !content.officialPlaylists.isEmpty {
             sections.append(contentsOf: CarPlayTemplateFactory.playlistSections(
                 content.officialPlaylists,
                 onPlaylistTap: { [weak self] playlist in self?.pushPlaylistDetail(playlist) },
-                header: String(localized: "官方歌单")
+                header: String(localized: "官方歌单", bundle: AppLanguage.bundle)
             ))
         }
         // Chinese playlists — backs the "Chinese" chip in App ExploreView.
@@ -1228,13 +1256,13 @@ public final class CarPlayConnector: NSObject {
             sections.append(contentsOf: CarPlayTemplateFactory.playlistSections(
                 content.chinesePlaylists,
                 onPlaylistTap: { [weak self] playlist in self?.pushPlaylistDetail(playlist) },
-                header: String(localized: "华语歌单")
+                header: String(localized: "华语歌单", bundle: AppLanguage.bundle)
             ))
         }
         curatedTab.updateSections(sections)
         if content.highQualityPlaylists.isEmpty, content.hotPlaylists.isEmpty, content.toplists.isEmpty,
            content.officialPlaylists.isEmpty, content.chinesePlaylists.isEmpty {
-            curatedTab.emptyViewTitleVariants = [String(localized: "暂无精选歌单")]
+            curatedTab.emptyViewTitleVariants = [String(localized: "暂无精选歌单", bundle: AppLanguage.bundle)]
         }
     }
 
@@ -1247,7 +1275,7 @@ public final class CarPlayConnector: NSObject {
         let loggedIn = AccountStore.shared.isLoggedIn || QQMusicAuth.shared.isLoggedIn
         if !loggedIn {
             fmTab.updateSections([])
-            fmTab.emptyViewTitleVariants = [String(localized: "请先登录账号")]
+            fmTab.emptyViewTitleVariants = [String(localized: "请先登录账号", bundle: AppLanguage.bundle)]
             return
         }
         let player = PlayerService.shared
@@ -1258,7 +1286,7 @@ public final class CarPlayConnector: NSObject {
             onActionTap: { [weak self] in self?.handleFMTap() }
         )
         fmTab.updateSections(sections)
-        fmTab.emptyViewTitleVariants = [String(localized: "正在加载…")]
+        fmTab.emptyViewTitleVariants = [String(localized: "正在加载…", bundle: AppLanguage.bundle)]
     }
 
     /// What happens when the driver taps the FM tab's action button, depending
@@ -1374,7 +1402,7 @@ public final class CarPlayConnector: NSObject {
             onPlaylistTap: { [weak self] playlist in self?.pushPlaylistDetail(playlist) }
         )
         libraryTab.updateSections(sections)
-        libraryTab.emptyViewTitleVariants = [String(localized: "暂无内容")]
+        libraryTab.emptyViewTitleVariants = [String(localized: "暂无内容", bundle: AppLanguage.bundle)]
     }
 
     private func pushLibraryEntry(_ entry: CarPlayLibraryEntry, liked: PlaylistSummary?) {
@@ -1447,7 +1475,7 @@ public final class CarPlayConnector: NSObject {
         context: PlayContext
     ) {
         let loading = CPListTemplate(title: title, sections: [])
-        loading.emptyViewTitleVariants = [String(localized: "正在加载…")]
+        loading.emptyViewTitleVariants = [String(localized: "正在加载…", bundle: AppLanguage.bundle)]
 
         guard let controller = interfaceController else { return }
         let scope = AccountStore.shared.offlineScope
@@ -1459,7 +1487,7 @@ public final class CarPlayConnector: NSObject {
                 else { tracks = (try? await PlayerService.shared.resolve(context))?.tracks }
                 guard self.interfaceController === controller, scope == AccountStore.shared.offlineScope else { return }
                 guard let tracks, !tracks.isEmpty else {
-                    loading.emptyViewTitleVariants = [String(localized: "暂无曲目")]
+                    loading.emptyViewTitleVariants = [String(localized: "暂无曲目", bundle: AppLanguage.bundle)]
                     loading.updateSections([])
                     return
                 }

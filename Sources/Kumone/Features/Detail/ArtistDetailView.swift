@@ -213,7 +213,7 @@ struct ArtistDetailView: View {
             .navigationBarTitleDisplayMode(.inline)
             #else
             portraitContents
-                .navigationTitle(artist?.name ?? String(localized: "歌手"))
+                .navigationTitle(artist?.name ?? String(localized: "歌手", bundle: AppLanguage.bundle))
             #endif
         }
         .task(id: artistID) {
@@ -509,7 +509,7 @@ struct ArtistDetailView: View {
                         Button {
                             toggleFollow()
                         } label: {
-                            Label(isFollowed ? String(localized: "已关注") : String(localized: "关注"),
+                            Label(isFollowed ? String(localized: "已关注", bundle: AppLanguage.bundle) : String(localized: "关注", bundle: AppLanguage.bundle),
                                   systemImage: isFollowed ? "checkmark" : "plus")
                                 .font(.system(size: 13, weight: .medium))
                                 .padding(.horizontal, 14)
@@ -564,7 +564,7 @@ struct ArtistDetailView: View {
             do {
                 try await MusicAPI.subscribeArtist(id: artistID, subscribe: !isFollowed)
                 isFollowed.toggle()
-                ToastCenter.shared.show(isFollowed ? String(localized: "已关注歌手") : String(localized: "已取消关注"))
+                ToastCenter.shared.show(isFollowed ? String(localized: "已关注歌手", bundle: AppLanguage.bundle) : String(localized: "已取消关注", bundle: AppLanguage.bundle))
             } catch {
                 ToastCenter.shared.show(error.localizedDescription)
             }
@@ -605,7 +605,7 @@ struct ArtistPlatformSwitchMenu: View {
     }
 
     private static let orderedPlatforms: [MusicPlatform] = [
-        .qishui, .netease, .qq, .kugou, .bodian
+        .qishui, .netease, .qq, .kugou, .bodian, .spotify, .appleMusic
     ]
 
     var body: some View {
@@ -668,7 +668,7 @@ struct ArtistPlatformSwitchMenu: View {
                 ToastCenter.shared.show("切换\(target.displayName)失败：\(error.localizedDescription)")
             }
 
-        case .qishui, .kugou, .bodian:
+        case .qishui, .kugou, .bodian, .spotify, .appleMusic:
             do {
                 let res = try await ExtraPlatformRouter.shared.search(trimmed, type: .artists, limit: 10, offset: 0, platform: target)
                 let hits = res.artists ?? []

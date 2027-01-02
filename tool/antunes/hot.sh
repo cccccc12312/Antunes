@@ -9,7 +9,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ASSETS="$HERE/../../android/app/src/main/assets"
 READINGS="$HERE/../../Sources/Kumone/Resources/LyricReadings"
 cd "$ASSETS"
-FILES="${*:-chorus.mjs chorus.js pronunciation.mjs lyric-readings.js jyutping.js koroman.js kirimoji/*.js kirimoji/models/m.js kirimoji/LICENSE kirimoji/NOTICE.md jyutping-LICENSE.txt koroman-LICENSE.txt artwork-palette.mjs icons.mjs track-matching.mjs player-overlays.css app.js app.css core.mjs index.html}"
+FILES="${*:-chorus.mjs chorus.js pronunciation.mjs lyric-readings.js jyutping.js koroman.js kirimoji/*.js kirimoji/models/m.js kirimoji/LICENSE kirimoji/NOTICE.md jyutping-LICENSE.txt koroman-LICENSE.txt artwork-palette.mjs icons.mjs track-matching.mjs player-overlays.css i18n.js app.js app.css core.mjs index.html}"
 "$ADB" shell run-as "$PKG" mkdir -p files/hot
 for f in $FILES; do
   # 每个文件用独立的临时名，并逐字节校验：共用同一个 tmp 名时，

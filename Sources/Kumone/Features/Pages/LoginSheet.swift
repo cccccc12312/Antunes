@@ -9,6 +9,8 @@ struct LoginSheet: View {
         case kugou = "酷狗"
         case qishui = "汽水"
         case bodian = "波点"
+        case spotify = "Spotify"
+        case appleMusic = "Apple Music"
 
         var id: String { rawValue }
 
@@ -19,6 +21,8 @@ struct LoginSheet: View {
             case .kugou: return .kugou
             case .qishui: return .qishui
             case .bodian: return .bodian
+            case .spotify: return .spotify
+            case .appleMusic: return .appleMusic
             }
         }
     }
@@ -87,6 +91,7 @@ struct LoginSheet: View {
             VStack(spacing: 8) {
                 Text("登录账号")
                     .font(.title3.weight(.semibold))
+                #if os(macOS)
                 Picker("", selection: $platform) {
                     ForEach(Platform.allCases) { p in
                         Text(LocalizedStringKey(p.rawValue)).tag(p)
@@ -95,12 +100,40 @@ struct LoginSheet: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .padding(.horizontal, 12)
-                #if os(macOS)
-                .frame(maxWidth: 420)
-                #else
-                .frame(maxWidth: 360)
-                #endif
+                .frame(maxWidth: 480)
                 .disabled(smsLoggingIn || syncedLoggingIn || webSyncing)
+                #else
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 2) {
+                        ForEach(Platform.allCases) { p in
+                            let selected = platform == p
+                            Button {
+                                withAnimation(.snappy(duration: 0.22)) { platform = p }
+                            } label: {
+                                Text(LocalizedStringKey(p.rawValue))
+                                    .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .foregroundStyle(selected ? .primary : .secondary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        selected
+                                            ? AnyShapeStyle(.background)
+                                            : AnyShapeStyle(Color.clear),
+                                        in: Capsule()
+                                    )
+                                    .shadow(color: selected ? .black.opacity(0.08) : .clear, radius: 2, y: 1)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(3)
+                    .background(.quaternary.opacity(0.65), in: Capsule())
+                    .padding(.horizontal, 12)
+                }
+                .disabled(smsLoggingIn || syncedLoggingIn || webSyncing)
+                #endif
 
                 if platform == .netease {
                     Picker("", selection: $mode) {
@@ -111,8 +144,9 @@ struct LoginSheet: View {
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     #if os(macOS)
-                    .frame(maxWidth: 380)
+                    .frame(maxWidth: 440)
                     #else
+                    .frame(maxWidth: .infinity)
                     .padding(.horizontal, 12)
                     #endif
                     .disabled(smsLoggingIn || syncedLoggingIn || webSyncing)
@@ -171,7 +205,7 @@ struct LoginSheet: View {
         #if os(macOS)
         .frame(minWidth: 440, maxWidth: isExpandedWeb ? .infinity : 440)
         #else
-        .frame(minWidth: 320, maxWidth: isExpandedWeb ? .infinity : 320)
+        .frame(maxWidth: .infinity)
         #endif
         .overlay(alignment: .top) {
             if let toast = toasts.current { ToastView(toast: toast).padding(.top, 8) }
@@ -368,7 +402,7 @@ struct LoginSheet: View {
                         phase = .success
                         await account.refreshLibrary()
                         try Task.checkCancellation()
-                        ToastCenter.shared.show(String(localized: "欢迎回来，\(account.profile?.nickname ?? "")"))
+                        ToastCenter.shared.show(String(localized: "欢迎回来，\(account.profile?.nickname ?? "")", bundle: AppLanguage.bundle))
                         dismiss()
                         return
                     default:
@@ -482,7 +516,7 @@ struct LoginSheet: View {
             defer { smsSending = false }
             do {
                 try await MusicAPI.sendSMSCode(phone: phone, using: candidate)
-                smsMessage = String(localized: "验证码已发送")
+                smsMessage = String(localized: "验证码已发送", bundle: AppLanguage.bundle)
                 smsCooldown = 60
                 cooldownTask?.cancel()
                 cooldownTask = Task {
@@ -508,7 +542,7 @@ struct LoginSheet: View {
                 try await account.signIn(using: candidate) { isPresented && mode == .sms }
                 await account.refreshLibrary()
                 guard isPresented else { return }
-                ToastCenter.shared.show(String(localized: "欢迎回来，\(account.profile?.nickname ?? "")"))
+                ToastCenter.shared.show(String(localized: "欢迎回来，\(account.profile?.nickname ?? "")", bundle: AppLanguage.bundle))
                 dismiss()
             } catch {
                 smsMessage = error.localizedDescription
@@ -638,7 +672,7 @@ struct LoginSheet: View {
                 await Task { @MainActor in await account.refreshLibrary() }.value
                 try Task.checkCancellation()
                 guard isPresented, platform == .netease, mode == .web else { return }
-                ToastCenter.shared.show(String(localized: "欢迎回来，\(account.profile?.nickname ?? "")"))
+                ToastCenter.shared.show(String(localized: "欢迎回来，\(account.profile?.nickname ?? "")", bundle: AppLanguage.bundle))
                 dismiss()
             } catch is CancellationError {
             } catch {
@@ -720,7 +754,7 @@ struct LoginSheet: View {
                 try Task.checkCancellation()
                 guard isPresented, mode == .cookie, cookieAttempt == attempt else { return }
                 cookieHeader = ""
-                ToastCenter.shared.show(String(localized: "欢迎回来，\(account.profile?.nickname ?? "")"))
+                ToastCenter.shared.show(String(localized: "欢迎回来，\(account.profile?.nickname ?? "")", bundle: AppLanguage.bundle))
                 dismiss()
             } catch is CancellationError {
             } catch {

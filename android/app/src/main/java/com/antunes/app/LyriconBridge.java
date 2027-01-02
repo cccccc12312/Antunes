@@ -3,6 +3,8 @@ package com.antunes.app;
 import android.app.Application;
 import android.content.Context;
 import android.media.session.PlaybackState;
+import android.os.SystemClock;
+import android.util.Log;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -23,11 +25,13 @@ import io.github.proify.lyricon.provider.RemotePlayer;
  * 按官方开发者文档接入：推送结构化 Song（含逐字时间轴、翻译、罗马音）以及播放状态、进度与跳转。
  */
 final class LyriconBridge {
+    private static final String TAG = "LyriconBridge";
     private static volatile LyriconBridge instance;
     private final LyriconProvider provider;
     private volatile String lastSongKey = "";
     private volatile boolean lastPlaying = false;
     private volatile long lastPositionMs = 0L;
+    private volatile PlaybackState lastPlaybackState = null;
 
     private LyriconBridge(Context context) {
         LyriconProvider created = null;
@@ -46,7 +50,8 @@ final class LyriconBridge {
             if (created != null) {
                 created.register();
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable e) {
+            Log.w(TAG, "createProvider failed", e);
             created = null;
         }
         this.provider = created;
@@ -160,6 +165,10 @@ final class LyriconBridge {
                 }
             }
 
+            if (duration <= 0L && !lines.isEmpty()) {
+                duration = lines.get(lines.size() - 1).getEnd();
+            }
+
             Song song = new Song();
             song.setId(id);
             song.setName(name);
@@ -169,11 +178,29 @@ final class LyriconBridge {
 
             lastSongKey = id;
             p.setSong(song);
-            p.setPosition(lastPositionMs);
-            p.setPlaybackState(lastPlaying);
             p.setDisplayTranslation(showTrans);
             p.setDisplayRoma(showRoma);
-        } catch (Throwable ignored) {}
+            // 始终使用 PlaybackState 驱动时钟，避免 setPosition/setPlaybackState(boolean)
+            // 把词幕切回手动轮询模式导致进度停在 0ms、状态栏无歌词。
+            PlaybackState pb = lastPlaybackState;
+            if (pb == null) {
+                pb = buildPlaybackState(lastPlaying, lastPositionMs);
+                lastPlaybackState = pb;
+            }
+            p.setPlaybackState(pb);
+        } catch (Throwable e) {
+            Log.w(TAG, "updateSong failed", e);
+        }
+    }
+
+    private static PlaybackState buildPlaybackState(boolean playing, long positionMs) {
+        return new PlaybackState.Builder()
+                .setState(
+                        playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
+                        Math.max(0L, positionMs),
+                        playing ? 1f : 0f,
+                        SystemClock.elapsedRealtime())
+                .build();
     }
 
     void updatePlayback(PlaybackState state, boolean playing, long positionMs) {
@@ -181,23 +208,26 @@ final class LyriconBridge {
         if (p == null) return;
         lastPlaying = playing;
         lastPositionMs = Math.max(0L, positionMs);
+        PlaybackState pb = state != null ? state : buildPlaybackState(playing, lastPositionMs);
+        lastPlaybackState = pb;
         try {
-            if (state != null) {
-                p.setPlaybackState(state);
-            } else {
-                p.setPlaybackState(playing);
-                p.setPosition(lastPositionMs);
-            }
-        } catch (Throwable ignored) {}
+            p.setPlaybackState(pb);
+        } catch (Throwable e) {
+            Log.w(TAG, "updatePlayback failed", e);
+        }
     }
 
     void seekTo(long positionMs) {
         RemotePlayer p = player();
         if (p == null) return;
         lastPositionMs = Math.max(0L, positionMs);
+        PlaybackState pb = buildPlaybackState(lastPlaying, lastPositionMs);
+        lastPlaybackState = pb;
         try {
-            p.seekTo(lastPositionMs);
-        } catch (Throwable ignored) {}
+            p.setPlaybackState(pb);
+        } catch (Throwable e) {
+            Log.w(TAG, "seekTo failed", e);
+        }
     }
 
     void clear() {
@@ -206,9 +236,12 @@ final class LyriconBridge {
         lastSongKey = "";
         lastPlaying = false;
         lastPositionMs = 0L;
+        lastPlaybackState = null;
         try {
             p.setPlaybackState(false);
             p.setSong(null);
-        } catch (Throwable ignored) {}
+        } catch (Throwable e) {
+            Log.w(TAG, "clear failed", e);
+        }
     }
 }

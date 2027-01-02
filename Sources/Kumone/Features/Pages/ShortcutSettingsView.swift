@@ -76,7 +76,7 @@ struct ShortcutRow: View {
                 isRecording = true
                 isFocused = true
             } label: {
-                Text(isRecording ? String(localized: "录制中…") : shortcut.displayString)
+                Text(isRecording ? String(localized: "录制中…", bundle: AppLanguage.bundle) : shortcut.displayString)
                     .font(.system(.body, design: .monospaced))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
@@ -89,7 +89,7 @@ struct ShortcutRow: View {
             .focused($isFocused)
             .help("Delete 清除 · Esc 取消")
             .accessibilityLabel(Text(action.displayName))
-            .accessibilityValue(Text(isRecording ? String(localized: "录制中…") : shortcut.displayString))
+            .accessibilityValue(Text(isRecording ? String(localized: "录制中…", bundle: AppLanguage.bundle) : shortcut.displayString))
             .accessibilityHint(Text("Delete 清除 · Esc 取消"))
             .accessibilityAction(named: Text("清除快捷键"), clearShortcut)
             .contextMenu {

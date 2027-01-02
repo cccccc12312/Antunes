@@ -100,11 +100,11 @@ final class MobileUpdater {
     }
 
     private void error(String message) {
-        dialog = panel("更新未完成", message)
-            .setPositiveButton("查看发布页", (d,w) -> {
+        dialog = panel(I18n.tr("更新未完成", "Update Incomplete"), message)
+            .setPositiveButton(I18n.tr("查看发布页", "View Releases"), (d,w) -> {
                 try { host.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES+"latest"))); }
                 catch (RuntimeException ignored) {}
-            }).setNegativeButton("关闭", null).show();
+            }).setNegativeButton(I18n.tr("关闭", "Close"), null).show();
     }
 
     void check(boolean manual) {
@@ -112,7 +112,7 @@ final class MobileUpdater {
         if (manual && !interactive) {
             interactive = true;
             cancelledCheck = false;
-            dialog = panel("检查更新", "正在获取最新版本…").setOnCancelListener(d -> { interactive = false; cancelledCheck = true; }).show();
+            dialog = panel(I18n.tr("检查更新", "Check for Updates"), I18n.tr("正在获取最新版本…", "Checking for latest version…")).setOnCancelListener(d -> { interactive = false; cancelledCheck = true; }).show();
         }
         if (checking) return;
         checking = true;
@@ -135,32 +135,32 @@ final class MobileUpdater {
         interactive = false;
         if (offer == null || !newer || offer.url == null || offer.size <= 0) {
             if (!manual) return;
-            if (offer == null) error("无法获取最新版本，请稍后重试。");
-            else if (!newer) dialog = panel("已是最新版本", "Antunes " + BuildConfig.VERSION_NAME)
-                .setPositiveButton("完成", null).show();
-            else error("新版本暂未提供 Android 安装包。");
+            if (offer == null) error(I18n.tr("无法获取最新版本，请稍后重试。", "Unable to fetch the latest version. Please try again later."));
+            else if (!newer) dialog = panel(I18n.tr("已是最新版本", "Up to Date"), "Antunes " + BuildConfig.VERSION_NAME)
+                .setPositiveButton(I18n.tr("完成", "Done"), null).show();
+            else error(I18n.tr("新版本暂未提供 Android 安装包。", "No Android package is available for this release yet."));
             return;
         }
         var prefs = host.getSharedPreferences("mobileUpdates", 0);
         if (!manual && offer.version.equals(prefs.getString("ignored", ""))) return;
-        dialog = panel("发现新版本 " + offer.version, "当前版本 " + BuildConfig.VERSION_NAME + "\n\n" +
-            (offer.notes.isEmpty() ? "本次更新暂无说明" : offer.notes))
-            .setPositiveButton("立即更新", (d,w) -> download(offer))
-            .setNegativeButton("稍后", null)
-            .setNeutralButton("忽略此版本", (d,w) -> prefs.edit().putString("ignored", offer.version).apply()).show();
+        dialog = panel(I18n.tr("发现新版本 ", "New Version ") + offer.version, I18n.tr("当前版本 ", "Current version ") + BuildConfig.VERSION_NAME + "\n\n" +
+            (offer.notes.isEmpty() ? I18n.tr("本次更新暂无说明", "No release notes provided.") : offer.notes))
+            .setPositiveButton(I18n.tr("立即更新", "Update Now"), (d,w) -> download(offer))
+            .setNegativeButton(I18n.tr("稍后", "Later"), null)
+            .setNeutralButton(I18n.tr("忽略此版本", "Skip Version"), (d,w) -> prefs.edit().putString("ignored", offer.version).apply()).show();
     }
 
     private void download(Offer offer) {
         if (!offer.digest.matches("(?i)sha256:[0-9a-f]{64}")) {
-            error("新版本缺少有效的 SHA-256 校验信息，请稍后重试。");
+            error(I18n.tr("新版本缺少有效的 SHA-256 校验信息，请稍后重试。", "Missing valid SHA-256 checksum for this release. Please try again later."));
             return;
         }
         downloading = true;
         int id = ++downloadID;
         ProgressBar bar = new ProgressBar(host, null, android.R.attr.progressBarStyleHorizontal);
         bar.setMax(100);
-        dialog = panel("正在下载", "Antunes " + offer.version).setView(bar).setCancelable(false)
-            .setNegativeButton("取消下载", (d,w) -> { downloadID++; downloading = false; }).show();
+        dialog = panel(I18n.tr("正在下载", "Downloading"), "Antunes " + offer.version).setView(bar).setCancelable(false)
+            .setNegativeButton(I18n.tr("取消下载", "Cancel Download"), (d,w) -> { downloadID++; downloading = false; }).show();
         worker.execute(() -> {
             File file = new File(host.getCacheDir(), "updates/Antunes-" + offer.version + ".apk");
             try {
@@ -179,7 +179,7 @@ final class MobileUpdater {
                         int percent = (int)(100L * count / offer.size);
                         if (last != percent) {
                             last = percent;
-                            post(() -> { if (id != downloadID) return; bar.setProgress(percent); dialog.setTitle("正在下载 " + percent + "%"); });
+                            post(() -> { if (id != downloadID) return; bar.setProgress(percent); dialog.setTitle(I18n.tr("正在下载 ", "Downloading ") + percent + "%"); });
                         }
                     }
                 } finally { c.disconnect(); }
@@ -197,7 +197,7 @@ final class MobileUpdater {
                 post(() -> { if (id != downloadID) return; downloading = false; dialog.dismiss(); pending = file; install(); });
             } catch (Exception e) {
                 file.delete();
-                post(() -> { if (id != downloadID) return; downloading = false; error("下载失败或安装包校验未通过，请检查网络、版本及签名。"); });
+                post(() -> { if (id != downloadID) return; downloading = false; error(I18n.tr("下载失败或安装包校验未通过，请检查网络、版本及签名。", "Download failed or package verification failed. Please check your network, version, and signature.")); });
             }
         });
     }
@@ -205,27 +205,27 @@ final class MobileUpdater {
     private void install() {
         try {
             if (!host.getPackageManager().canRequestPackageInstalls()) {
-                dialog = panel("允许安装应用", "请在系统设置允许 Antunes 安装应用，返回后继续安装。")
-                    .setPositiveButton("前往设置", (d,w) -> {
+                dialog = panel(I18n.tr("允许安装应用", "Allow App Installs"), I18n.tr("请在系统设置允许 Antunes 安装应用，返回后继续安装。", "Please allow Antunes to install apps in System Settings, then return to continue."))
+                    .setPositiveButton(I18n.tr("前往设置", "Open Settings"), (d,w) -> {
                         try {
                             waitingPermission = true;
                             host.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                                 Uri.parse("package:" + host.getPackageName())));
-                        } catch (RuntimeException e) { waitingPermission = false; error("无法打开安装权限设置。"); }
-                    }).setNegativeButton("取消", null).show();
+                        } catch (RuntimeException e) { waitingPermission = false; error(I18n.tr("无法打开安装权限设置。", "Unable to open install permission settings.")); }
+                    }).setNegativeButton(I18n.tr("取消", "Cancel"), null).show();
                 return;
             }
             Uri uri = FileProvider.getUriForFile(host, host.getPackageName()+".updates", pending);
             host.startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
-        } catch (RuntimeException e) { error("无法打开系统安装器。"); }
+        } catch (RuntimeException e) { error(I18n.tr("无法打开系统安装器。", "Unable to open the system installer.")); }
     }
 
     void resume() {
         if (!waitingPermission) return;
         waitingPermission = false;
         if (host.getPackageManager().canRequestPackageInstalls()) install();
-        else error("尚未允许安装应用。");
+        else error(I18n.tr("尚未允许安装应用。", "App installation permission has not been granted."));
     }
 
     void close() {

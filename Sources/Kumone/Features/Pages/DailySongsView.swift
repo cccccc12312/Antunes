@@ -71,7 +71,7 @@ struct DailySongsView: View {
                 player.play(tracks: tracks, source: receipt == nil ? .none : .daily,
                             startAt: tracks[index], context: receipt)
             },
-            title: String(localized: "每日推荐"), author: platform.displayName, description: nil,
+            title: String(localized: "每日推荐", bundle: AppLanguage.bundle), author: platform.displayName, description: nil,
             play: { player.play(tracks: tracks, source: receipt == nil ? .none : .daily, context: receipt) },
             shuffle: { player.playShuffled(tracks: tracks, source: receipt == nil ? .none : .daily, context: receipt) }
         ) { EmptyView() } rows: { EmptyView() }
@@ -271,7 +271,7 @@ enum RecommendationSongLists {
             if AccountStore.shared.hasAuthCookie { return AccountStore.shared.offlineScope ?? "active" }
             return SavedNeteaseSession.shared.homeAccountID.map(String.init) ?? "guest"
         case .qq: return QQMusicAuth.shared.homeAccountUin
-        case .kugou, .qishui, .bodian: return ProviderPlatformOverride.homeScope(for: platform)
+        case .kugou, .qishui, .bodian, .spotify, .appleMusic: return ProviderPlatformOverride.homeScope(for: platform)
         }
     }
 
@@ -318,7 +318,7 @@ enum RecommendationSongLists {
             } else {
                 preferred = (try? await qishuiDailyTracks(scope: ProviderPlatformOverride.homeScope(for: .qishui), force: force)) ?? []
             }
-        case .kugou, .bodian:
+        case .kugou, .bodian, .spotify, .appleMusic:
             preferred = (try? await ProviderPlatformOverride.runHome(as: target) {
                 try await ExtraPlatformRouter.shared.recommendations(fm: roaming)
             }) ?? []
@@ -329,7 +329,7 @@ enum RecommendationSongLists {
         switch target {
         case .netease: id = roaming ? 19_723_756 : 3_778_678
         case .qq: id = nil // Its regular recommendation source is already public charts.
-        case .kugou, .bodian, .qishui:
+        case .kugou, .bodian, .qishui, .spotify, .appleMusic:
             id = try await ProviderPlatformOverride.runHome(as: target) {
                 try await ExtraPlatformRouter.shared.topLists().first?.id
             }

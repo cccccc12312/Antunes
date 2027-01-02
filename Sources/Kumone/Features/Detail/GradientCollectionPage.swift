@@ -94,7 +94,7 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
     var search: (() -> Void)? = nil
     var floatingSearchText: Binding<String>? = nil
     var floatingSearchActive: Binding<Bool>? = nil
-    var floatingSearchPlaceholder: String = String(localized: "搜索歌曲")
+    var floatingSearchPlaceholder: String = String(localized: "搜索歌曲", bundle: AppLanguage.bundle)
     @ViewBuilder var tools: () -> Tools
     @ViewBuilder var rows: () -> Rows
 
@@ -144,7 +144,7 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
         search: (() -> Void)? = nil,
         floatingSearchText: Binding<String>? = nil,
         floatingSearchActive: Binding<Bool>? = nil,
-        floatingSearchPlaceholder: String = String(localized: "搜索歌曲"),
+        floatingSearchPlaceholder: String = String(localized: "搜索歌曲", bundle: AppLanguage.bundle),
         @ViewBuilder tools: @escaping () -> Tools,
         @ViewBuilder rows: @escaping () -> Rows
     ) {
@@ -388,7 +388,7 @@ struct GradientCollectionPage<Tools: View, Rows: View>: View {
         .toolbar {
             if showsCoverFlow {
                 ToolbarItem(placement: .principal) {
-                    Text(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? String(localized: "歌单") : title)
+                    Text(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? String(localized: "歌单", bundle: AppLanguage.bundle) : title)
                         .font(.headline)
                         .foregroundStyle(systemColorScheme == .dark ? Color.white : Color.black)
                         .lineLimit(1)

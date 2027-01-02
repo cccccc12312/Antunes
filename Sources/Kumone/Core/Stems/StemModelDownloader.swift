@@ -46,7 +46,7 @@ struct StemModelSpec: Identifiable, Sendable, Equatable {
     /// Mel-Band RoFormer vocals v1. The one every stem gesture needs.
     static let vocals = StemModelSpec(
         fileName: "mel_roformer_vocals.safetensors",
-        displayName: String(localized: "人声分离模型"),
+        displayName: String(localized: "人声分离模型", bundle: AppLanguage.bundle),
         sha256: "ef4aa052845a868cfaff93611477bd8f54d8081bc32f2742a9b3c738f0821191",
         byteCount: 67_402_202)
 
@@ -54,7 +54,7 @@ struct StemModelSpec: Identifiable, Sendable, Equatable {
     /// their two-lane form, which is a supported state everywhere downstream.
     static let fourStem = StemModelSpec(
         fileName: "bs_roformer_4stem.safetensors",
-        displayName: String(localized: "人声与乐器分离模型"),
+        displayName: String(localized: "人声与乐器分离模型", bundle: AppLanguage.bundle),
         sha256: "bc21feafc525b7431d9ad1006c4030b6ea953d0af05b0b5da4ba961eb41da141",
         byteCount: 263_558_304)
 
@@ -95,11 +95,11 @@ enum StemModelError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .http(let code):
-            return String(localized: "下载失败（HTTP \(code)）")
+            return String(localized: "下载失败（HTTP \(code)）", bundle: AppLanguage.bundle)
         case .sizeMismatch(let expected, let actual):
-            return String(localized: "文件大小不符：应为 \(expected) 字节，实际 \(actual) 字节")
+            return String(localized: "文件大小不符：应为 \(expected) 字节，实际 \(actual) 字节", bundle: AppLanguage.bundle)
         case .digestMismatch:
-            return String(localized: "校验未通过，文件可能已损坏")
+            return String(localized: "校验未通过，文件可能已损坏", bundle: AppLanguage.bundle)
         }
     }
 }
@@ -179,7 +179,7 @@ public final class StemModelDownloader: ObservableObject {
         guard size == spec.byteCount else {
             // Half a download, or a file from another release. Not installed,
             // and saying so out loud beats a mysterious runtime failure later.
-            return .failed(String(localized: "文件不完整，请重新下载"))
+            return .failed(String(localized: "文件不完整，请重新下载", bundle: AppLanguage.bundle))
         }
         return .installed
     }
@@ -218,7 +218,7 @@ public final class StemModelDownloader: ObservableObject {
             }
             verified.remove(spec.id)
             try? FileManager.default.removeItem(at: localURL(for: spec))
-            states[spec.id] = .failed(String(localized: "校验未通过，请重新下载"))
+            states[spec.id] = .failed(String(localized: "校验未通过，请重新下载", bundle: AppLanguage.bundle))
         }
     }
 

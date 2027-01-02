@@ -51,7 +51,7 @@ struct NowPlayingScrubber: View {
         case .qq: return "tx"
         case .kugou: return "kg"
         case .bodian: return "kw"
-        case .qishui: return nil
+        case .qishui, .spotify, .appleMusic: return nil
         }
     }
 
@@ -107,18 +107,20 @@ struct NowPlayingScrubber: View {
         let mode = playbackSources.mode
         #if os(iOS)
         if player.playingOffline {
-            return ("本地下载 · 播放来源：\(mode.title)", Self.options(forPlatform: Theme.activePlatform))
+            return (String(localized: "本地下载 · 播放来源：\(mode.title)", bundle: AppLanguage.bundle), Self.options(forPlatform: Theme.activePlatform))
         }
         if let tag = player.borrowedPlatform {
             switch tag {
-            case "网易云": return ("播放来源：\(mode.title) · 网易云音乐", Self.options(forPlatform: .netease))
-            case "QQ音乐": return ("播放来源：\(mode.title) · QQ 音乐", Self.options(forPlatform: .qq))
-            case "酷狗": return ("播放来源：\(mode.title) · 酷狗音乐", Self.options(forPlatform: .kugou))
-            case "汽水": return ("播放来源：\(mode.title) · 汽水音乐", Self.options(forPlatform: .qishui))
-            case "波点": return ("播放来源：\(mode.title) · 波点音乐", Self.options(forPlatform: .bodian))
+            case "网易云": return (String(localized: "播放来源：\(mode.title) · \(MusicPlatform.netease.displayName)", bundle: AppLanguage.bundle), Self.options(forPlatform: .netease))
+            case "QQ音乐": return (String(localized: "播放来源：\(mode.title) · \(MusicPlatform.qq.displayName)", bundle: AppLanguage.bundle), Self.options(forPlatform: .qq))
+            case "酷狗": return (String(localized: "播放来源：\(mode.title) · \(MusicPlatform.kugou.displayName)", bundle: AppLanguage.bundle), Self.options(forPlatform: .kugou))
+            case "汽水": return (String(localized: "播放来源：\(mode.title) · \(MusicPlatform.qishui.displayName)", bundle: AppLanguage.bundle), Self.options(forPlatform: .qishui))
+            case "波点": return (String(localized: "播放来源：\(mode.title) · \(MusicPlatform.bodian.displayName)", bundle: AppLanguage.bundle), Self.options(forPlatform: .bodian))
+            case "Spotify": return (String(localized: "播放来源：\(mode.title) · Spotify", bundle: AppLanguage.bundle), Self.options(forPlatform: .spotify))
+            case "Apple Music", "Apple": return (String(localized: "播放来源：\(mode.title) · Apple Music", bundle: AppLanguage.bundle), Self.options(forPlatform: .appleMusic))
             default:
                 let effPlatform = Self.musicPlatform(forLXKey: player.customSourcePlatform) ?? Theme.activePlatform
-                return ("播放来源：\(mode.title) · \(tag)", customSourceOptions(scriptName: tag, platform: effPlatform))
+                return (String(localized: "播放来源：\(mode.title) · \(tag)", bundle: AppLanguage.bundle), customSourceOptions(scriptName: tag, platform: effPlatform))
             }
         }
         #endif
@@ -129,10 +131,10 @@ struct NowPlayingScrubber: View {
                 .flatMap { ($0.capabilities ?? [:]).keys }
                 .compactMap { MusicPlatform(lxKey: $0) }
                 .first ?? Theme.activePlatform
-            let header = first.map { "播放来源：自定义音源 · \($0)" } ?? "播放来源：自定义音源"
+            let header = first.map { String(localized: "播放来源：自定义音源 · \($0)", bundle: AppLanguage.bundle) } ?? String(localized: "播放来源：自定义音源", bundle: AppLanguage.bundle)
             return (header, customSourceOptions(scriptName: nil, platform: effPlatform))
         }
-        return ("播放来源：\(mode.title) · \(Theme.activePlatform.displayName)", Self.options(forPlatform: Theme.activePlatform))
+        return (String(localized: "播放来源：\(mode.title) · \(Theme.activePlatform.displayName)", bundle: AppLanguage.bundle), Self.options(forPlatform: Theme.activePlatform))
     }
 
     private var servedQuality: AudioQuality? {
@@ -154,10 +156,10 @@ struct NowPlayingScrubber: View {
             isCustomStream ? AudioQualityOption.unifiedTitle(quality: $0) : $0.title(for: platform)
         }
         #if os(iOS)
-        if player.playingOffline { return title.map { "本地 " + $0 } ?? "本地" }
+        if player.playingOffline { return title.map { String(localized: "本地 \($0)", bundle: AppLanguage.bundle) } ?? String(localized: "本地", bundle: AppLanguage.bundle) }
         #endif
         if let title { return title }
-        return player.isBuffering ? "正在获取音质…" : "音质未知"
+        return player.isBuffering ? String(localized: "正在获取音质…", bundle: AppLanguage.bundle) : String(localized: "音质未知", bundle: AppLanguage.bundle)
     }
 
     private var usesCustomQuality: Bool {

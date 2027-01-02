@@ -101,6 +101,8 @@ final class DailyRefreshCoordinator: ObservableObject {
         ExtraExploreCache.shared.clear(platform: .qishui)
         ExtraExploreCache.shared.clear(platform: .kugou)
         ExtraExploreCache.shared.clear(platform: .bodian)
+        ExtraExploreCache.shared.clear(platform: .spotify)
+        ExtraExploreCache.shared.clear(platform: .appleMusic)
         refreshToken &+= 1
     }
 

@@ -945,7 +945,7 @@ struct AppleMusicNowPlayingView: View {
 
     private var currentPlayModeTitle: String {
         if player.repeatMode == .one { return "单曲循环" }
-        return player.shuffleEnabled ? "随机播放" : "列表循环"
+        return player.shuffleEnabled ? String(localized: "随机播放", bundle: AppLanguage.bundle) : String(localized: "列表循环", bundle: AppLanguage.bundle)
     }
 
     private var currentPlayModeIcon: String {
@@ -1243,7 +1243,7 @@ struct AppleMusicInlineQueueView: View {
 
     private var modeTitle: String {
         if player.repeatMode == .one { return "单曲循环" }
-        return player.shuffleEnabled ? "随机播放" : "列表循环"
+        return player.shuffleEnabled ? String(localized: "随机播放", bundle: AppLanguage.bundle) : String(localized: "列表循环", bundle: AppLanguage.bundle)
     }
 
     private var modeIcon: String {

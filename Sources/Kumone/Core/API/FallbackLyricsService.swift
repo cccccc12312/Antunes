@@ -7,23 +7,27 @@ enum LyricsSourcePreference: String, CaseIterable, Identifiable {
     case qq
     case kugou
     case bodian
+    case spotify
+    case appleMusic = "applemusic"
     case lrclib
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .auto: return String(localized: "自动（默认）")
-        case .netease: return String(localized: "网易云音乐")
-        case .qq: return String(localized: "QQ 音乐")
-        case .kugou: return String(localized: "酷狗音乐")
-        case .bodian: return String(localized: "波点音乐")
+        case .auto: return String(localized: "自动（默认）", bundle: AppLanguage.bundle)
+        case .netease: return String(localized: "网易云音乐", bundle: AppLanguage.bundle)
+        case .qq: return String(localized: "QQ 音乐", bundle: AppLanguage.bundle)
+        case .kugou: return String(localized: "酷狗音乐", bundle: AppLanguage.bundle)
+        case .bodian: return String(localized: "波点音乐", bundle: AppLanguage.bundle)
+        case .spotify: return "Spotify"
+        case .appleMusic: return "Apple Music"
         case .lrclib: return "LRCLIB"
         }
     }
 
-    /// 参与自动配对的五个可选歌词来源（按顺序尝试）。
-    static let matchableSources: [LyricsSourcePreference] = [.netease, .qq, .kugou, .bodian, .lrclib]
+    /// 参与自动配对的可选歌词来源（按顺序尝试）。
+    static let matchableSources: [LyricsSourcePreference] = [.netease, .qq, .kugou, .bodian, .appleMusic, .spotify, .lrclib]
 }
 
 /// 五平台统一免登录兜底歌词服务 & 单曲手动指定歌词来源。
@@ -99,13 +103,17 @@ enum FallbackLyricsService {
             return await matchKugou(title: cleaned.title, artist: cleaned.artist, durationSec: durationSec)
         case .bodian:
             return await matchBodian(title: cleaned.title, artist: cleaned.artist, durationSec: durationSec)
+        case .spotify:
+            return await matchSpotify(track: track, title: cleaned.title, artist: cleaned.artist, durationSec: durationSec)
+        case .appleMusic:
+            return await matchAppleMusic(track: track, title: cleaned.title, artist: cleaned.artist, durationSec: durationSec)
         case .lrclib:
             return await matchLRCLIB(title: cleaned.title, artist: cleaned.artist, durationSec: durationSec)
         }
     }
 
-    /// 自动在五个可选歌词来源中分别配对；命中后返回歌词与命中的来源，供调用方自动切换并记忆；
-    /// 若五个来源均无结果则返回 nil（保持默认 auto 不动）。
+    /// 自动在可选歌词来源中分别配对；命中后返回歌词与命中的来源，供调用方自动切换并记忆；
+    /// 若均无结果则返回 nil（保持默认 auto 不动）。
     static func resolveWithSource(for track: Track) async -> (response: LyricResponse, source: LyricsSourcePreference)? {
         let cleaned = cleanMeta(title: track.name, artist: track.artistNames)
         guard !cleaned.title.isEmpty else { return nil }
@@ -122,6 +130,10 @@ enum FallbackLyricsService {
                 res = await matchKugou(title: cleaned.title, artist: cleaned.artist, durationSec: durationSec)
             case .bodian:
                 res = await matchBodian(title: cleaned.title, artist: cleaned.artist, durationSec: durationSec)
+            case .spotify:
+                res = await matchSpotify(track: track, title: cleaned.title, artist: cleaned.artist, durationSec: durationSec)
+            case .appleMusic:
+                res = await matchAppleMusic(track: track, title: cleaned.title, artist: cleaned.artist, durationSec: durationSec)
             case .lrclib:
                 res = await matchLRCLIB(title: cleaned.title, artist: cleaned.artist, durationSec: durationSec)
             case .auto:
@@ -132,6 +144,59 @@ enum FallbackLyricsService {
             }
         }
         return nil
+    }
+
+    // MARK: - Spotify Lyrics
+
+    private static func matchSpotify(track: Track, title: String, artist: String, durationSec: TimeInterval) async -> LyricResponse? {
+        let creds = await MainActor.run { ProviderPlatformOverride.homeCredentials(for: .spotify) }
+        guard let creds, !creds.isEmpty else { return nil }
+        try? SpotifyMusicAPI.shared.restore(creds)
+
+        var targetID = track.platformSong?.spotify?.trackID ?? ""
+        if targetID.isEmpty {
+            let query = artist.isEmpty ? title : "\(title) \(artist)"
+            guard let candidates = try? await SpotifyMusicAPI.shared.searchSongs(keyword: query, limit: 8, offset: 0),
+                  !candidates.isEmpty else { return nil }
+            let wantTitle = PlaybackTrackMatch.key(title)
+            let best = candidates.first(where: { s in
+                PlaybackTrackMatch.sameTitle(title, s.name)
+                    && (durationSec <= 0 || s.duration <= 0 || abs(s.duration - durationSec) <= 8)
+            }) ?? candidates.first(where: { PlaybackTrackMatch.key($0.name).contains(wantTitle) || wantTitle.contains(PlaybackTrackMatch.key($0.name)) })
+            targetID = best?.spotify?.trackID ?? ""
+        }
+        guard !targetID.isEmpty,
+              let raw = try? await SpotifyMusicAPI.shared.getLyrics(trackID: targetID),
+              !raw.isEmpty else { return nil }
+        return try? PlatformMusicAPI.decode(LyricResponse.self, ["lrc": ["lyric": raw], "nolyric": false])
+    }
+
+    // MARK: - Apple Music Lyrics (TTML / Word-by-Word)
+
+    private static func matchAppleMusic(track: Track, title: String, artist: String, durationSec: TimeInterval) async -> LyricResponse? {
+        let creds = await MainActor.run { ProviderPlatformOverride.homeCredentials(for: .appleMusic) }
+        guard let creds, !creds.isEmpty else { return nil }
+
+        var rawID = track.platformSong?.appleMusic?.rawID ?? ""
+        var catalogID = track.platformSong?.appleMusic?.catalogID ?? ""
+        if rawID.isEmpty && catalogID.isEmpty {
+            let query = artist.isEmpty ? title : "\(title) \(artist)"
+            guard let bundle = try? await AppleMusicAPI.shared.search(keyword: query, limit: 8, offset: 0, credentials: creds),
+                  !bundle.songs.isEmpty else { return nil }
+            let wantTitle = PlaybackTrackMatch.key(title)
+            let best = bundle.songs.first(where: { s in
+                PlaybackTrackMatch.sameTitle(title, s.name)
+                    && (durationSec <= 0 || s.duration <= 0 || abs(s.duration - durationSec) <= 8)
+            }) ?? bundle.songs.first(where: { PlaybackTrackMatch.key($0.name).contains(wantTitle) || wantTitle.contains(PlaybackTrackMatch.key($0.name)) })
+            rawID = best?.appleMusic?.rawID ?? ""
+            catalogID = best?.appleMusic?.catalogID ?? ""
+        }
+        guard !rawID.isEmpty || !catalogID.isEmpty,
+              let parsed = try? await AppleMusicAPI.shared.getLyrics(rawID: rawID, catalogID: catalogID, credentials: creds),
+              !parsed.lrc.isEmpty else { return nil }
+        var payload: [String: Any] = ["lrc": ["lyric": parsed.lrc], "nolyric": false]
+        if !parsed.yrc.isEmpty { payload["yrc"] = ["lyric": parsed.yrc] }
+        return try? PlatformMusicAPI.decode(LyricResponse.self, payload)
     }
 
     static func resolve(for track: Track) async -> LyricResponse? {

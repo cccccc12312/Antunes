@@ -376,6 +376,9 @@ html{font-size:calc(16px * var(--ui-font-scale,1))}*{box-sizing:border-box;-webk
 :root[data-theme=dark] #overlay .sheet.login-sheet{background:rgba(18,22,30,.72)!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.14),0 -8px 32px rgba(0,0,0,.38)}
 .sheet.login-sheet .sheet-header,[data-glass=native] .sheet.login-sheet .sheet-header,[data-glass=frost] .sheet.login-sheet .sheet-header,[data-glass=clear] .sheet.login-sheet .sheet-header,[data-glass=off] .sheet.login-sheet .sheet-header{background:transparent!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
 .login .segmented{background:rgba(255,255,255,.46);border:.5px solid rgba(0,0,0,.06);box-shadow:0 1px 2px #0000000a;padding:3px}
+.login .segmented.login-platforms{overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch;gap:1px}
+.login .segmented.login-platforms::-webkit-scrollbar{display:none}
+.login .segmented.login-platforms button{flex:1 0 auto;white-space:nowrap;padding:7px 7px;font-size:.78rem}
 :root[data-theme=dark] .login .segmented{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.10)}
 .login .segmented button.active{background:rgba(255,255,255,.86);color:var(--ink);box-shadow:0 1px 3px #0000001a}
 :root[data-theme=dark] .login .segmented button.active{background:rgba(255,255,255,.18);color:#fff}
@@ -1269,12 +1272,16 @@ body.chrome-hidden #chrome{display:none}
 :root[data-platform=qishui][data-theme=dark]{--accent:#138548;--accent-deep:#0E6636;--accent-light:#1BA159}
 :root[data-platform=bodian]{--accent:#E5A000;--accent-deep:#C78800;--accent-light:#F5B81D}
 :root[data-platform=bodian][data-theme=dark]{--accent:#F2B705;--accent-deep:#C78800;--accent-light:#FFD038}
-:root[data-platform=qq] svg[data-icon=heartFill],:root[data-platform=kugou] svg[data-icon=heartFill],:root[data-platform=qishui] svg[data-icon=heartFill],:root[data-platform=bodian] svg[data-icon=heartFill]{color:#ff4d6d!important}
-:root:is([data-platform=qq],[data-platform=kugou],[data-platform=qishui],[data-platform=bodian]) .feature:first-child{background:linear-gradient(120deg,var(--accent-light),var(--accent-deep))}
-:root:is([data-platform=qq],[data-platform=kugou],[data-platform=qishui],[data-platform=bodian]) .playlist-play{background:linear-gradient(100deg,var(--accent-light),var(--accent-deep));box-shadow:0 5px 14px color-mix(in srgb,var(--accent) 28%,transparent)}
-:root:is([data-platform=qq],[data-platform=kugou],[data-platform=qishui],[data-platform=bodian]) .playlist-picker-create button{background:var(--accent)}
-:root:is([data-platform=qq],[data-platform=kugou],[data-platform=qishui],[data-platform=bodian]) .message-entry.has-unread::after{background:var(--accent)}
-:root:is([data-platform=qq],[data-platform=kugou],[data-platform=qishui],[data-platform=bodian]) .playlist-vip{color:var(--accent);border-color:var(--accent)}
+:root[data-platform=spotify]{--accent:#1DB954;--accent-deep:#12803A;--accent-light:#4ACB76}
+:root[data-platform=spotify][data-theme=dark]{--accent:#1ED760;--accent-deep:#12803A;--accent-light:#4ACB76}
+:root[data-platform=applemusic]{--accent:#FA2D48;--accent-deep:#B80F2E;--accent-light:#FF5E76}
+:root[data-platform=applemusic][data-theme=dark]{--accent:#FF375F;--accent-deep:#B80F2E;--accent-light:#FF6B84}
+:root[data-platform=qq] svg[data-icon=heartFill],:root[data-platform=kugou] svg[data-icon=heartFill],:root[data-platform=qishui] svg[data-icon=heartFill],:root[data-platform=bodian] svg[data-icon=heartFill],:root[data-platform=spotify] svg[data-icon=heartFill],:root[data-platform=applemusic] svg[data-icon=heartFill]{color:#ff4d6d!important}
+:root:is([data-platform=qq],[data-platform=kugou],[data-platform=qishui],[data-platform=bodian],[data-platform=spotify],[data-platform=applemusic]) .feature:first-child{background:linear-gradient(120deg,var(--accent-light),var(--accent-deep))}
+:root:is([data-platform=qq],[data-platform=kugou],[data-platform=qishui],[data-platform=bodian],[data-platform=spotify],[data-platform=applemusic]) .playlist-play{background:linear-gradient(100deg,var(--accent-light),var(--accent-deep));box-shadow:0 5px 14px color-mix(in srgb,var(--accent) 28%,transparent)}
+:root:is([data-platform=qq],[data-platform=kugou],[data-platform=qishui],[data-platform=bodian],[data-platform=spotify],[data-platform=applemusic]) .playlist-picker-create button{background:var(--accent)}
+:root:is([data-platform=qq],[data-platform=kugou],[data-platform=qishui],[data-platform=bodian],[data-platform=spotify],[data-platform=applemusic]) .message-entry.has-unread::after{background:var(--accent)}
+:root:is([data-platform=qq],[data-platform=kugou],[data-platform=qishui],[data-platform=bodian],[data-platform=spotify],[data-platform=applemusic]) .playlist-vip{color:var(--accent);border-color:var(--accent)}
 
 .playlist-rank{width:26px;flex:none;text-align:center;font-size:.8125rem;font-weight:600;font-variant-numeric:tabular-nums;color:var(--muted)}
 .playlist-rank.top{font-size:.875rem;font-weight:700;color:var(--accent)}
@@ -1455,11 +1462,15 @@ html[data-libwall=on][data-libwall-all=on] #page[data-route=home]>.top-bar:has(.
 :is(.home-feed-head,.home-feed-title,.home-feed-tabs,.search-engine-chips,.hot-tabs,.hot-search,.feature-shelf,.recommendation-list-actions,.cc-platform-tabs)[data-platform=kugou]{--c1:#5AAEFF;--c2:#2C7BE5;--c3:#7B6CF6}
 :is(.home-feed-head,.home-feed-title,.home-feed-tabs,.search-engine-chips,.hot-tabs,.hot-search,.feature-shelf,.recommendation-list-actions,.cc-platform-tabs)[data-platform=qishui]{--c1:#3FD6A2;--c2:#1FA862;--c3:#0E8A55}
 :is(.home-feed-head,.home-feed-title,.home-feed-tabs,.search-engine-chips,.hot-tabs,.hot-search,.feature-shelf,.recommendation-list-actions,.cc-platform-tabs)[data-platform=bodian]{--c1:#FFD75E;--c2:#F5B81D;--c3:#C78800}
+:is(.home-feed-head,.home-feed-title,.home-feed-tabs,.search-engine-chips,.hot-tabs,.hot-search,.feature-shelf,.recommendation-list-actions,.cc-platform-tabs)[data-platform=spotify]{--c1:#4ACB76;--c2:#1DB954;--c3:#12803A}
+:is(.home-feed-head,.home-feed-title,.home-feed-tabs,.search-engine-chips,.hot-tabs,.hot-search,.feature-shelf,.recommendation-list-actions,.cc-platform-tabs)[data-platform=applemusic]{--c1:#FF5E76;--c2:#FA2D48;--c3:#B80F2E}
 :root[data-theme=dark] :is(.home-feed-head,.home-feed-title,.home-feed-tabs,.search-engine-chips,.hot-tabs,.hot-search,.feature-shelf,.recommendation-list-actions,.cc-platform-tabs)[data-platform=netease]{--c1:#F4635A;--c2:#C9271F;--c3:#9E1620}
 :root[data-theme=dark] :is(.home-feed-head,.home-feed-title,.home-feed-tabs,.search-engine-chips,.hot-tabs,.hot-search,.feature-shelf,.recommendation-list-actions,.cc-platform-tabs)[data-platform=qq]{--c1:#46CD7C;--c2:#1F9A57;--c3:#A6C13F}
 :root[data-theme=dark] :is(.home-feed-head,.home-feed-title,.home-feed-tabs,.search-engine-chips,.hot-tabs,.hot-search,.feature-shelf,.recommendation-list-actions,.cc-platform-tabs)[data-platform=kugou]{--c1:#4A9BEF;--c2:#2068CC;--c3:#6558E0}
 :root[data-theme=dark] :is(.home-feed-head,.home-feed-title,.home-feed-tabs,.search-engine-chips,.hot-tabs,.hot-search,.feature-shelf,.recommendation-list-actions,.cc-platform-tabs)[data-platform=qishui]{--c1:#33BE8C;--c2:#17884E;--c3:#0A6E44}
 :root[data-theme=dark] :is(.home-feed-head,.home-feed-title,.home-feed-tabs,.search-engine-chips,.hot-tabs,.hot-search,.feature-shelf,.recommendation-list-actions,.cc-platform-tabs)[data-platform=bodian]{--c1:#FFD038;--c2:#E0A50F;--c3:#A86F00}
+:root[data-theme=dark] :is(.home-feed-head,.home-feed-title,.home-feed-tabs,.search-engine-chips,.hot-tabs,.hot-search,.feature-shelf,.recommendation-list-actions,.cc-platform-tabs)[data-platform=spotify]{--c1:#4ACB76;--c2:#1DB954;--c3:#12803A}
+:root[data-theme=dark] :is(.home-feed-head,.home-feed-title,.home-feed-tabs,.search-engine-chips,.hot-tabs,.hot-search,.feature-shelf,.recommendation-list-actions,.cc-platform-tabs)[data-platform=applemusic]{--c1:#FF5E76;--c2:#FA2D48;--c3:#B80F2E}
 :is(.home-feed-tabs,.search-engine-chips,.hot-tabs,.cc-platform-tabs)>.chip.active{background:var(--c2);color:#fff}
 .feature-shelf[data-platform] .feature:is(.feature-daily,.feature-roaming){background:linear-gradient(135deg,var(--c1),var(--c2) 55%,var(--c3));text-shadow:0 1px 3px #0006}
 .feature-daily{position:relative;isolation:isolate;overflow:hidden}

@@ -28,6 +28,7 @@ public struct KumoneApp: App {
                 .environmentObject(toasts)
                 .tint(Theme.accent)
                 .preferredColorScheme(settings.appearance.colorScheme)
+                .environment(\.locale, settings.resolvedLocale)
                 .frame(minWidth: Theme.Layout.minWindowWidth,
                        minHeight: Theme.Layout.minWindowHeight)
         }
@@ -41,7 +42,7 @@ public struct KumoneApp: App {
             }
 
             CommandMenu("播放") {
-                Button(player.isPlaying ? String(localized: "暂停") : String(localized: "播放")) {
+                Button(player.isPlaying ? String(localized: "暂停", bundle: AppLanguage.bundle) : String(localized: "播放", bundle: AppLanguage.bundle)) {
                     player.togglePlayPause()
                 }
                 .disabled(!player.hasCurrentTrack)
@@ -67,7 +68,7 @@ public struct KumoneApp: App {
 
                 Divider()
 
-                Button(player.currentTrack.map { AccountStore.shared.isLiked($0) ? String(localized: "取消喜欢") : String(localized: "喜欢") } ?? String(localized: "喜欢")) {
+                Button(player.currentTrack.map { AccountStore.shared.isLiked($0) ? String(localized: "取消喜欢", bundle: AppLanguage.bundle) : String(localized: "喜欢", bundle: AppLanguage.bundle) } ?? String(localized: "喜欢", bundle: AppLanguage.bundle)) {
                     if let track = player.currentTrack {
                         Task { await account.toggleLike(track: track) }
                     }
@@ -119,6 +120,7 @@ public struct KumoneApp: App {
                 .environmentObject(settings)
                 .tint(Theme.accent)
                 .preferredColorScheme(settings.appearance.colorScheme)
+                .environment(\.locale, settings.resolvedLocale)
         }
     }
 }

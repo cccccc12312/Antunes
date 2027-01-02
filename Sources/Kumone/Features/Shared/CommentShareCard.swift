@@ -94,7 +94,7 @@ struct CommentShareCard: View {
             .clipShape(Circle())
             .overlay(Circle().strokeBorder(.white.opacity(0.25), lineWidth: 1))
 
-            Text(comment.nickname.isEmpty ? String(localized: "匿名用户") : comment.nickname)
+            Text(comment.nickname.isEmpty ? String(localized: "匿名用户", bundle: AppLanguage.bundle) : comment.nickname)
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.88))
                 .lineLimit(1)
@@ -324,7 +324,7 @@ struct CommentShareSheet: View {
         } catch {
             let status = PHPhotoLibrary.authorizationStatus(for: .addOnly)
             saveState = .failed(status == .denied || status == .restricted
-                ? String(localized: "没有相册权限，请在系统设置中允许 Antunes 添加照片")
+                ? String(localized: "没有相册权限，请在系统设置中允许 Antunes 添加照片", bundle: AppLanguage.bundle)
                 : error.localizedDescription)
         }
     }

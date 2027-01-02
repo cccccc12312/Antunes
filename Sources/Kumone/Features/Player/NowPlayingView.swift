@@ -2100,7 +2100,7 @@ private struct CompactTrackHeader: View {
 
     private var currentPlayModeTitle: String {
         if player.repeatMode == .one { return "单曲循环" }
-        return player.shuffleEnabled ? "随机播放" : "列表循环"
+        return player.shuffleEnabled ? String(localized: "随机播放", bundle: AppLanguage.bundle) : String(localized: "列表循环", bundle: AppLanguage.bundle)
     }
 
     private var currentPlayModeIcon: String {
@@ -3789,7 +3789,7 @@ private struct MinimalTransportControls: View {
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(playbackModeLabel)
+            .accessibilityLabel(Text(playbackModeLabel))
         }
     }
 
@@ -3807,11 +3807,11 @@ private struct MinimalTransportControls: View {
             : .white.opacity(0.88)
     }
 
-    private var playbackModeLabel: LocalizedStringKey {
+    private var playbackModeLabel: String {
         if player.shuffleEnabled { return "随机播放" }
         switch player.repeatMode {
-        case .off, .all: return "列表循环"
-        case .one: return "单曲循环"
+        case .off, .all: return String(localized: "列表循环", bundle: AppLanguage.bundle)
+        case .one: return String(localized: "单曲循环", bundle: AppLanguage.bundle)
         }
     }
 }

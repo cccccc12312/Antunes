@@ -24,6 +24,6 @@ struct OfflinePlaybackAlert: ViewModifier {
     }
 
     private var title: String {
-        player.offlineIssue?.kind == .emptyQueue ? String(localized: "暂无离线歌曲") : String(localized: "歌曲暂不可离线播放")
+        player.offlineIssue?.kind == .emptyQueue ? String(localized: "暂无离线歌曲", bundle: AppLanguage.bundle) : String(localized: "歌曲暂不可离线播放", bundle: AppLanguage.bundle)
     }
 }

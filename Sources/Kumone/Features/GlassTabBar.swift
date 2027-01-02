@@ -34,7 +34,7 @@ struct GlassTabBar: View {
 
     struct Item: Identifiable {
         let tab: IOSTab
-        let title: LocalizedStringKey
+        let title: String
         let icon: String
         var id: IOSTab { tab }
     }
@@ -484,11 +484,11 @@ private struct NativeGlassTabBarRepresentable: UIViewControllerRepresentable {
         @MainActor
         private static func title(for tab: IOSTab) -> String {
             switch tab {
-            case .home: return String(localized: "推荐")
-            case .explore: return AccountStore.shared.activePlatform.isExtraPlatform ? String(localized: "探索") : String(localized: "精选")
-            case .fm: return String(localized: "漫游")
-            case .search: return String(localized: "搜索")
-            case .library: return String(localized: "我的")
+            case .home: return String(localized: "推荐", bundle: AppLanguage.bundle)
+            case .explore: return AccountStore.shared.activePlatform.isExtraPlatform ? String(localized: "探索", bundle: AppLanguage.bundle) : String(localized: "精选", bundle: AppLanguage.bundle)
+            case .fm: return String(localized: "漫游", bundle: AppLanguage.bundle)
+            case .search: return String(localized: "搜索", bundle: AppLanguage.bundle)
+            case .library: return String(localized: "我的", bundle: AppLanguage.bundle)
             }
         }
 

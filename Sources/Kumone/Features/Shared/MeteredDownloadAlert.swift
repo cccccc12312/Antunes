@@ -45,7 +45,7 @@ struct MeteredDownloadAlert: ViewModifier {
 
     private var title: String {
         center.prompt?.constrained == true
-            ? String(localized: "当前已开启低数据模式")
-            : String(localized: "当前正在使用蜂窝网络或个人热点")
+            ? String(localized: "当前已开启低数据模式", bundle: AppLanguage.bundle)
+            : String(localized: "当前正在使用蜂窝网络或个人热点", bundle: AppLanguage.bundle)
     }
 }

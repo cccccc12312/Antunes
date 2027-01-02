@@ -272,6 +272,8 @@ final class ExtraPlatformAuthStore: ObservableObject {
             case .kugou: KugouMusicAuth.shared.logout()
             case .qishui: try? QishuiMusicAPI.shared.logout()
             case .bodian: try? BodianMusicAPI.shared.logout()
+            case .spotify: SpotifyMusicAPI.shared.logout()
+            case .appleMusic: AppleMusicAPI.shared.logout()
             case .netease, .qq: break
             }
             if Theme.activePlatform == currentPlatform {
@@ -301,6 +303,10 @@ final class ExtraPlatformAuthStore: ObservableObject {
             try? QishuiMusicAPI.shared.restore(record.credentials)
         case .bodian:
             try? BodianMusicAPI.shared.restore(record.credentials)
+        case .spotify:
+            try? SpotifyMusicAPI.shared.restore(record.credentials)
+        case .appleMusic:
+            AppleMusicAPI.shared.restore(record.credentials)
         case .netease, .qq:
             break
         }
@@ -315,6 +321,32 @@ final class ExtraPlatformAuthStore: ObservableObject {
             result = await KugouMusicAPI.shared.refreshedProfile(credentials: rec.credentials)
         case .bodian:
             result = await BodianMusicAPI.shared.refreshedProfile(credentials: rec.credentials)
+        case .spotify:
+            result = await SpotifyMusicAPI.shared.refreshedProfile(credentials: rec.credentials)
+        case .appleMusic:
+            let amRes = await AppleMusicAPI.shared.refreshedProfile(credentials: rec.credentials)
+            result = (amRes.nickname, amRes.avatarURL)
+            if let updatedCreds = amRes.updatedCredentials,
+               !Task.isCancelled, id == activeAccountID,
+               let idx = records.firstIndex(where: { $0.id == id }),
+               records[idx].credentials == rec.credentials {
+                var next = records
+                next[idx].credentials = updatedCreds
+                let name = (amRes.nickname ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let avatar = amRes.avatarURL ?? ""
+                let badge = updatedCreds["vipBadge"] ?? ""
+                if !name.isEmpty { next[idx].nickname = name }
+                if !avatar.isEmpty { next[idx].avatarURL = avatar }
+                next[idx].vipBadge = badge
+                if Self.saveRecordsToKeychain(next) {
+                    records = next
+                    publishState()
+                    if let updated = syntheticProfile, AccountStore.shared.profile?.userId == updated.userId {
+                        AccountStore.shared.profile = updated
+                    }
+                }
+                return
+            }
         case .qishui:
             guard let info = try? await QishuiMusicAPI.shared.profile(credentials: rec.credentials),
                   QishuiMusicAPI.string(info["id"]) == rec.userID else { return }
@@ -363,7 +395,7 @@ final class ExtraPlatformAuthStore: ObservableObject {
                 membership = try await QishuiMusicAPI.shared.membership(credentials: rec.credentials)
             case .bodian:
                 membership = try await BodianMusicAPI.shared.membership(credentials: rec.credentials)
-            case .netease, .qq:
+            case .spotify, .appleMusic, .netease, .qq:
                 return
             }
         } catch {
@@ -372,7 +404,7 @@ final class ExtraPlatformAuthStore: ObservableObject {
         guard membership != .unknown,
               let currentIdx = records.firstIndex(where: { $0.id == id }),
               records[currentIdx].credentials == rec.credentials else { return }
-        let badge = membership.rawValue
+        let badge = L(membership.rawValue)
         if records[currentIdx].vipBadge != badge {
             records[currentIdx].vipBadge = badge
             _ = Self.saveRecordsToKeychain(records)
@@ -428,6 +460,13 @@ final class ExtraPlatformAuthStore: ObservableObject {
             return (credentials["user_id"] ?? credentials["userid"] ?? credentials["uid"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         case .bodian:
             return (credentials["userid"] ?? credentials["uid"] ?? "").filter(\.isNumber)
+        case .spotify:
+            return (credentials["userid"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        case .appleMusic:
+            let uid = (credentials["userid"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !uid.isEmpty { return uid }
+            let tok = (credentials["token"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return tok.isEmpty ? "" : String(tok.prefix(40))
         case .netease, .qq:
             return ""
         }
@@ -438,7 +477,9 @@ final class ExtraPlatformAuthStore: ObservableObject {
         case .kugou:
             let vip = Int(credentials["vipType"] ?? credentials["vip_type"] ?? "0") ?? 0
             return vip > 0 ? "VIP" : ""
-        case .qishui, .bodian, .netease, .qq:
+        case .appleMusic:
+            return (credentials["vipBadge"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        case .qishui, .bodian, .spotify, .netease, .qq:
             return ""
         }
     }

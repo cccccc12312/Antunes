@@ -197,7 +197,7 @@ struct SidebarView: View {
                     do {
                         try await MusicAPI.createPlaylist(name: name, isPrivate: false)
                         await account.refreshLibrary()
-                        ToastCenter.shared.show(String(localized: "歌单已创建"))
+                        ToastCenter.shared.show(String(localized: "歌单已创建", bundle: AppLanguage.bundle))
                     } catch {
                         ToastCenter.shared.show(error.localizedDescription)
                     }

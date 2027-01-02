@@ -1932,7 +1932,67 @@ final class QQMusicAuth: ObservableObject {
         return Array(rows.sorted { $0.playedAt > $1.playedAt }.prefix(max(1, limit)).map { RecentPlay(song: $0.song, playedAt: $0.playedAt) })
     }
 
+    private var fmRadarPage = 1
+
+    private func fetchQQPersonalizedFMTracks(scope: String) async -> [Track] {
+        guard let cred = dailyAccountCredentials(for: scope) else { return [] }
+        let key = Self.loginKey(from: cred.cookies)
+        let dev = !key.isEmpty ? (try? await readyCollectionDevice()) : nil
+        let commOverrides: [String: Any] = [
+            "qq": cred.id,
+            "authst": key,
+            "tmeLoginType": Self.loginType(from: cred.cookies),
+        ]
+        let cookieHeader = Self.appCookieHeader(uin: cred.id, cookies: cred.cookies)
+
+        func invoke(module: String, method: String, param: [String: Any]) async -> [String: Any]? {
+            if let dev, !key.isEmpty,
+               let data = try? await collectionRPC(
+                dev: dev, module: module, method: method, param: param,
+                commOverrides: commOverrides, cookieHeader: cookieHeader
+               ) {
+                return data
+            }
+            return await Self.postAppMusicu(module: module, method: method, param: param, uin: cred.id, cookies: cred.cookies)
+        }
+
+        // 1) 官方「雷达漫游」个性化接口（music.recommend.TrackRelationServer.GetRadarSong）
+        let page = fmRadarPage
+        if let radar = await invoke(
+            module: "music.recommend.TrackRelationServer",
+            method: "GetRadarSong",
+            param: ["Page": page, "ReqType": 0, "FavSongs": [], "EntranceSongs": []]
+        ), let vec = radar["VecSongs"] as? [[String: Any]], !vec.isEmpty {
+            let tracks = vec.enumerated().compactMap { idx, row -> Track? in
+                guard let trackObj = row["Track"] as? [String: Any] else { return nil }
+                return decodeQQTrack(trackObj, fallbackIndex: idx)
+            }
+            if !tracks.isEmpty {
+                fmRadarPage = (radar["HasMore"] as? Bool == true && page < 50) ? (page + 1) : 1
+                return tracks
+            }
+        }
+
+        // 2) 官方「猜你喜欢」电台（id=99，music.radioProxy.MbTrackRadioSvr.get_radio_track）
+        if let guess = await invoke(
+            module: "music.radioProxy.MbTrackRadioSvr",
+            method: "get_radio_track",
+            param: ["id": 99, "firstplay": 1, "num": 15]
+        ), let rows = guess["tracks"] as? [[String: Any]], !rows.isEmpty {
+            let tracks = rows.enumerated().compactMap { decodeQQTrack($0.element, fallbackIndex: $0.offset) }
+            if !tracks.isEmpty { return tracks }
+        }
+
+        // 3) 每日 30 首个性化兜底
+        let daily = await fetchOfficialDailyTracks(scope: scope)
+        if !daily.isEmpty { return daily.shuffled() }
+        return []
+    }
+
     func fetchFMTracks() async -> [Track] {
+        let scope = homeAccountUin
+        let personalized = await fetchQQPersonalizedFMTracks(scope: scope)
+        if !personalized.isEmpty { return personalized }
         let topId = ["26", "27", "4", "62"].randomElement() ?? "26"
         let detail = (try? await fetchToplistDetail(topId: topId)) ?? PlaylistDetail(tracks: [], playCount: 0, description: "")
         return Array(detail.tracks.shuffled().prefix(20))
@@ -2101,14 +2161,15 @@ final class QQMusicAuth: ObservableObject {
 
     /// 借源时按所选档位取地址（拿不到才逐级下降）。
     func playbackFromSavedAccount(_ account: SavedPlaybackAccount, track: Track, query: String,
-                                  quality: AudioQuality? = nil) async -> ResolvedAudio? {
+                                  quality: AudioQuality? = nil,
+                                  allowCrossScriptArtist: Bool = false) async -> ResolvedAudio? {
         let tiers = Self.tierPrefixes(for: quality)
         let cookie = Self.buildCookieHeader(account.credentials)
         guard !cookie.isEmpty else { return nil }
         let rows = await searchSongRows(query: query, limit: 10, cookieOverride: cookie) ?? []
         for (index, song) in rows.enumerated() {
             guard let candidate = decodeQQTrack(song, fallbackIndex: index, register: false),
-                  PlaybackTrackMatch.matches(track, candidate),
+                  PlaybackTrackMatch.matches(track, candidate, allowCrossScriptArtist: allowCrossScriptArtist),
                   let mid = (song["mid"] ?? song["songmid"]) as? String, !mid.isEmpty else { continue }
             let file = song["file"] as? [String: Any]
             let variant = (file?["media_mid"] ?? song["strMediaMid"]) as? String ?? mid

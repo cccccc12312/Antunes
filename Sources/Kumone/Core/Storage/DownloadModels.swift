@@ -6,17 +6,17 @@ enum DownloadStatus: String, Codable {
 
     var label: String {
         switch self {
-        case .queued: return String(localized: "排队中")
-        case .resolving: return String(localized: "获取下载地址")
-        case .downloading: return String(localized: "下载中")
-        case .waitingNetwork: return String(localized: "等待可用网络")
-        case .paused: return String(localized: "已暂停")
-        case .waitingAccount: return String(localized: "等待登录原账号")
-        case .verifying: return String(localized: "校验中")
-        case .complete: return String(localized: "已下载")
-        case .failed: return String(localized: "下载失败")
-        case .unavailable: return String(localized: "暂不可下载")
-        case .cancelled: return String(localized: "已取消")
+        case .queued: return String(localized: "排队中", bundle: AppLanguage.bundle)
+        case .resolving: return String(localized: "获取下载地址", bundle: AppLanguage.bundle)
+        case .downloading: return String(localized: "下载中", bundle: AppLanguage.bundle)
+        case .waitingNetwork: return String(localized: "等待可用网络", bundle: AppLanguage.bundle)
+        case .paused: return String(localized: "已暂停", bundle: AppLanguage.bundle)
+        case .waitingAccount: return String(localized: "等待登录原账号", bundle: AppLanguage.bundle)
+        case .verifying: return String(localized: "校验中", bundle: AppLanguage.bundle)
+        case .complete: return String(localized: "已下载", bundle: AppLanguage.bundle)
+        case .failed: return String(localized: "下载失败", bundle: AppLanguage.bundle)
+        case .unavailable: return String(localized: "暂不可下载", bundle: AppLanguage.bundle)
+        case .cancelled: return String(localized: "已取消", bundle: AppLanguage.bundle)
         }
     }
 

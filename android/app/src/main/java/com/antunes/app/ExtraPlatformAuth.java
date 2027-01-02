@@ -24,6 +24,7 @@ import java.security.spec.X509EncodedKeySpec;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -105,6 +106,8 @@ final class ExtraPlatformAuth {
     private final String kgMac;
     private final String kgDev;
     private final String bdDevId;
+    private final SpotifyMusicApi spotifyApi;
+    private final AppleMusicApi appleMusicApi;
 
     static synchronized ExtraPlatformAuth shared(Context context) {
         if (shared == null) shared = new ExtraPlatformAuth(context.getApplicationContext());
@@ -113,6 +116,8 @@ final class ExtraPlatformAuth {
 
     private ExtraPlatformAuth(Context context) {
         appContext = context.getApplicationContext();
+        spotifyApi = new SpotifyMusicApi(appContext);
+        appleMusicApi = new AppleMusicApi(appContext);
         prefs = appContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
         try {
             savedAccounts = new JSONArray(prefs.getString(KEY_ACCOUNTS, "[]"));
@@ -193,7 +198,7 @@ final class ExtraPlatformAuth {
             String platform = row.optString("platform", "");
             JSONObject credentials = row.optJSONObject("credentials");
             if (id.isEmpty() || credentials == null || credentials.length() == 0
-                    || !Compat.listOf("kugou", "qishui", "bodian").contains(platform) || !existing.add(id)) continue;
+                    || !Compat.listOf("kugou", "qishui", "bodian", "spotify", "applemusic").contains(platform) || !existing.add(id)) continue;
             next.put(new JSONObject().put("id", id)
                 .put("platform", platform)
                 .put("userId", row.optString("userId", ""))
@@ -278,6 +283,8 @@ final class ExtraPlatformAuth {
                 out.put("nickname", rec.optString("nickname", ""));
                 out.put("avatarUrl", rec.optString("avatarUrl", ""));
                 out.put("vipBadge", rec.optString("vipBadge", ""));
+                JSONObject recCreds = rec.optJSONObject("credentials");
+                out.put("signature", recCreds != null ? recCreds.optString("signature", "") : "");
             }
         } catch (Exception ignored) {}
         return out;
@@ -647,6 +654,56 @@ final class ExtraPlatformAuth {
             return saveAndActivate("bodian", uid, firstNonEmpty(cookies.get("nickname"), "波点音乐用户"), "", "", creds, otherPlatformCount);
         }
         throw new IOException("不支持的平台：" + platform);
+    }
+
+    JSONObject completeSpotifyLogin(String code, String verifier, String spDc, int otherPlatformCount) throws Exception {
+        JSONObject creds = spotifyApi.completeLogin(code, verifier, spDc);
+        String uid = creds.optString("userid", "");
+        String nick = creds.optString("nickname", "Spotify");
+        String avatar = creds.optString("avatar", "");
+        return saveAndActivate("spotify", uid, nick, avatar, "", creds, otherPlatformCount);
+    }
+
+    private static Map<String, String> credsMap(JSONObject obj) {
+        Map<String, String> m = new HashMap<>();
+        if (obj == null) return m;
+        java.util.Iterator<String> it = obj.keys();
+        while (it.hasNext()) {
+            String k = it.next();
+            m.put(k, obj.optString(k, ""));
+        }
+        return m;
+    }
+
+    JSONObject completeAppleMusicLogin(String token, String cookieHeader, int otherPlatformCount) throws Exception {
+        String cleanToken = token != null ? token.trim() : "";
+        if (cleanToken.isEmpty()) cleanToken = AppleMusicApi.extractMediaUserToken(cookieHeader);
+        if (cleanToken.isEmpty()) {
+            throw new IOException(I18n.t("尚未检测到 Apple Music 登录状态，请重试", "No Apple Music session token detected. Please try again."));
+        }
+        String devToken = appleMusicApi.refreshDevToken(false);
+        Map<String, String> temp = new HashMap<>();
+        temp.put("token", cleanToken);
+        temp.put("dev", devToken);
+        temp.put("cookie", cookieHeader == null ? "" : cookieHeader);
+        JSONObject profile = appleMusicApi.fetchProfile(temp);
+        String uid = profile.optString("userId", cleanToken.length() > 40 ? cleanToken.substring(0, 40) : cleanToken);
+        String nick = profile.optString("nickname", "Apple Music");
+        String avatar = profile.optString("avatarUrl", AppleMusicApi.FALLBACK_AVATAR);
+        String sf = profile.optString("storefront", "cn");
+        String signature = profile.optString("signature", "");
+        String vipBadge = profile.optString("vipBadge", "");
+        JSONObject creds = new JSONObject()
+            .put("userid", uid)
+            .put("token", cleanToken)
+            .put("dev", devToken)
+            .put("cookie", cookieHeader == null ? "" : cookieHeader)
+            .put("storefront", sf)
+            .put("nickname", nick)
+            .put("avatar", avatar)
+            .put("signature", signature)
+            .put("vipBadge", vipBadge);
+        return saveAndActivate("applemusic", uid, nick, avatar, vipBadge, creds, otherPlatformCount);
     }
 
     // MARK: - Kugou Protocol
@@ -1220,6 +1277,12 @@ final class ExtraPlatformAuth {
         JSONObject creds = rec.optJSONObject("credentials");
         if (creds == null) creds = new JSONObject();
 
+        if ("spotify".equals(p)) {
+            return spotifyApi.createPlaylist(trimmed, creds);
+        }
+        if ("applemusic".equals(p)) {
+            return appleMusicApi.createPlaylist(trimmed, credsMap(creds));
+        }
         if ("kugou".equals(p)) {
             String uid = creds.optString("userid", rec.optString("uid", ""));
             String token = creds.optString("token", "");
@@ -1415,6 +1478,32 @@ final class ExtraPlatformAuth {
         String pid = playlist == null ? "" : firstNonEmpty(playlist.optString("rawId"), playlist.optString("id"));
         if (pid.isEmpty()) throw new IOException("歌单标识无效");
 
+        if ("spotify".equals(p)) {
+            List<String> tids = new ArrayList<>();
+            for (int i = 0; i < tracks.length(); i++) {
+                JSONObject t = tracks.optJSONObject(i);
+                if (t == null) continue;
+                String tid = t.optString("spotifyTrackId", "");
+                if (!tid.isEmpty()) tids.add(tid);
+            }
+            if (tids.isEmpty()) throw new IOException("缺少 Spotify 歌曲标识");
+            spotifyApi.updatePlaylistTracks(pid, tids, adding, creds);
+            return new JSONObject().put("ok", true);
+        }
+        if ("applemusic".equals(p)) {
+            if (!adding) throw new IOException(I18n.t("Apple Music 暂不支持从歌单移除歌曲", "Removing tracks from Apple Music playlists is not supported."));
+            List<String> cids = new ArrayList<>();
+            for (int i = 0; i < tracks.length(); i++) {
+                JSONObject t = tracks.optJSONObject(i);
+                if (t == null) continue;
+                String cid = t.optString("appleMusicCatalogId", "");
+                if (cid.isEmpty()) cid = t.optString("appleMusicId", "");
+                if (!cid.isEmpty()) cids.add(cid);
+            }
+            if (cids.isEmpty()) throw new IOException("缺少 Apple Music 歌曲标识");
+            appleMusicApi.addTracksToPlaylist(pid, cids, credsMap(creds));
+            return new JSONObject().put("ok", true);
+        }
         if ("kugou".equals(p)) {
             String uid = creds.optString("userid", rec.optString("uid", ""));
             String token = creds.optString("token", "");
@@ -1613,6 +1702,14 @@ final class ExtraPlatformAuth {
                 out.put("charts", parseBodianBangNew(resp));
             } catch (Exception ignored) {}
             try { populateBodianHomeModules(out, bCreds); } catch (Exception ignored) {}
+        } else if ("spotify".equals(p)) {
+            JSONObject spRec = recordForPlatform(p);
+            JSONObject spCreds = spRec != null ? spRec.optJSONObject("credentials") : null;
+            return spotifyApi.fetchHome(spCreds);
+        } else if ("applemusic".equals(p)) {
+            JSONObject amRec = recordForPlatform(p);
+            JSONObject amCreds = amRec != null ? amRec.optJSONObject("credentials") : null;
+            return appleMusicApi.fetchHome(credsMap(amCreds));
         } else if ("qishui".equals(p)) {
             String qsCookie = qishuiCookieFor(p);
             try { out.put("scenes", fetchQishuiScenes(qsCookie)); } catch (Exception ignored) {}
@@ -1650,6 +1747,21 @@ final class ExtraPlatformAuth {
                 try {
                     JSONObject resp = bodianCall("/api/service/finds/playlist", Collections.emptyMap(), null, "GET", false, creds);
                     playlists = parseBodianFindsPlaylists(resp);
+                } catch (Exception ignored) {}
+            } else if ("spotify".equals(p)) {
+                try { playlists = spotifyApi.fetchRecommendedPlaylists(creds); } catch (Exception ignored) {}
+            } else if ("applemusic".equals(p)) {
+                try {
+                    JSONObject home = appleMusicApi.fetchHome(credsMap(creds));
+                    JSONArray merged = new JSONArray();
+                    JSONArray secs = home.optJSONArray("madeSections");
+                    for (int i = 0; secs != null && i < secs.length(); i++) {
+                        JSONArray pls = secs.optJSONObject(i).optJSONArray("playlists");
+                        for (int j = 0; pls != null && j < pls.length(); j++) merged.put(pls.optJSONObject(j));
+                    }
+                    JSONArray pls = home.optJSONArray("playlists");
+                    for (int i = 0; pls != null && i < pls.length(); i++) merged.put(pls.optJSONObject(i));
+                    playlists = merged;
                 } catch (Exception ignored) {}
             } else if ("qishui".equals(p)) {
                 try {
@@ -1694,6 +1806,21 @@ final class ExtraPlatformAuth {
         out.put("playlists", new JSONArray());
         out.put("more", false);
         boolean isRank = "排行榜".equals(category);
+        if ("spotify".equals(p)) {
+            if (!isRank) {
+                try { out.put("playlists", spotifyApi.fetchRecommendedPlaylists(creds)); } catch (Exception ignored) {}
+            }
+            return out;
+        }
+        if ("applemusic".equals(p)) {
+            if (!isRank) {
+                try {
+                    JSONObject home = appleMusicApi.fetchHome(credsMap(creds));
+                    out.put("playlists", home.optJSONArray("playlists") != null ? home.optJSONArray("playlists") : new JSONArray());
+                } catch (Exception ignored) {}
+            }
+            return out;
+        }
         if ("kugou".equals(p)) {
             if (isRank) {
                 JSONArray charts = new JSONArray();
@@ -2284,6 +2411,12 @@ final class ExtraPlatformAuth {
             JSONObject resp = bodianCall("/api/service/daily/recommend", Collections.emptyMap(), null, "GET", true, creds);
             return parseBodianTracks(resp);
         }
+        if ("spotify".equals(p)) {
+            return spotifyApi.fetchDaily(creds);
+        }
+        if ("applemusic".equals(p)) {
+            return appleMusicApi.fetchDailySongs(credsMap(creds));
+        }
         return new JSONArray();
     }
 
@@ -2291,6 +2424,19 @@ final class ExtraPlatformAuth {
         String p = platform.isEmpty() ? activePlatform() : platform;
         JSONObject creds = credentialsForPlatform(p);
         if ("kugou".equals(p)) {
+            // 优先走酷狗官方个性化私人漫游（/v2/personal_recommend，与 iOS 端一致），失败再回退每日推荐
+            try {
+                Map<String, String> pr = new LinkedHashMap<>();
+                pr.put("action", "play");
+                pr.put("mode", "normal");
+                pr.put("m_type", "1");
+                pr.put("area_code", "1");
+                pr.put("remain_songcnt", "0");
+                pr.put("is_overplay", "0");
+                JSONObject fmResp = kugouRequest("https://persnfm.service.kugou.com", "/v2/personal_recommend", pr, false, creds);
+                JSONArray fmTracks = parseKugouTracks(fmResp);
+                if (fmTracks.length() > 0) return fmTracks;
+            } catch (Exception ignored) {}
             try {
                 Map<String, String> pr = new LinkedHashMap<>();
                 pr.put("page", "1");
@@ -2327,6 +2473,12 @@ final class ExtraPlatformAuth {
                 JSONObject chart = qishuiGet("/luna/pc/charts/7036274230471712007", qishuiChartQuery(), "");
                 return parseQishuiTracks(chart);
             } catch (Exception ignored) {}
+        }
+        if ("spotify".equals(p)) {
+            return spotifyApi.fetchFM(creds);
+        }
+        if ("applemusic".equals(p)) {
+            return appleMusicApi.fetchPersonalFm(credsMap(creds));
         }
         return new JSONArray();
     }
@@ -2949,6 +3101,12 @@ final class ExtraPlatformAuth {
         if (rec == null) return out;
         JSONObject creds = rec.optJSONObject("credentials");
 
+        if ("spotify".equals(p)) {
+            return spotifyApi.fetchLibrary(creds);
+        }
+        if ("applemusic".equals(p)) {
+            return appleMusicApi.fetchLibrary(credsMap(creds));
+        }
         if ("kugou".equals(p)) {
             String uidStr = creds != null ? creds.optString("userid", "") : "";
             String tokenStr = creds != null ? creds.optString("token", "") : "";
@@ -3410,6 +3568,7 @@ final class ExtraPlatformAuth {
         for (int i=0;i<savedAccounts.length();i++) {
             JSONObject row=savedAccounts.getJSONObject(i), auth=row.optJSONObject("credentials");
             String platform=row.optString("platform");
+            if ("spotify".equals(platform) || "applemusic".equals(platform)) continue;
             if (auth != null && (platform.equals("qishui") ? !Compat.isBlank(auth.optString("cookie")) : !Compat.isBlank(auth.optString("token"))))
                 result.add(new PlaybackSources.Account(platform,row.getString("id"),
                     PlaybackSources.memberBadge(row.optString("vipBadge")),new JSONObject(auth.toString())));
@@ -3448,6 +3607,20 @@ final class ExtraPlatformAuth {
         out.put("artists", new JSONArray());
         if (query == null || query.trim().isEmpty()) return out;
 
+        if ("spotify".equals(p)) {
+            JSONObject creds = account != null ? account.credentials() : credentialsForPlatform("spotify");
+            return spotifyApi.search(query, type, limit, creds);
+        }
+        if ("applemusic".equals(p)) {
+            JSONObject creds = account != null ? account.credentials() : credentialsForPlatform("applemusic");
+            JSONObject bundle = appleMusicApi.search(query, limit, 0, credsMap(creds));
+            JSONObject result = new JSONObject();
+            if (type == 10) result.put("albums", bundle.optJSONArray("albums"));
+            else if (type == 100) result.put("artists", bundle.optJSONArray("artists"));
+            else if (type == 1000) result.put("playlists", bundle.optJSONArray("playlists"));
+            else result.put("songs", bundle.optJSONArray("songs"));
+            return new JSONObject().put("result", result);
+        }
         if ("kugou".equals(p)) {
             String kw = query.trim();
             int ps = Math.max(10, limit);
@@ -3590,6 +3763,16 @@ final class ExtraPlatformAuth {
     // Public artist/album pages: never interpret provider IDs as NetEase IDs.
     JSONArray entityTracks(String platform, String kind, String id) throws Exception {
         boolean album = "album".equals(kind);
+        if ("spotify".equals(platform)) {
+            JSONObject creds = credentialsForPlatform("spotify");
+            return album ? spotifyApi.fetchAlbumDetail(id, creds).optJSONArray("tracks")
+                : spotifyApi.fetchArtistDetail(id, creds).optJSONArray("tracks");
+        }
+        if ("applemusic".equals(platform)) {
+            Map<String, String> creds = credsMap(credentialsForPlatform("applemusic"));
+            return album ? appleMusicApi.fetchAlbumDetail(id, creds).optJSONArray("tracks")
+                : appleMusicApi.fetchArtistDetail(id, creds).optJSONArray("tracks");
+        }
         if ((!album && !"artist".equals(kind)) || !id.matches("[0-9]{1,24}"))
             throw new IOException("歌手或专辑编号无效");
         if ("qishui".equals(platform)) {
@@ -3694,6 +3877,12 @@ final class ExtraPlatformAuth {
     }
 
     JSONArray artistAlbums(String platform, String id, String name) throws Exception {
+        if ("spotify".equals(platform)) {
+            return spotifyApi.fetchArtistAlbums(id, 30, 0, credentialsForPlatform("spotify"));
+        }
+        if ("applemusic".equals(platform)) {
+            return appleMusicApi.fetchArtistDetail(id, credsMap(credentialsForPlatform("applemusic"))).optJSONArray("albums");
+        }
         if ("qishui".equals(platform)) {
             if (id == null || !id.matches("[0-9]{1,24}")) return new JSONArray();
             JSONArray out = new JSONArray();
@@ -3923,6 +4112,32 @@ final class ExtraPlatformAuth {
         out.put("tracks", new JSONArray());
         JSONObject creds = rec != null ? rec.optJSONObject("credentials") : null;
 
+        if ("spotify".equals(p)) {
+            JSONObject detail = spotifyApi.fetchPlaylistDetail(id, creds);
+            JSONObject pl = detail.optJSONObject("playlist");
+            if (pl != null) {
+                out.put("id", pl.optString("id", id));
+                out.put("name", pl.optString("name", "Spotify"));
+                out.put("coverUrl", pl.optString("coverUrl", ""));
+                out.put("description", pl.optString("description", ""));
+                out.put("owned", pl.optBoolean("owned", false));
+            }
+            out.put("tracks", detail.optJSONArray("tracks") != null ? detail.optJSONArray("tracks") : new JSONArray());
+            return out;
+        }
+        if ("applemusic".equals(p)) {
+            JSONObject detail = appleMusicApi.fetchPlaylistDetail(id, credsMap(creds));
+            JSONObject pl = detail.optJSONObject("playlist");
+            if (pl != null) {
+                out.put("id", pl.optString("id", id));
+                out.put("name", pl.optString("name", "Apple Music"));
+                out.put("coverUrl", pl.optString("coverUrl", ""));
+                out.put("description", pl.optString("description", ""));
+                out.put("owned", pl.optBoolean("owned", false));
+            }
+            out.put("tracks", detail.optJSONArray("tracks") != null ? detail.optJSONArray("tracks") : new JSONArray());
+            return out;
+        }
         if ("kugou".equals(p)) {
             JSONArray tracks = new JSONArray();
             String rankId = id.startsWith("rank:") ? id.substring(5) : id;
@@ -4223,12 +4438,20 @@ final class ExtraPlatformAuth {
             try { JSONObject r = matchBodianFallbackLyric(title, artist, durSec); if (hasUsableLyricJson(r)) { r.put("matchedSource", "bodian"); return r; } } catch (Exception ignored) {}
             return empty;
         }
+        if ("spotify".equals(src)) {
+            try { JSONObject r = matchSpotifyFallbackLyric(track, title, artist, durSec); if (hasUsableLyricJson(r)) { r.put("matchedSource", "spotify"); return r; } } catch (Exception ignored) {}
+            return empty;
+        }
+        if ("applemusic".equals(src)) {
+            try { JSONObject r = matchAppleMusicFallbackLyric(track, title, artist, durSec); if (hasUsableLyricJson(r)) { r.put("matchedSource", "applemusic"); return r; } } catch (Exception ignored) {}
+            return empty;
+        }
         if ("lrclib".equals(src)) {
             try { JSONObject r = matchLrclibFallbackLyric(title, artist, durSec); if (hasUsableLyricJson(r)) { r.put("matchedSource", "lrclib"); return r; } } catch (Exception ignored) {}
             return empty;
         }
 
-        // auto: 依次在五个可选歌词来源中分别配对，命中后带上 matchedSource 供前端自动切换并记忆
+        // auto: 依次在可选歌词来源中分别配对，命中后带上 matchedSource 供前端自动切换并记忆
         try {
             JSONObject ne = matchNeteaseFallbackLyric(title, artist, durSec, excludeId);
             if (hasUsableLyricJson(ne)) { ne.put("matchedSource", "netease"); return ne; }
@@ -4250,11 +4473,78 @@ final class ExtraPlatformAuth {
         } catch (Exception ignored) {}
 
         try {
+            JSONObject am = matchAppleMusicFallbackLyric(track, title, artist, durSec);
+            if (hasUsableLyricJson(am)) { am.put("matchedSource", "applemusic"); return am; }
+        } catch (Exception ignored) {}
+
+        try {
+            JSONObject sp = matchSpotifyFallbackLyric(track, title, artist, durSec);
+            if (hasUsableLyricJson(sp)) { sp.put("matchedSource", "spotify"); return sp; }
+        } catch (Exception ignored) {}
+
+        try {
             JSONObject lrc = matchLrclibFallbackLyric(title, artist, durSec);
             if (hasUsableLyricJson(lrc)) { lrc.put("matchedSource", "lrclib"); return lrc; }
         } catch (Exception ignored) {}
 
         return empty;
+    }
+
+    private JSONObject matchSpotifyFallbackLyric(JSONObject track, String title, String artist, double durSec) throws Exception {
+        JSONObject creds = credentialsForPlatform("spotify");
+        if (creds == null || creds.length() == 0) return null;
+        String tid = track != null ? track.optString("spotifyTrackId", "") : "";
+        if (tid.isEmpty()) {
+            String kw = artist.isEmpty() ? title : (title + " " + artist);
+            JSONObject search = spotifyApi.search(kw, 1, 8, creds);
+            JSONObject res = search != null ? search.optJSONObject("result") : null;
+            JSONArray songs = res != null ? res.optJSONArray("songs") : null;
+            if (songs == null || songs.length() == 0) return null;
+            for (int i = 0; i < songs.length(); i++) {
+                JSONObject s = songs.optJSONObject(i);
+                if (s == null) continue;
+                double sDur = s.optLong("duration", s.optLong("dt", 0L)) / 1000.0;
+                if (durSec <= 0 || sDur <= 0 || Math.abs(sDur - durSec) <= 8.0) {
+                    tid = s.optString("spotifyTrackId", "");
+                    if (!tid.isEmpty()) break;
+                }
+            }
+            if (tid.isEmpty() && songs.optJSONObject(0) != null) {
+                tid = songs.optJSONObject(0).optString("spotifyTrackId", "");
+            }
+        }
+        if (tid.isEmpty()) return null;
+        return spotifyApi.fetchLyrics(tid, creds);
+    }
+
+    private JSONObject matchAppleMusicFallbackLyric(JSONObject track, String title, String artist, double durSec) throws Exception {
+        JSONObject credsObj = credentialsForPlatform("applemusic");
+        if (credsObj == null || credsObj.length() == 0) return null;
+        Map<String, String> creds = credsMap(credsObj);
+        String rawId = track != null ? track.optString("appleMusicId", "") : "";
+        String catId = track != null ? track.optString("appleMusicCatalogId", "") : "";
+        if (rawId.isEmpty() && catId.isEmpty()) {
+            String kw = artist.isEmpty() ? title : (title + " " + artist);
+            JSONObject bundle = appleMusicApi.search(kw, 8, 0, creds);
+            JSONArray songs = bundle != null ? bundle.optJSONArray("songs") : null;
+            if (songs == null || songs.length() == 0) return null;
+            for (int i = 0; i < songs.length(); i++) {
+                JSONObject s = songs.optJSONObject(i);
+                if (s == null) continue;
+                double sDur = s.optLong("duration", s.optLong("dt", 0L)) / 1000.0;
+                if (durSec <= 0 || sDur <= 0 || Math.abs(sDur - durSec) <= 8.0) {
+                    rawId = s.optString("appleMusicId", "");
+                    catId = s.optString("appleMusicCatalogId", "");
+                    if (!rawId.isEmpty() || !catId.isEmpty()) break;
+                }
+            }
+            if (rawId.isEmpty() && catId.isEmpty() && songs.optJSONObject(0) != null) {
+                rawId = songs.optJSONObject(0).optString("appleMusicId", "");
+                catId = songs.optJSONObject(0).optString("appleMusicCatalogId", "");
+            }
+        }
+        if (rawId.isEmpty() && catId.isEmpty()) return null;
+        return appleMusicApi.fetchLyrics(rawId, catId, creds);
     }
 
     private JSONObject matchBodianFallbackLyric(String title, String artist, double durSec) throws Exception {
@@ -4900,6 +5190,12 @@ final class ExtraPlatformAuth {
         String p = account != null ? account.platform() : track != null && !track.optString("platform").isEmpty() ? track.optString("platform") : activePlatform();
         JSONObject creds = account != null ? account.credentials() : credentialsForPlatform(p);
 
+        if ("spotify".equals(p)) {
+            throw new IOException(I18n.t("Spotify 不提供官方音源，请启用其他平台或自定义音源", "Spotify has no official audio stream. Enable another platform or a custom source."));
+        }
+        if ("applemusic".equals(p)) {
+            throw new IOException(I18n.t("Apple Music 不提供官方音源，请启用其他平台或自定义音源", "Apple Music has no official audio stream. Enable another platform or a custom source."));
+        }
         if ("kugou".equals(p) && track != null) {
             String hash = track.optString("kugouHash", "");
             if (hash.isEmpty()) throw new IOException("缺少酷狗歌曲 Hash，无法播放");
@@ -6289,6 +6585,8 @@ final class ExtraPlatformAuth {
         if ("kugou".equals(platform)) return "kg";
         if ("qishui".equals(platform)) return "qs";
         if ("bodian".equals(platform)) return "bd";
+        if ("spotify".equals(platform)) return "sp";
+        if ("applemusic".equals(platform)) return "am";
         return "";
     }
 
@@ -6296,6 +6594,8 @@ final class ExtraPlatformAuth {
         if ("kugou".equals(platform)) return "酷狗音乐";
         if ("qishui".equals(platform)) return "汽水音乐";
         if ("bodian".equals(platform)) return "波点音乐";
+        if ("spotify".equals(platform)) return "Spotify";
+        if ("applemusic".equals(platform)) return "Apple Music";
         if ("qq".equals(platform)) return "QQ 音乐";
         return "网易云音乐";
     }

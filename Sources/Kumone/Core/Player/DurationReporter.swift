@@ -27,7 +27,7 @@ final class DurationReporter {
         let pending = DurationReporterStorage.pendingSeconds(for: platform)
         let lastDate = DurationReporterStorage.lastReportedAt(for: platform)
         if pending > 0 {
-            let pendingText = "待补报 \(Self.formatDuration(pending))"
+            let pendingText = String(localized: "待补报 \(Self.formatDuration(pending))", bundle: AppLanguage.bundle)
             if seconds > 0 {
                 return "\(Self.formatDuration(seconds)) · \(pendingText)"
             }
@@ -43,7 +43,7 @@ final class DurationReporter {
         if let lastDate {
             return Self.formatPastDate(lastDate)
         }
-        return String(localized: "未上报")
+        return String(localized: "未上报", bundle: AppLanguage.bundle)
     }
 
     struct ManualRefreshSummary: Sendable {
@@ -86,12 +86,12 @@ final class DurationReporter {
         let minutes = (totalSeconds % 3600) / 60
         let secs = totalSeconds % 60
         if hours > 0 {
-            return minutes > 0 ? "\(hours)小时\(minutes)分" : "\(hours)小时"
+            return minutes > 0 ? String(localized: "\(hours)小时\(minutes)分", bundle: AppLanguage.bundle) : String(localized: "\(hours)小时", bundle: AppLanguage.bundle)
         }
         if minutes > 0 {
-            return secs > 0 ? "\(minutes)分\(secs)秒" : "\(minutes)分"
+            return secs > 0 ? String(localized: "\(minutes)分\(secs)秒", bundle: AppLanguage.bundle) : String(localized: "\(minutes)分", bundle: AppLanguage.bundle)
         }
-        return "\(secs)秒"
+        return String(localized: "\(secs)秒", bundle: AppLanguage.bundle)
     }
 
     private static func formatClock(_ date: Date) -> String {
@@ -107,7 +107,7 @@ final class DurationReporter {
             return formatClock(date)
         }
         if calendar.isDateInYesterday(date) {
-            return "昨日 \(formatClock(date))"
+            return String(localized: "昨日 \(formatClock(date))", bundle: AppLanguage.bundle)
         }
         let formatter = DateFormatter()
         formatter.dateFormat = "MM/dd HH:mm"
@@ -212,7 +212,7 @@ final class DurationReporter {
                 self.qishuiTrackID = ""
                 self.kugouHash = hash
                 self.kugouMixSongID = mixID
-            case .bodian:
+            case .bodian, .spotify, .appleMusic:
                 return nil
             }
         }

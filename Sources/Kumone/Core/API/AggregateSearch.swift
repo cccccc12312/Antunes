@@ -308,7 +308,7 @@ enum AggregateSearchEngine {
             case .playlists: batch.qqPlaylists = await qq.searchPlaylists(query: query, limit: limit)
             default: break
             }
-        case .kugou, .qishui, .bodian:
+        case .kugou, .qishui, .bodian, .spotify, .appleMusic:
             if let res = try? await ExtraPlatformRouter.shared.search(query, type: kind, limit: limit, offset: 0, platform: platform) {
                 batch.songs = res.songs ?? []
                 batch.artists = res.artists ?? []

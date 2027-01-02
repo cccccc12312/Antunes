@@ -33,10 +33,10 @@ struct TrackDownloadButton: View {
         return isVisible || isFocused || status != nil || isSubmitting || isDownloaded
     }
     private var title: String {
-        if isActive || isSubmitting { return String(localized: "停止下载") }
-        if canResume { return String(localized: "继续下载") }
-        if isDownloaded { return String(localized: "移除下载") }
-        return String(localized: "下载")
+        if isActive || isSubmitting { return String(localized: "停止下载", bundle: AppLanguage.bundle) }
+        if canResume { return String(localized: "继续下载", bundle: AppLanguage.bundle) }
+        if isDownloaded { return String(localized: "移除下载", bundle: AppLanguage.bundle) }
+        return String(localized: "下载", bundle: AppLanguage.bundle)
     }
     var body: some View {
         Button(action: activate) {
@@ -116,7 +116,7 @@ struct TrackDownloadButton: View {
             guard downloads.accountScope == scope else { return }
             let succeeded = await downloads.deleteLocalAudio(trackIDs: [track.id])
             guard downloads.accountScope == scope else { return }
-            if !succeeded { ToastCenter.shared.show(String(localized: "部分下载未能移除，请重试")) }
+            if !succeeded { ToastCenter.shared.show(String(localized: "部分下载未能移除，请重试", bundle: AppLanguage.bundle)) }
         }
     }
 }

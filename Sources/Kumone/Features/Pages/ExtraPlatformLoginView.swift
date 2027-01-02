@@ -28,6 +28,8 @@ struct ExtraPlatformLoginView: View {
     @State private var smsMessage: String?
     @State private var smsError: String?
     @State private var cooldownTask: Task<Void, Never>?
+    @State private var showingSpotifyWeb = false
+    @State private var showingAppleMusicWeb = false
 
     @StateObject private var qishuiAuth = QishuiMusicAPI(diagnostics: true)
 
@@ -37,29 +39,97 @@ struct ExtraPlatformLoginView: View {
 
     var body: some View {
         VStack(spacing: 16) {
-            if supportsSms {
-                Picker("", selection: $mode) {
-                    ForEach(Mode.allCases) { item in
-                        Text(item.rawValue).tag(item)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 210)
-                .disabled(isSaving || smsLoggingIn)
-            }
-
-            if supportsSms && mode == .sms {
-                smsPanel
+            if platform == .spotify {
+                spotifyPanel
+            } else if platform == .appleMusic {
+                appleMusicPanel
             } else {
-                qrPanel
+                if supportsSms {
+                    Picker("", selection: $mode) {
+                        ForEach(Mode.allCases) { item in
+                            Text(LocalizedStringKey(item.rawValue)).tag(item)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 210)
+                    .disabled(isSaving || smsLoggingIn)
+                }
+
+                if supportsSms && mode == .sms {
+                    smsPanel
+                } else {
+                    qrPanel
+                }
             }
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 12)
         .task(id: "\(platform.rawValue)-\(mode.rawValue)-\(refreshToken.uuidString)") {
-            guard mode == .qr || !supportsSms else { return }
+            guard platform != .spotify, platform != .appleMusic, mode == .qr || !supportsSms else { return }
             await runLogin()
+        }
+        .sheet(isPresented: $showingSpotifyWeb) {
+            SpotifyWebLoginSheet(
+                onComplete: { result in
+                    showingSpotifyWeb = false
+                    switch result {
+                    case .success(let info):
+                        Task {
+                            isSaving = true
+                            status = L("正在保存 Spotify 登录状态…")
+                            do {
+                                try await ExtraPlatformAuthStore.shared.saveAndActivate(
+                                    platform: .spotify,
+                                    credentials: info.credentials,
+                                    nickname: info.nickname,
+                                    avatarURL: info.avatarURL
+                                )
+                                onSuccess()
+                            } catch {
+                                status = error.localizedDescription
+                            }
+                            isSaving = false
+                        }
+                    case .failure(let error):
+                        status = error.localizedDescription
+                    }
+                },
+                onCancel: {
+                    showingSpotifyWeb = false
+                }
+            )
+        }
+        .sheet(isPresented: $showingAppleMusicWeb) {
+            AppleMusicWebLoginSheet(
+                onComplete: { result in
+                    showingAppleMusicWeb = false
+                    switch result {
+                    case .success(let info):
+                        Task {
+                            isSaving = true
+                            status = L("正在保存 Apple Music 登录状态…")
+                            do {
+                                try await ExtraPlatformAuthStore.shared.saveAndActivate(
+                                    platform: .appleMusic,
+                                    credentials: info.credentials,
+                                    nickname: info.nickname,
+                                    avatarURL: info.avatarURL
+                                )
+                                onSuccess()
+                            } catch {
+                                status = error.localizedDescription
+                            }
+                            isSaving = false
+                        }
+                    case .failure(let error):
+                        status = error.localizedDescription
+                    }
+                },
+                onCancel: {
+                    showingAppleMusicWeb = false
+                }
+            )
         }
         .onChange(of: platform) { _ in
             mode = .qr
@@ -88,6 +158,90 @@ struct ExtraPlatformLoginView: View {
                 QishuiSecurityVerificationSheet(webView: web, onCancel: { qishuiAuth.cancelVerification() })
             }
         }
+    }
+
+    private var spotifyPanel: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "waveform.circle.fill")
+                .font(.system(size: 46))
+                .foregroundStyle(Color(red: 29 / 255, green: 185 / 255, blue: 84 / 255))
+
+            Text("登录 Spotify 同步歌单、推荐、收藏与歌词")
+                .font(.subheadline.weight(.medium))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+
+            Text("不提供 Spotify 官方音源：播放时将自动在其他已登录平台或自定义音源中匹配同一首歌。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+
+            if !status.isEmpty && status != "正在获取二维码…" {
+                Text(status)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+            }
+
+            Button {
+                showingSpotifyWeb = true
+            } label: {
+                if isSaving {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Text("打开 Spotify 登录页")
+                        .font(.subheadline.weight(.semibold))
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Color(red: 29 / 255, green: 185 / 255, blue: 84 / 255))
+            .disabled(isSaving)
+        }
+        .padding(.vertical, 12)
+    }
+
+    private var appleMusicPanel: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "music.note.circle.fill")
+                .font(.system(size: 46))
+                .foregroundStyle(Color(red: 250 / 255, green: 45 / 255, blue: 72 / 255))
+
+            Text("登录 Apple Music 同步资料库、歌单、推荐与逐字歌词")
+                .font(.subheadline.weight(.medium))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+
+            Text("不提供 Apple Music 官方音源：播放时将自动在其他已登录平台或自定义音源中匹配同一首歌。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+
+            if !status.isEmpty && status != "正在获取二维码…" {
+                Text(status)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+            }
+
+            Button {
+                showingAppleMusicWeb = true
+            } label: {
+                if isSaving {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Text("打开 Apple Music 登录页")
+                        .font(.subheadline.weight(.semibold))
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Color(red: 250 / 255, green: 45 / 255, blue: 72 / 255))
+            .disabled(isSaving)
+        }
+        .padding(.vertical, 12)
     }
 
     private var qrPanel: some View {

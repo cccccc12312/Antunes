@@ -10,6 +10,8 @@ enum HomeFeedBlock: String, CaseIterable, Identifiable, Hashable {
     case kugou
     case qishui
     case bodian
+    case spotify
+    case appleMusic = "applemusic"
 
     var id: String { rawValue }
 
@@ -17,7 +19,7 @@ enum HomeFeedBlock: String, CaseIterable, Identifiable, Hashable {
     static let orderKey = "homeFeedOrder"
 
     /// 默认顺序，也是补齐缺失项时的追加顺序。
-    static let defaultOrder = "netease,qq,kugou,qishui,bodian"
+    static let defaultOrder = "netease,qq,kugou,qishui,bodian,spotify,applemusic"
 
     var platform: MusicPlatform {
         switch self {
@@ -26,6 +28,8 @@ enum HomeFeedBlock: String, CaseIterable, Identifiable, Hashable {
         case .kugou: return .kugou
         case .qishui: return .qishui
         case .bodian: return .bodian
+        case .spotify: return .spotify
+        case .appleMusic: return .appleMusic
         }
     }
 
@@ -132,9 +136,9 @@ enum HomeFeedGrouping: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .fullScreen: "全屏分组"
-        case .ungrouped: "不分组"
-        case .horizontal: "横屏分组"
+        case .fullScreen: String(localized: "全屏分组", bundle: AppLanguage.bundle)
+        case .ungrouped: String(localized: "不分组", bundle: AppLanguage.bundle)
+        case .horizontal: String(localized: "横屏分组", bundle: AppLanguage.bundle)
         }
     }
 

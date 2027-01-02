@@ -149,7 +149,7 @@ struct ConversationView: View {
                 EmptyStateView(icon: "bubble.left", title: "账号已变更，请返回私信列表")
             }
         }
-        .navigationTitle(ownsConversation ? nickname : String(localized: "私信"))
+        .navigationTitle(ownsConversation ? nickname : String(localized: "私信", bundle: AppLanguage.bundle))
         .compatInlineNavigationTitle()
         .task(id: currentAccount) {
             guard !Task.isCancelled, currentAccount == account.authenticatedAccountID else { return }

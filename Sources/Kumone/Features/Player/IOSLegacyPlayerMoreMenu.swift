@@ -86,7 +86,7 @@ struct IOSLegacyPlayerMoreMenuButton: UIViewRepresentable {
             // 1. 评论 / 播放来源 / 歌词来源
             var topGroup: [UIMenuElement] = []
             if SongCommentsMenuButton.isAvailable(for: track) {
-                topGroup.append(UIAction(title: "查看评论", image: UIImage(systemName: "text.bubble")) { _ in
+                topGroup.append(UIAction(title: String(localized: "查看评论", bundle: AppLanguage.bundle), image: UIImage(systemName: "text.bubble")) { _ in
                     c.onComments()
                 })
             }
@@ -111,7 +111,7 @@ struct IOSLegacyPlayerMoreMenuButton: UIViewRepresentable {
                     onAirPlay()
                 })
             }
-            playlistGroup.append(UIAction(title: "加入歌单…", image: UIImage(systemName: "music.note.list")) { _ in
+            playlistGroup.append(UIAction(title: String(localized: "加入歌单…", bundle: AppLanguage.bundle), image: UIImage(systemName: "music.note.list")) { _ in
                 c.onAddToPlaylist()
             })
             sections.append(UIMenu(options: .displayInline, children: playlistGroup))
@@ -119,7 +119,7 @@ struct IOSLegacyPlayerMoreMenuButton: UIViewRepresentable {
             // 4. 音效 / 播放模式 / 睡眠定时
             var bottomGroup: [UIMenuElement] = []
             if let onSoundEffects = c.onSoundEffects {
-                bottomGroup.append(UIAction(title: "音效", image: UIImage(systemName: "waveform")) { _ in
+                bottomGroup.append(UIAction(title: String(localized: "音效", bundle: AppLanguage.bundle), image: UIImage(systemName: "waveform")) { _ in
                     onSoundEffects()
                 })
             }
@@ -154,10 +154,10 @@ struct IOSLegacyPlayerMoreMenuButton: UIViewRepresentable {
                     guard playbackSources.mode != mode else { return }
                     playbackSources.setMode(mode)
                     player.reloadCurrentTrackForSourceChange()
-                    ToastCenter.shared.show("播放来源已切换为：\(mode.title)")
+                    ToastCenter.shared.show(String(localized: "播放来源已切换为：\(mode.title)", bundle: AppLanguage.bundle))
                 }
             }
-            return UIMenu(title: "播放来源", image: UIImage(systemName: "antenna.radiowaves.left.and.right"), children: items)
+            return UIMenu(title: String(localized: "播放来源", bundle: AppLanguage.bundle), image: UIImage(systemName: "antenna.radiowaves.left.and.right"), children: items)
         }
 
         private func buildLyricsSourceMenu(player: PlayerService, track: Track) -> UIMenu {
@@ -170,7 +170,7 @@ struct IOSLegacyPlayerMoreMenuButton: UIViewRepresentable {
                     player.selectLyricsSource(source, for: track)
                 }
             }
-            return UIMenu(title: "歌词来源", image: UIImage(systemName: "text.quote"), children: items)
+            return UIMenu(title: String(localized: "歌词来源", bundle: AppLanguage.bundle), image: UIImage(systemName: "text.quote"), children: items)
         }
 
         private func buildBeautifyMenu(
@@ -181,35 +181,35 @@ struct IOSLegacyPlayerMoreMenuButton: UIViewRepresentable {
             onBottomActions: (() -> Void)?
         ) -> UIMenu {
             var items: [UIMenuElement] = [
-                UIAction(title: "歌词显示", image: UIImage(systemName: "textformat.size")) { _ in onLyricSize() }
+                UIAction(title: String(localized: "歌词显示", bundle: AppLanguage.bundle), image: UIImage(systemName: "textformat.size")) { _ in onLyricSize() }
             ]
             if showsBottomActions, let onBottomActions {
-                items.append(UIAction(title: "底部常用功能", image: UIImage(systemName: "slider.horizontal.3")) { _ in
+                items.append(UIAction(title: String(localized: "底部常用功能", bundle: AppLanguage.bundle), image: UIImage(systemName: "slider.horizontal.3")) { _ in
                     onBottomActions()
                 })
             }
             items.append(UIAction(
-                title: "Apple Music 播放器",
+                title: String(localized: "Apple Music 播放器", bundle: AppLanguage.bundle),
                 image: UIImage(systemName: "music.note"),
                 state: settings.appleMusicPlayerEnabled ? .on : .off
             ) { _ in
                 settings.appleMusicPlayerEnabled.toggle()
             })
             items.append(UIAction(
-                title: "背景流光",
+                title: String(localized: "背景流光", bundle: AppLanguage.bundle),
                 image: UIImage(systemName: "sparkles"),
                 state: artworkFlow.wrappedValue ? .on : .off
             ) { _ in
                 artworkFlow.wrappedValue.toggle()
             })
             items.append(UIAction(
-                title: "播放时收起操控栏",
+                title: String(localized: "播放时收起操控栏", bundle: AppLanguage.bundle),
                 image: UIImage(systemName: "rectangle.compress.vertical"),
                 state: settings.hideTransportWhilePlaying ? .on : .off
             ) { _ in
                 settings.hideTransportWhilePlaying.toggle()
             })
-            return UIMenu(title: "美化", image: UIImage(systemName: "sparkles"), children: items)
+            return UIMenu(title: String(localized: "美化", bundle: AppLanguage.bundle), image: UIImage(systemName: "sparkles"), children: items)
         }
 
         private func buildDownloadActions(
@@ -221,30 +221,30 @@ struct IOSLegacyPlayerMoreMenuButton: UIViewRepresentable {
             let downloads = DownloadManager.shared
             let job = downloads.trackState(for: track.id).value.menuJob
             if let job, job.status == .complete {
-                return [UIAction(title: "移除下载", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
+                return [UIAction(title: String(localized: "移除下载", bundle: AppLanguage.bundle), image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
                     Task { await downloads.deleteLocalAudio(trackID: track.id) }
                 }]
             }
             if let job, [.queued, .resolving, .downloading, .verifying, .waitingNetwork].contains(job.status) {
                 var items: [UIMenuElement] = []
                 if job.status != .verifying {
-                    items.append(UIAction(title: "暂停下载", image: UIImage(systemName: "pause")) { _ in
+                    items.append(UIAction(title: String(localized: "暂停下载", bundle: AppLanguage.bundle), image: UIImage(systemName: "pause")) { _ in
                         Task { await downloads.pause(job.id) }
                     })
                 }
-                items.append(UIAction(title: "取消下载", image: UIImage(systemName: "xmark"), attributes: .destructive) { _ in
+                items.append(UIAction(title: String(localized: "取消下载", bundle: AppLanguage.bundle), image: UIImage(systemName: "xmark"), attributes: .destructive) { _ in
                     Task { await downloads.cancel(job.id) }
                 })
                 return items
             }
             if let job, job.status.canResume {
-                return [UIAction(title: "继续下载", image: UIImage(systemName: "play")) { _ in
+                return [UIAction(title: String(localized: "继续下载", bundle: AppLanguage.bundle), image: UIImage(systemName: "play")) { _ in
                     MeteredDownloadCenter.shared.request(bulk: false, count: 1, network: downloads.network) { metered in
                         Task { await downloads.resume(job.id, allowsMetered: metered) }
                     }
                 }]
             }
-            return [UIAction(title: "下载", image: UIImage(systemName: "arrow.down.circle")) { _ in
+            return [UIAction(title: String(localized: "下载", bundle: AppLanguage.bundle), image: UIImage(systemName: "arrow.down.circle")) { _ in
                 guard account.canDownload else { onOpenLogin(); return }
                 if downloads.accountScope == nil, let scope = account.offlineScope {
                     downloads.activate(accountScope: scope)
@@ -259,19 +259,19 @@ struct IOSLegacyPlayerMoreMenuButton: UIViewRepresentable {
             let title: String
             let icon: String
             if player.repeatMode == .one {
-                title = "单曲循环"; icon = "repeat.1"
+                title = String(localized: "单曲循环", bundle: AppLanguage.bundle); icon = "repeat.1"
             } else if player.shuffleEnabled {
-                title = "随机播放"; icon = "shuffle"
+                title = String(localized: "随机播放", bundle: AppLanguage.bundle); icon = "shuffle"
             } else {
-                title = "列表循环"; icon = "repeat"
+                title = String(localized: "列表循环", bundle: AppLanguage.bundle); icon = "repeat"
             }
             let isShuffle = player.repeatMode != .one && player.shuffleEnabled
             let isLoopAll = player.repeatMode != .one && !player.shuffleEnabled
             let isLoopOne = player.repeatMode == .one
 
             let repeatTitle = player.repeatPassesLeft > 0
-                ? "单曲循环次数 · 剩余 \(player.repeatPassesLeft) 遍"
-                : "单曲循环次数"
+                ? String(localized: "单曲循环次数 · 剩余 \(player.repeatPassesLeft) 遍", bundle: AppLanguage.bundle)
+                : String(localized: "单曲循环次数", bundle: AppLanguage.bundle)
             let repeatAction = UIAction(
                 title: repeatTitle,
                 image: UIImage(systemName: "number"),
@@ -281,13 +281,13 @@ struct IOSLegacyPlayerMoreMenuButton: UIViewRepresentable {
             }
 
             let items: [UIMenuElement] = [
-                UIAction(title: "随机播放", image: UIImage(systemName: isShuffle ? "checkmark" : "shuffle")) { _ in
+                UIAction(title: String(localized: "随机播放", bundle: AppLanguage.bundle), image: UIImage(systemName: isShuffle ? "checkmark" : "shuffle")) { _ in
                     player.applyPlaybackMode(.shuffle)
                 },
-                UIAction(title: "列表循环", image: UIImage(systemName: isLoopAll ? "checkmark" : "repeat")) { _ in
+                UIAction(title: String(localized: "列表循环", bundle: AppLanguage.bundle), image: UIImage(systemName: isLoopAll ? "checkmark" : "repeat")) { _ in
                     player.applyPlaybackMode(.loopAll)
                 },
-                UIAction(title: "单曲循环", image: UIImage(systemName: isLoopOne ? "checkmark" : "repeat.1")) { _ in
+                UIAction(title: String(localized: "单曲循环", bundle: AppLanguage.bundle), image: UIImage(systemName: isLoopOne ? "checkmark" : "repeat.1")) { _ in
                     player.applyPlaybackMode(.loopOne)
                 },
                 repeatAction,
@@ -303,29 +303,29 @@ struct IOSLegacyPlayerMoreMenuButton: UIViewRepresentable {
 
             switch sleepTimer.state {
             case .inactive:
-                title = String(localized: "睡眠定时")
+                title = String(localized: "睡眠定时", bundle: AppLanguage.bundle)
             case .countdown(let deadline):
                 let rem = Formatters.duration(max(0, deadline.timeIntervalSinceNow))
-                title = String.localizedStringWithFormat(String(localized: "睡眠定时（剩余 %@）"), rem)
-                let status = String.localizedStringWithFormat(String(localized: "剩余 %@"), rem)
+                title = String.localizedStringWithFormat(String(localized: "睡眠定时（剩余 %@）", bundle: AppLanguage.bundle), rem)
+                let status = String.localizedStringWithFormat(String(localized: "剩余 %@", bundle: AppLanguage.bundle), rem)
                 items.append(UIMenu(options: .displayInline, children: [
                     UIAction(title: status, image: UIImage(systemName: "timer"), attributes: .disabled) { _ in }
                 ]))
             case .endOfCurrentTrack:
-                title = String(localized: "睡眠定时（本曲结束）")
+                title = String(localized: "睡眠定时（本曲结束）", bundle: AppLanguage.bundle)
                 items.append(UIMenu(options: .displayInline, children: [
-                    UIAction(title: String(localized: "将在当前歌曲结束时停止"), image: UIImage(systemName: "timer"), attributes: .disabled) { _ in }
+                    UIAction(title: String(localized: "将在当前歌曲结束时停止", bundle: AppLanguage.bundle), image: UIImage(systemName: "timer"), attributes: .disabled) { _ in }
                 ]))
             }
 
             let disabledAttr: UIMenuElement.Attributes = hasTrack ? [] : .disabled
             var presetItems: [UIMenuElement] = [15, 30, 45, 60, 90].map { minutes in
-                UIAction(title: String(localized: "\(minutes) 分钟"), attributes: disabledAttr) { _ in
+                UIAction(title: String(localized: "\(minutes) 分钟", bundle: AppLanguage.bundle), attributes: disabledAttr) { _ in
                     sleepTimer.schedule(afterMinutes: minutes)
                 }
             }
             presetItems.append(UIAction(
-                title: "当前歌曲结束时停止",
+                title: String(localized: "当前歌曲结束时停止", bundle: AppLanguage.bundle),
                 image: UIImage(systemName: "music.note"),
                 attributes: disabledAttr
             ) { _ in
@@ -335,7 +335,7 @@ struct IOSLegacyPlayerMoreMenuButton: UIViewRepresentable {
 
             if sleepTimer.state.isActive {
                 items.append(UIMenu(options: .displayInline, children: [
-                    UIAction(title: "取消睡眠定时", attributes: .destructive) { _ in
+                    UIAction(title: String(localized: "取消睡眠定时", bundle: AppLanguage.bundle), attributes: .destructive) { _ in
                         sleepTimer.cancel()
                     }
                 ]))

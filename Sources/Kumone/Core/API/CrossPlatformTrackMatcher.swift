@@ -134,7 +134,7 @@ enum CrossPlatformTrackMatcher {
             return (try await MusicAPI.search(query, type: .songs, limit: limit, useActivePlatform: false)).songs ?? []
         case .qq:
             return try await QQMusicAuth.shared.matchingSongs(query: query, limit: limit)
-        case .kugou, .qishui, .bodian:
+        case .kugou, .qishui, .bodian, .spotify, .appleMusic:
             return (try await ExtraPlatformRouter.shared.search(query, type: .songs, limit: limit, offset: 0, platform: platform)).songs ?? []
         }
     }

@@ -800,7 +800,7 @@ struct SearchFieldView: View {
     let onSubmit: (String) -> Void
 
     @State private var text = ""
-    @State private var placeholder = String(localized: "搜索音乐、歌手、专辑")
+    @State private var placeholder = String(localized: "搜索音乐、歌手、专辑", bundle: AppLanguage.bundle)
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -847,7 +847,7 @@ struct ToastView: View {
     let toast: Toast
 
     var body: some View {
-        Text(toast.message)
+        Text(L(toast.message))
             .font(.system(size: 12.5, weight: .medium))
             .padding(.horizontal, 16)
             .padding(.vertical, 9)

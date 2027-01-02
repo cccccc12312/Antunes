@@ -13,9 +13,9 @@ enum MusicHapticsMode: String, CaseIterable, Identifiable, Sendable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .full: return "人声与节奏"
-        case .rhythm: return "仅节奏"
-        case .vocals: return "仅人声"
+        case .full: return String(localized: "人声与节奏", bundle: AppLanguage.bundle)
+        case .rhythm: return String(localized: "仅节奏", bundle: AppLanguage.bundle)
+        case .vocals: return String(localized: "仅人声", bundle: AppLanguage.bundle)
         }
     }
 }
@@ -29,9 +29,9 @@ enum MusicHapticsIntensity: String, CaseIterable, Identifiable, Sendable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .light: return "轻柔"
-        case .medium: return "适中"
-        case .strong: return "强烈"
+        case .light: return String(localized: "轻柔", bundle: AppLanguage.bundle)
+        case .medium: return String(localized: "适中", bundle: AppLanguage.bundle)
+        case .strong: return String(localized: "强烈", bundle: AppLanguage.bundle)
         }
     }
 

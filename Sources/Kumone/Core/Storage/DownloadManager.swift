@@ -276,7 +276,7 @@ final class DownloadManager: ObservableObject {
             await refreshLibrary()
             setNetwork(network)
         } catch {
-            errorMessage = String(localized: "无法读取下载记录，请重试")
+            errorMessage = String(localized: "无法读取下载记录，请重试", bundle: AppLanguage.bundle)
         }
     }
 
@@ -374,7 +374,7 @@ final class DownloadManager: ObservableObject {
         await resumeJobs(resumableIDs, allowsMetered: allowsMetered, restartingActive: true)
         publish()
         do { try await persist(); errorMessage = nil; schedule(); return true }
-        catch { errorMessage = String(localized: "无法保存下载任务"); return false }
+        catch { errorMessage = String(localized: "无法保存下载任务", bundle: AppLanguage.bundle); return false }
     }
 
     func pause(_ id: UUID) async {
@@ -1030,29 +1030,29 @@ final class DownloadManager: ObservableObject {
     static func message(for error: Error) -> String {
         if let offline = error as? OfflineAudioError {
             switch offline {
-            case .unavailable: return String(localized: "此歌曲或所选音质暂不可下载")
-            case .needsMembership: return String(localized: "需要会员：该音质只提供试听片段，降低下载音质或开通会员后重试")
-            case .previewOnly: return String(localized: "该平台只提供试听片段，无法下载整曲")
-            case .cloudUnsupported: return String(localized: "云盘曲目不支持离线下载")
-            case .insufficientSpace: return String(localized: "存储空间不足，请释放空间后重试")
+            case .unavailable: return String(localized: "此歌曲或所选音质暂不可下载", bundle: AppLanguage.bundle)
+            case .needsMembership: return String(localized: "需要会员：该音质只提供试听片段，降低下载音质或开通会员后重试", bundle: AppLanguage.bundle)
+            case .previewOnly: return String(localized: "该平台只提供试听片段，无法下载整曲", bundle: AppLanguage.bundle)
+            case .cloudUnsupported: return String(localized: "云盘曲目不支持离线下载", bundle: AppLanguage.bundle)
+            case .insufficientSpace: return String(localized: "存储空间不足，请释放空间后重试", bundle: AppLanguage.bundle)
             case .invalidAudio:
                 // 服务端只给了试听片段（会员到期、该曲无高音源）——换个音质就能下。
-                return String(localized: "该音质只提供试听片段，请降低下载音质后重试")
+                return String(localized: "该音质只提供试听片段，请降低下载音质后重试", bundle: AppLanguage.bundle)
             case .checksumMismatch, .incomplete, .invalidResponse, .changedResource:
-                return String(localized: "音频校验失败，请重试")
-            case .busy: return String(localized: "歌曲正在使用中，请稍后重试")
-            default: return String(localized: "无法保存音频，请重试")
+                return String(localized: "音频校验失败，请重试", bundle: AppLanguage.bundle)
+            case .busy: return String(localized: "歌曲正在使用中，请稍后重试", bundle: AppLanguage.bundle)
+            default: return String(localized: "无法保存音频，请重试", bundle: AppLanguage.bundle)
             }
         }
         // Name the cause: the service's own refusal (risk control, region,
         // login) or the system error code. A bare "check your network" left
         // reports such as #141 with nothing to go on.
         if let api = error as? MusicAPIError, let reason = api.errorDescription {
-            return String(localized: "下载失败：\(reason)")
+            return String(localized: "下载失败：\(reason)", bundle: AppLanguage.bundle)
         }
         let error = error as NSError
-        if error.code == NSURLErrorCannotFindHost || error.code == NSURLErrorDNSLookupFailed { return String(localized: "无法解析音源地址，请检查网络后重试") }
-        return String(localized: "下载失败（\(error.domain) \(String(error.code))），请检查网络或账号权限后重试")
+        if error.code == NSURLErrorCannotFindHost || error.code == NSURLErrorDNSLookupFailed { return String(localized: "无法解析音源地址，请检查网络后重试", bundle: AppLanguage.bundle) }
+        return String(localized: "下载失败（\(error.domain) \(String(error.code))），请检查网络或账号权限后重试", bundle: AppLanguage.bundle)
     }
 
     private func fetchMetadata(_ job: DownloadJob) {
@@ -1088,7 +1088,7 @@ final class DownloadManager: ObservableObject {
                 if index(job.id) == nil { try? await store.removeRetention(id: assetID, owner: job.retentionOwner) }
             } else if catalog.jobs[i].status == .complete {
                 catalog.jobs[i].status = .failed
-                catalog.jobs[i].errorMessage = String(localized: "本地文件缺失，请重新下载")
+                catalog.jobs[i].errorMessage = String(localized: "本地文件缺失，请重新下载", bundle: AppLanguage.bundle)
             }
         }
     }
@@ -1131,7 +1131,7 @@ final class DownloadManager: ObservableObject {
                scanned.assetID == id, scanned.attempt == job.attempt, !availableIDs.contains(id) {
                 catalog.jobs[i].status = .failed
                 catalog.jobs[i].attempt = nil
-                catalog.jobs[i].errorMessage = String(localized: "本地文件缺失，请重新下载")
+                catalog.jobs[i].errorMessage = String(localized: "本地文件缺失，请重新下载", bundle: AppLanguage.bundle)
                 changed = true
             }
             if catalog.jobs[i].metadataPending { fetchMetadata(catalog.jobs[i]) }

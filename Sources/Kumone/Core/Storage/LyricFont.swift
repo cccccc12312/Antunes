@@ -18,10 +18,10 @@ public enum LyricFont {
 
         var errorDescription: String? {
             switch self {
-            case .unreadable: return "这个文件读不出字体信息，换一个 .ttf / .otf 试试。"
-            case .unregisterable: return "字体注册失败，请检查文件是否有效，或是否已使用同名字体的其他版本。"
-            case .readFailed(let detail): return "读不到这个文件：\(detail)"
-            case .notUsable(let name): return "字体已登记但系统查不到 \(name)，换一个字体文件试试。"
+            case .unreadable: return String(localized: "这个文件读不出字体信息，换一个 .ttf / .otf 试试。", bundle: AppLanguage.bundle)
+            case .unregisterable: return String(localized: "字体注册失败，请检查文件是否有效，或是否已使用同名字体的其他版本。", bundle: AppLanguage.bundle)
+            case .readFailed(let detail): return String(localized: "读不到这个文件：\(detail)", bundle: AppLanguage.bundle)
+            case .notUsable(let name): return String(localized: "字体已登记但系统查不到 \(name)，换一个字体文件试试。", bundle: AppLanguage.bundle)
             }
         }
     }
@@ -43,7 +43,7 @@ public enum LyricFont {
     /// 面板里显示用的名字：调用方存下来的文件名更友好，取不到就退回 PostScript 名。
     static var displayName: String {
         let name = selectedName
-        guard !name.isEmpty else { return "系统字体" }
+        guard !name.isEmpty else { return String(localized: "系统字体", bundle: AppLanguage.bundle) }
         return UserDefaults.standard.string(forKey: SettingsManager.Keys.lyricsFontDisplayName) ?? name
     }
 

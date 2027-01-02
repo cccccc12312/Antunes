@@ -186,6 +186,8 @@ struct HomeFeedBlocksShelf: View {
         case .kugou: KugouHomeView(embedded: true)
         case .qishui: QishuiHomeView(embedded: true)
         case .bodian: BodianHomeView(embedded: true)
+        case .spotify: SpotifyHomeView(embedded: true)
+        case .appleMusic: AppleMusicHomeView(embedded: true)
         // 当前平台不是网易云时，这一块必须按网易云取数（else 会渲染成激活平台的推荐页）。
         case .netease: HomeView(embedded: true, neteaseOnly: account.activePlatform != .netease)
         }

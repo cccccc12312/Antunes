@@ -45,7 +45,7 @@ final class CustomSourcesPresentation: ObservableObject {
     private func importFiles(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
         guard !isImporting else {
-            ToastCenter.shared.show(String(localized: "正在导入音源，请稍候"))
+            ToastCenter.shared.show(String(localized: "正在导入音源，请稍候", bundle: AppLanguage.bundle))
             return
         }
         isImporting = true
@@ -65,9 +65,9 @@ final class CustomSourcesPresentation: ObservableObject {
                 }
             }
             if failures.isEmpty {
-                ToastCenter.shared.show(String(localized: "已导入 \(imported) 个音源"))
+                ToastCenter.shared.show(String(localized: "已导入 \(imported) 个音源", bundle: AppLanguage.bundle))
             } else {
-                importError = String(localized: "已导入 \(imported) 个音源，\(failures.count) 个失败：") + "\n" + failures.joined(separator: "\n")
+                importError = String(localized: "已导入 \(imported) 个音源，\(failures.count) 个失败：", bundle: AppLanguage.bundle) + "\n" + failures.joined(separator: "\n")
             }
         }
     }
@@ -87,7 +87,7 @@ final class CustomSourcesPresentation: ObservableObject {
 
     private func run(_ operation: @escaping @MainActor () async throws -> CustomSource) {
         guard !isImporting else {
-            ToastCenter.shared.show(String(localized: "正在导入音源，请稍候"))
+            ToastCenter.shared.show(String(localized: "正在导入音源，请稍候", bundle: AppLanguage.bundle))
             return
         }
         isImporting = true
@@ -96,9 +96,9 @@ final class CustomSourcesPresentation: ObservableObject {
             do {
                 let source = try await operation()
                 if case .failed(let message) = CustomSourceStore.shared.statuses[source.id] {
-                    importError = String(localized: "已导入「\(source.name)」，但加载失败：\(message)")
+                    importError = String(localized: "已导入「\(source.name)」，但加载失败：\(message)", bundle: AppLanguage.bundle)
                 } else {
-                    ToastCenter.shared.show(String(localized: "已导入「\(source.name)」"))
+                    ToastCenter.shared.show(String(localized: "已导入「\(source.name)」", bundle: AppLanguage.bundle))
                 }
             } catch {
                 importError = error.localizedDescription

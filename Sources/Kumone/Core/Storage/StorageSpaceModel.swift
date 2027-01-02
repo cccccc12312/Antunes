@@ -49,7 +49,7 @@ final class StorageSpaceModel: ObservableObject {
             result.partial = true
             result.unavailableCategories = [.musicCache, .downloads, .appData]
             snapshot = result
-            message = String(localized: "部分存储信息不可用")
+            message = String(localized: "部分存储信息不可用", bundle: AppLanguage.bundle)
         }
     }
 
@@ -64,14 +64,14 @@ final class StorageSpaceModel: ObservableObject {
             case .imageCache:
                 try await images.clear()
                 MotionCoverStore.shared.clear()
-                message = String(localized: "图片缓存已清除")
+                message = String(localized: "图片缓存已清除", bundle: AppLanguage.bundle)
             case .musicCache:
                 #if os(macOS)
                 await EngineAudioCache.shared.removeAll()
                 #else
                 let custom = try await CustomSourceAudioFiles.shared.clearUnused()
                 guard custom != .busy else {
-                    message = String(localized: "正在获取歌曲，请稍后再清理")
+                    message = String(localized: "正在获取歌曲，请稍后再清理", bundle: AppLanguage.bundle)
                     return
                 }
                 try await AudioCache.shared.clear()
@@ -80,16 +80,16 @@ final class StorageSpaceModel: ObservableObject {
                 await DownloadManager.shared.refreshCachedTracks()
                 #if os(iOS)
                 if custom == .inUse {
-                    message = String(localized: "已清理可释放的缓存，正在使用的音频已保留")
+                    message = String(localized: "已清理可释放的缓存，正在使用的音频已保留", bundle: AppLanguage.bundle)
                 } else {
-                    message = String(localized: "歌曲缓存已清除")
+                    message = String(localized: "歌曲缓存已清除", bundle: AppLanguage.bundle)
                 }
                 #else
-                message = String(localized: "歌曲缓存已清除")
+                message = String(localized: "歌曲缓存已清除", bundle: AppLanguage.bundle)
                 #endif
             default: return
             }
-        } catch { message = String(localized: "缓存清除失败") }
+        } catch { message = String(localized: "缓存清除失败", bundle: AppLanguage.bundle) }
         await reload(clearMessage: false)
     }
 }

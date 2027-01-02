@@ -114,7 +114,7 @@ struct ErrorStateView: View {
                 .font(.system(size: 40))
                 .foregroundStyle(.tertiary)
             Text("加载失败").font(.headline)
-            Text(message)
+            Text(L(message))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

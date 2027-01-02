@@ -191,6 +191,14 @@ final class AllPlatformLikedModel: ObservableObject {
                     reference, account: account.credentials
                 )
                 tracks = unique(ExtraPlatformRouter.shared.tracks(songs), platform: .bodian)
+            case .spotify:
+                try SpotifyMusicAPI.shared.restore(account.credentials)
+                let songs = try await SpotifyMusicAPI.shared.getLikedSongs()
+                tracks = unique(ExtraPlatformRouter.shared.tracks(songs), platform: .spotify)
+            case .appleMusic:
+                AppleMusicAPI.shared.restore(account.credentials)
+                let songs = try await AppleMusicAPI.shared.getLikedSongs(credentials: account.credentials)
+                tracks = unique(ExtraPlatformRouter.shared.tracks(songs), platform: .appleMusic)
             }
             return AccountLoad(account: account, platform: platform, nickname: profile.name,
                                avatarURL: profile.avatar, tracks: tracks, error: nil)
@@ -266,7 +274,7 @@ final class AllPlatformLikedModel: ObservableObject {
             if let saved = QQMusicAuth.shared.savedAccounts.first(where: { $0.id == account.id }) {
                 return (saved.nickname, saved.avatarURL.isEmpty ? nil : saved.avatarURL)
             }
-        case .kugou, .qishui, .bodian:
+        case .kugou, .qishui, .bodian, .spotify, .appleMusic:
             if let saved = ExtraPlatformAuthStore.shared.savedAccounts.first(where: { $0.id == account.id }) {
                 return (saved.nickname, saved.avatarURL.isEmpty ? nil : saved.avatarURL)
             }
@@ -287,9 +295,9 @@ final class AllPlatformLikedModel: ObservableObject {
     }
 
     private static func describe(_ error: Error) -> String {
-        if error is DecodingError { return "返回数据无法识别" }
+        if error is DecodingError { return String(localized: "返回数据无法识别", bundle: AppLanguage.bundle) }
         let text = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? "同步失败" : text
+        return text.isEmpty ? String(localized: "同步失败", bundle: AppLanguage.bundle) : text
     }
 
     private enum LikedLoadError: LocalizedError {
@@ -298,8 +306,8 @@ final class AllPlatformLikedModel: ObservableObject {
 
         var errorDescription: String? {
             switch self {
-            case .missingPlaylist: return "未找到「我喜欢」歌单或登录已失效"
-            case .invalidAccount: return "账号凭证不足，请重新登录"
+            case .missingPlaylist: return String(localized: "未找到「我喜欢」歌单或登录已失效", bundle: AppLanguage.bundle)
+            case .invalidAccount: return String(localized: "账号凭证不足，请重新登录", bundle: AppLanguage.bundle)
             }
         }
     }
@@ -338,16 +346,16 @@ struct AllPlatformLikedView: View {
     }
 
     private var selectorTitle: String {
-        guard effectiveKey != "all" else { return "全部账号" }
-        return model.account(for: effectiveKey)?.nickname ?? "全部账号"
+        guard effectiveKey != "all" else { return String(localized: "全部账号", bundle: AppLanguage.bundle) }
+        return model.account(for: effectiveKey)?.nickname ?? String(localized: "全部账号", bundle: AppLanguage.bundle)
     }
 
     private var selectorSubtitle: String {
         guard effectiveKey != "all", let account = model.account(for: effectiveKey) else {
-            return "\(model.accounts.count) 个已登录账号 · 点按切换"
+            return String(localized: "\(model.accounts.count) 个已登录账号 · 点按切换", bundle: AppLanguage.bundle)
         }
-        if account.error != nil { return "\(account.platform.displayName) · 同步失败" }
-        return "\(account.platform.displayName) · \(selectedTracks.count) 首"
+        if account.error != nil { return String(localized: "\(account.platform.displayName) · 同步失败", bundle: AppLanguage.bundle) }
+        return String(localized: "\(account.platform.displayName) · \(selectedTracks.count) 首", bundle: AppLanguage.bundle)
     }
 
     private var selectedAccount: LikedCollectionAccount? {
@@ -359,6 +367,93 @@ struct AllPlatformLikedView: View {
         !model.accounts.isEmpty && model.accounts.allSatisfy { $0.error != nil }
     }
 
+    #if os(iOS)
+    private var collectionTitleText: String {
+        String(localized: "全平台收藏", bundle: AppLanguage.bundle)
+    }
+
+    private var collectionAuthorText: String {
+        String(localized: "本地聚合 · \(selectedTracks.count) 首", bundle: AppLanguage.bundle)
+    }
+
+    private var collectionDescriptionText: String {
+        String(localized: "自动汇总所有已登录账号的收藏歌曲，可分别查看各账号。", bundle: AppLanguage.bundle)
+    }
+
+    private var collectionSearchLabelText: String {
+        String(localized: "在全平台收藏内查找", bundle: AppLanguage.bundle)
+    }
+
+    private func coverFlowItems(for style: CollectionGradientStyle) -> [CoverFlowStripItem] {
+        guard style == .coverFlow else { return [] }
+        return filteredTracks.map { track in
+            CoverFlowStripItem(
+                id: String(track.id),
+                coverURL: track.album.picUrl?.resizedImageURL(768),
+                title: track.name,
+                subtitle: track.artistNames
+            )
+        }
+    }
+
+    private func openCoverFlow(at index: Int) {
+        guard filteredTracks.indices.contains(index) else { return }
+        play(startingAt: filteredTracks[index])
+    }
+
+    private func toggleCollectionSearch() {
+        showSearch.toggle()
+        if !showSearch { searchText = "" }
+    }
+
+    @ViewBuilder
+    private var likedTools: some View {
+        HStack(spacing: 8) {
+            accountSelector
+            if allLikedInCreated { allLikedMoveButton }
+        }
+    }
+
+    private func gradientContent(width: CGFloat, leftWidth: CGFloat?, gradientStyle: CollectionGradientStyle) -> AnyView {
+        let items: [CoverFlowStripItem] = coverFlowItems(for: gradientStyle)
+        let openFlow: (Int) -> Void = { openCoverFlow(at: $0) }
+        let playAction: () -> Void = { playAll() }
+        let shuffleAction: () -> Void = { shuffleAll() }
+        let searchAction: () -> Void = { toggleCollectionSearch() }
+        let titleText: String = collectionTitleText
+        let authorText: String = collectionAuthorText
+        let descriptionText: String = collectionDescriptionText
+        let searchLabelText = LocalizedStringKey(collectionSearchLabelText)
+        let searchBinding: Binding<String> = $searchText
+        let searchActiveBinding: Binding<Bool> = $showSearch
+        let toolsView = AnyView(likedTools)
+        let rowsView = AnyView(rowsContent)
+        let page = GradientCollectionPage<AnyView, AnyView>(
+            width: width,
+            landscapeLeftWidth: leftWidth,
+            coverURL: coverURL,
+            style: gradientStyle,
+            portraitSquareCover: true,
+            coverFlowItems: items,
+            coverFlowOpen: openFlow,
+            title: titleText,
+            author: authorText,
+            description: descriptionText,
+            canPlay: !selectedTracks.isEmpty,
+            play: playAction,
+            shuffle: shuffleAction,
+            searchLabel: searchLabelText,
+            search: searchAction,
+            floatingSearchText: searchBinding,
+            floatingSearchActive: searchActiveBinding,
+            floatingSearchPlaceholder: "搜索歌曲 / 歌手 / 专辑",
+            tools: { toolsView },
+            rows: { rowsView }
+        )
+        return AnyView(page)
+    }
+    #endif
+
     var body: some View {
         Group {
             #if os(iOS)
@@ -369,46 +464,7 @@ struct AllPlatformLikedView: View {
                 let gradientStyle = CollectionGradientStyle(rawValue: styleRaw)
                 Group {
                     if let gradientStyle {
-                        GradientCollectionPage(
-                            width: geo.size.width,
-                            landscapeLeftWidth: leftWidth,
-                            coverURL: coverURL,
-                            style: gradientStyle,
-                            portraitSquareCover: true,
-                            coverFlowItems: gradientStyle == .coverFlow ? filteredTracks.map { track in
-                                CoverFlowStripItem(
-                                    id: String(track.id),
-                                    coverURL: track.album.picUrl?.resizedImageURL(768),
-                                    title: track.name,
-                                    subtitle: track.artistNames
-                                )
-                            } : [],
-                            coverFlowOpen: { index in
-                                guard filteredTracks.indices.contains(index) else { return }
-                                play(startingAt: filteredTracks[index])
-                            },
-                            title: "全平台收藏",
-                            author: "本地聚合 · \(selectedTracks.count) 首",
-                            description: "自动汇总所有已登录账号的收藏歌曲，可分别查看各账号。",
-                            canPlay: !selectedTracks.isEmpty,
-                            play: { playAll() },
-                            shuffle: { shuffleAll() },
-                            searchLabel: "在全平台收藏内查找",
-                            search: {
-                                showSearch.toggle()
-                                if !showSearch { searchText = "" }
-                            },
-                            floatingSearchText: $searchText,
-                            floatingSearchActive: $showSearch,
-                            floatingSearchPlaceholder: "搜索歌曲 / 歌手 / 专辑"
-                        ) {
-                            HStack(spacing: 8) {
-                                accountSelector
-                                if allLikedInCreated { allLikedMoveButton }
-                            }
-                        } rows: {
-                            rowsContent
-                        }
+                        gradientContent(width: geo.size.width, leftWidth: leftWidth, gradientStyle: gradientStyle)
                     } else if showSearch {
                         LocalPlaylistSearchResults(text: $searchText, presented: $showSearch, focused: $resultsFocused, hint: "搜索歌曲 / 歌手 / 专辑") {
                             rowsContent
@@ -421,13 +477,12 @@ struct AllPlatformLikedView: View {
                     resultsFocused = visible && gradientStyle == nil
                 }
                 .onChange(of: gradientStyle) { _ in resultsFocused = false }
-                .navigationTitle(gradientStyle == nil && !showSearch ? String(localized: "全平台收藏") : "")
+                .navigationTitle(gradientStyle == nil && !showSearch ? collectionTitleText : "")
                 .toolbar {
                     if gradientStyle != nil && leftWidth == nil {
                         GlassToolbarItem {
                             Button {
-                                showSearch.toggle()
-                                if !showSearch { searchText = "" }
+                                toggleCollectionSearch()
                             } label: {
                                 Label("在歌单内查找", systemImage: "magnifyingglass")
                             }
@@ -746,13 +801,13 @@ struct AllPlatformLikedView: View {
     }
 
     private var queueOrigin: QueuePlaylistOrigin {
-        QueuePlaylistOrigin(platform: selectedAccount?.platform.displayName ?? "本地聚合", name: "全平台收藏", target: .liked)
+        QueuePlaylistOrigin(platform: selectedAccount?.platform.displayName ?? String(localized: "本地聚合", bundle: AppLanguage.bundle), name: String(localized: "全平台收藏", bundle: AppLanguage.bundle), target: .liked)
     }
 
     private func playAll() {
         let tracks = selectedTracks
         guard !tracks.isEmpty else { return }
-        player.play(tracks: tracks, source: .none, origin: queueOrigin, context: .playlist(id: 0, name: "全平台收藏"))
+        player.play(tracks: tracks, source: .none, origin: queueOrigin, context: .playlist(id: 0, name: String(localized: "全平台收藏", bundle: AppLanguage.bundle)))
     }
 
     private func shuffleAll() {

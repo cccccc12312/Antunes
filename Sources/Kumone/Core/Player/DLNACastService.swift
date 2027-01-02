@@ -81,7 +81,7 @@ final class DLNACastService: ObservableObject {
     func addManualDevice(input rawInput: String) async -> Bool {
         let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            statusMessage = "请输入音箱 IP 地址"
+            statusMessage = String(localized: "请输入音箱 IP 地址", bundle: AppLanguage.bundle)
             return false
         }
         isAddingManual = true
@@ -93,10 +93,10 @@ final class DLNACastService: ObservableObject {
             manualDevices.append(device)
             saveManualDevices()
             rebuildDeviceList()
-            statusMessage = "已添加「\(device.name)」"
+            statusMessage = String(localized: "已添加「\(device.name)」", bundle: AppLanguage.bundle)
             return true
         } else {
-            statusMessage = "未在 \(trimmed) 发现支持 DLNA 的音箱，请确认已开启 DLNA 且在同一 Wi-Fi"
+            statusMessage = String(localized: "未在 \(trimmed) 发现支持 DLNA 的音箱，请确认已开启 DLNA 且在同一 Wi-Fi", bundle: AppLanguage.bundle)
             return false
         }
     }
@@ -143,9 +143,9 @@ final class DLNACastService: ObservableObject {
             if let track = player.currentTrack, let stream = player.playbackStream(for: track.id) {
                 await self.castStream(stream, track: track, to: device, startAt: player.progress, autoPlay: player.isPlaying)
             } else if player.currentTrack != nil {
-                self.statusMessage = "已连接「\(device.name)」，等待音频就绪"
+                self.statusMessage = String(localized: "已连接「\(device.name)」，等待音频就绪", bundle: AppLanguage.bundle)
             } else {
-                self.statusMessage = "已连接「\(device.name)」"
+                self.statusMessage = String(localized: "已连接「\(device.name)」", bundle: AppLanguage.bundle)
             }
         }
     }
@@ -213,7 +213,7 @@ final class DLNACastService: ObservableObject {
         }
 
         guard let castURL = resolvedURL else {
-            statusMessage = "无法为本地音频建立局域网连接，请确认已接入 Wi-Fi"
+            statusMessage = String(localized: "无法为本地音频建立局域网连接，请确认已接入 Wi-Fi", bundle: AppLanguage.bundle)
             return
         }
 
@@ -248,7 +248,7 @@ final class DLNACastService: ObservableObject {
             statusMessage = nil
         } catch {
             Self.log.warning("DLNA cast failed: \(error.localizedDescription, privacy: .public)")
-            statusMessage = "投送到「\(device.name)」失败：\(error.localizedDescription)"
+            statusMessage = String(localized: "投送到「\(device.name)」失败：\(error.localizedDescription)", bundle: AppLanguage.bundle)
         }
     }
 
@@ -437,7 +437,7 @@ final class DLNACastService: ObservableObject {
             }
         }
         guard let avControl else { return nil }
-        let name = xmlUnescape(firstTag("friendlyName", in: xml) ?? locationURL.host ?? "DLNA 音箱")
+        let name = xmlUnescape(firstTag("friendlyName", in: xml) ?? locationURL.host ?? String(localized: "DLNA 音箱", bundle: AppLanguage.bundle))
         let udn = firstTag("UDN", in: xml) ?? avControl.absoluteString
         return DLNADevice(
             id: udn,
@@ -479,7 +479,7 @@ final class DLNACastService: ObservableObject {
         let (_, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             let code = (response as? HTTPURLResponse)?.statusCode ?? -1
-            throw NSError(domain: "DLNACast", code: code, userInfo: [NSLocalizedDescriptionKey: "设备响应异常 (\(code))"])
+            throw NSError(domain: "DLNACast", code: code, userInfo: [NSLocalizedDescriptionKey: String(localized: "设备响应异常 (\(code))", bundle: AppLanguage.bundle)])
         }
     }
 

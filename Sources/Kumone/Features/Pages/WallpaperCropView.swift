@@ -10,7 +10,7 @@ import ImageIO
 enum WallpaperTarget: String, Identifiable, CaseIterable {
     case portrait, landscape
     var id: String { rawValue }
-    var title: String { self == .portrait ? "主页竖屏壁纸" : "主页横屏壁纸" }
+    var title: String { self == .portrait ? String(localized: "主页竖屏壁纸", bundle: AppLanguage.bundle) : String(localized: "主页横屏壁纸", bundle: AppLanguage.bundle) }
     var storageKey: String { self == .portrait ? "libraryWallpaper" : "libraryWallpaperLandscape" }
 
     /// 裁剪框比例 = 屏幕长边 / 短边，方向由目标决定，与当前设备朝向无关。
@@ -192,7 +192,14 @@ struct WallpaperSlot: Hashable, Identifiable {
     let dark: Bool
     let landscape: Bool
     var id: String { (landscape ? "l" : "p") + (dark ? "-dark" : "-light") }
-    var title: String { (landscape ? "横屏" : "竖屏") + (dark ? "深色壁纸" : "浅色壁纸") }
+    var title: String {
+        switch (landscape, dark) {
+        case (true, true): return String(localized: "横屏深色壁纸", bundle: AppLanguage.bundle)
+        case (true, false): return String(localized: "横屏浅色壁纸", bundle: AppLanguage.bundle)
+        case (false, true): return String(localized: "竖屏深色壁纸", bundle: AppLanguage.bundle)
+        case (false, false): return String(localized: "竖屏浅色壁纸", bundle: AppLanguage.bundle)
+        }
+    }
     var alternate: WallpaperSlot { WallpaperSlot(dark: !dark, landscape: landscape) }
     var target: WallpaperTarget { landscape ? .landscape : .portrait }
     static let all = [false, true].flatMap { horizontal in

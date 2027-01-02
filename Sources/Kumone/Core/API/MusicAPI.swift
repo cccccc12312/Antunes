@@ -89,7 +89,7 @@ enum MusicAPI {
         }
         _ = try client.decoded(CodeOnly.self, from: data)
         guard client.isLoggedIn else {
-            throw MusicAPIError.business(code: -1, message: String(localized: "登录失败，请重试"))
+            throw MusicAPIError.business(code: -1, message: String(localized: "登录失败，请重试", bundle: AppLanguage.bundle))
         }
     }
 
@@ -113,8 +113,8 @@ enum MusicAPI {
 
         var errorDescription: String? {
             switch self {
-            case .invalidHeader: return String(localized: "请输入有效的 Cookie，包含非空的 MUSIC_U，可选 __csrf")
-            case .validationFailed: return String(localized: "Cookie 登录验证失败，请检查 Cookie 或稍后重试")
+            case .invalidHeader: return String(localized: "请输入有效的 Cookie，包含非空的 MUSIC_U，可选 __csrf", bundle: AppLanguage.bundle)
+            case .validationFailed: return String(localized: "Cookie 登录验证失败，请检查 Cookie 或稍后重试", bundle: AppLanguage.bundle)
             }
         }
     }
@@ -534,7 +534,7 @@ enum MusicAPI {
             id = artistID
         }
         guard id > 0 else {
-            throw MusicAPIError.business(code: 400, message: String(localized: "无法识别这项音乐内容"))
+            throw MusicAPIError.business(code: 400, message: String(localized: "无法识别这项音乐内容", bundle: AppLanguage.bundle))
         }
         let data = try await client.eapi("/music-blacklist/add",
                                          ["contentType": type, "contentIdList": [String(id)]])
@@ -559,7 +559,7 @@ enum MusicAPI {
     static func neteaseSongComments(songID: Int, limit: Int = 20, offset: Int = 0,
                                     using client: MusicClient = .shared) async throws -> SongCommentsPage {
         guard songID > 0 else {
-            throw MusicAPIError.business(code: 400, message: String(localized: "无法识别这首歌曲"))
+            throw MusicAPIError.business(code: 400, message: String(localized: "无法识别这首歌曲", bundle: AppLanguage.bundle))
         }
         let data = try await client.eapi("/v1/resource/comments/\(songCommentThread(songID: songID))",
                                          ["limit": limit, "offset": offset])
@@ -569,7 +569,7 @@ enum MusicAPI {
     static func neteaseHotComments(songID: Int, limit: Int = 20, offset: Int = 0,
                                    using client: MusicClient = .shared) async throws -> SongCommentsPage {
         guard songID > 0 else {
-            throw MusicAPIError.business(code: 400, message: String(localized: "无法识别这首歌曲"))
+            throw MusicAPIError.business(code: 400, message: String(localized: "无法识别这首歌曲", bundle: AppLanguage.bundle))
         }
         let data = try await client.eapi("/v1/resource/hotcomments/\(songCommentThread(songID: songID))",
                                          ["limit": limit, "offset": offset])
@@ -586,7 +586,7 @@ enum MusicAPI {
                             using client: MusicClient = .shared) async throws {
         guard client.isLoggedIn else { throw MusicAPIError.needLogin }
         guard commentID > 0 else {
-            throw MusicAPIError.business(code: 400, message: String(localized: "无法识别这条评论"))
+            throw MusicAPIError.business(code: 400, message: String(localized: "无法识别这条评论", bundle: AppLanguage.bundle))
         }
         let data = try await client.eapi(like ? "/v1/comment/like" : "/v1/comment/unlike",
                                          ["threadId": threadID, "commentId": String(commentID)])
@@ -797,9 +797,9 @@ enum MusicAPI {
         case credentials, upload, commit
         var errorDescription: String? {
             switch self {
-            case .credentials: String(localized: "获取封面上传凭证失败，请重试")
-            case .upload: String(localized: "图片上传失败，请重试")
-            case .commit: String(localized: "更新歌单封面失败，请重试")
+            case .credentials: String(localized: "获取封面上传凭证失败，请重试", bundle: AppLanguage.bundle)
+            case .upload: String(localized: "图片上传失败，请重试", bundle: AppLanguage.bundle)
+            case .commit: String(localized: "更新歌单封面失败，请重试", bundle: AppLanguage.bundle)
             }
         }
     }
@@ -1639,7 +1639,7 @@ struct MessageContact: Decodable, Hashable {
             return remark
         }
         if let nickname, !nickname.isEmpty { return nickname }
-        return String(localized: "网易云用户")
+        return String(localized: "网易云用户", bundle: AppLanguage.bundle)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -1724,15 +1724,15 @@ enum PrivateMessagePayload {
             return text
         }
         if let song = wire["song"] as? [String: Any], let name = song["name"] as? String {
-            return String(localized: "歌曲") + " · " + name
+            return String(localized: "歌曲", bundle: AppLanguage.bundle) + " · " + name
         }
         if let playlist = wire["playlist"] as? [String: Any], let name = playlist["name"] as? String {
-            return String(localized: "歌单") + " · " + name
+            return String(localized: "歌单", bundle: AppLanguage.bundle) + " · " + name
         }
         if let album = wire["album"] as? [String: Any], let name = album["name"] as? String {
-            return String(localized: "专辑") + " · " + name
+            return String(localized: "专辑", bundle: AppLanguage.bundle) + " · " + name
         }
-        return String(localized: "消息")
+        return String(localized: "消息", bundle: AppLanguage.bundle)
     }
 }
 

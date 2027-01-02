@@ -315,21 +315,25 @@ struct SectionManagementPreviewCard: View {
 
     private func platformLongName(_ block: HomeFeedBlock) -> String {
         switch block {
-        case .netease: return "网易云音乐"
-        case .qq: return "QQ 音乐"
-        case .kugou: return "酷狗音乐"
-        case .qishui: return "汽水音乐"
-        case .bodian: return "波点音乐"
+        case .netease: return String(localized: "网易云音乐", bundle: AppLanguage.bundle)
+        case .qq: return String(localized: "QQ 音乐", bundle: AppLanguage.bundle)
+        case .kugou: return String(localized: "酷狗音乐", bundle: AppLanguage.bundle)
+        case .qishui: return String(localized: "汽水音乐", bundle: AppLanguage.bundle)
+        case .bodian: return String(localized: "波点音乐", bundle: AppLanguage.bundle)
+        case .spotify: return "Spotify"
+        case .appleMusic: return "Apple Music"
         }
     }
 
     private func platformShortName(_ block: HomeFeedBlock) -> String {
         switch block {
-        case .netease: return "网易云"
-        case .qq: return "QQ 音乐"
-        case .kugou: return "酷狗"
-        case .qishui: return "汽水"
-        case .bodian: return "波点"
+        case .netease: return String(localized: "网易云", bundle: AppLanguage.bundle)
+        case .qq: return String(localized: "QQ 音乐", bundle: AppLanguage.bundle)
+        case .kugou: return String(localized: "酷狗", bundle: AppLanguage.bundle)
+        case .qishui: return String(localized: "汽水", bundle: AppLanguage.bundle)
+        case .bodian: return String(localized: "波点", bundle: AppLanguage.bundle)
+        case .spotify: return "Spotify"
+        case .appleMusic: return "Apple Music"
         }
     }
 
@@ -340,6 +344,8 @@ struct SectionManagementPreviewCard: View {
         case .kugou: return [Color(red: 0.30, green: 0.62, blue: 0.98), Color(red: 0.48, green: 0.42, blue: 0.92)]
         case .qishui: return [Color(red: 0.22, green: 0.80, blue: 0.56), Color(red: 0.06, green: 0.58, blue: 0.38)]
         case .bodian: return [Color(red: 0.98, green: 0.80, blue: 0.28), Color(red: 0.78, green: 0.54, blue: 0.06)]
+        case .spotify: return [Color(red: 0.29, green: 0.80, blue: 0.46), Color(red: 0.07, green: 0.50, blue: 0.23)]
+        case .appleMusic: return [Color(red: 1.0, green: 0.37, blue: 0.46), Color(red: 0.72, green: 0.06, blue: 0.18)]
         }
     }
 

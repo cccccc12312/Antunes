@@ -5,19 +5,21 @@ import UIKit
 struct PlaylistSearchField: View {
     @Binding var text: String
     @Binding var isFocused: Bool
-    var placeholder = String(localized: "搜索歌单内歌曲")
-    var hint = String(localized: "按歌名、歌手或专辑搜索")
+    var placeholder = String(localized: "搜索歌单内歌曲", bundle: AppLanguage.bundle)
+    var hint = String(localized: "按歌名、歌手或专辑搜索", bundle: AppLanguage.bundle)
     var identifier = "likedSongsSearch"
     @AppStorage("customGlass") private var customGlass = false
 
     var body: some View {
+        let localizedPlaceholder = L(placeholder)
+        let localizedHint = L(hint)
         if customGlass {
-            AnyuSearchField(text: $text, placeholder: placeholder, externalFocus: $isFocused)
-                .accessibilityHint(hint)
+            AnyuSearchField(text: $text, placeholder: localizedPlaceholder, externalFocus: $isFocused)
+                .accessibilityHint(localizedHint)
                 .accessibilityIdentifier(identifier)
         } else {
-            SystemPlaylistSearchField(text: $text, isFocused: $isFocused, placeholder: placeholder,
-                                      hint: hint, identifier: identifier)
+            SystemPlaylistSearchField(text: $text, isFocused: $isFocused, placeholder: localizedPlaceholder,
+                                      hint: localizedHint, identifier: identifier)
         }
     }
 }
@@ -167,8 +169,8 @@ struct GlassToolbarItem<Label: View>: ToolbarContent {
 private struct SystemPlaylistSearchField: UIViewRepresentable {
     @Binding var text: String
     @Binding var isFocused: Bool
-    var placeholder = String(localized: "搜索歌单内歌曲")
-    var hint = String(localized: "按歌名、歌手或专辑搜索")
+    var placeholder = String(localized: "搜索歌单内歌曲", bundle: AppLanguage.bundle)
+    var hint = String(localized: "按歌名、歌手或专辑搜索", bundle: AppLanguage.bundle)
     var identifier = "likedSongsSearch"
 
     func makeUIView(context: Context) -> UISearchBar {

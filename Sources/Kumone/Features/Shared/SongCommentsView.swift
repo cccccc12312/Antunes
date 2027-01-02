@@ -115,7 +115,7 @@ struct SongCommentsView: View {
         var parts: [String] = []
         if !track.artistNames.isEmpty { parts.append(track.artistNames) }
         if content.phase == .loaded, content.total > 0 {
-            parts.append(String(localized: "\(content.total) 条评论"))
+            parts.append(String(localized: "\(content.total) 条评论", bundle: AppLanguage.bundle))
         }
         return parts.joined(separator: " · ")
     }
@@ -417,11 +417,11 @@ struct SongCommentsList: View {
 
     private func toggleLike(_ comment: SongComment) {
         guard content.selectedPlatform == .netease else {
-            ToastCenter.shared.show(String(localized: "当前仅支持在网易云评论区点赞"))
+            ToastCenter.shared.show(String(localized: "当前仅支持在网易云评论区点赞", bundle: AppLanguage.bundle))
             return
         }
         guard account.authenticatedAccountID != nil else {
-            ToastCenter.shared.show(String(localized: "登录后可点赞评论"))
+            ToastCenter.shared.show(String(localized: "登录后可点赞评论", bundle: AppLanguage.bundle))
             return
         }
         Task {
@@ -447,7 +447,7 @@ private struct CommentActions: View {
             }
             Button {
                 Platform.copyToPasteboard(string: comment.content)
-                ToastCenter.shared.show(String(localized: "评论已复制"))
+                ToastCenter.shared.show(String(localized: "评论已复制", bundle: AppLanguage.bundle))
             } label: {
                 Label("复制评论", systemImage: "doc.on.doc")
             }
@@ -513,7 +513,7 @@ private struct SongCommentRow: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .top, spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(comment.nickname.isEmpty ? String(localized: "匿名用户") : comment.nickname)
+                        Text(comment.nickname.isEmpty ? String(localized: "匿名用户", bundle: AppLanguage.bundle) : comment.nickname)
                             .font(Self.nameFont)
                             .lineLimit(1)
                         if !metadata.isEmpty {
@@ -567,16 +567,16 @@ private struct SongCommentRow: View {
             parts.append(time.formatted(.relative(presentation: .named)))
         }
         if let location = comment.ipLocation {
-            parts.append(String(localized: "来自 \(location)"))
+            parts.append(String(localized: "来自 \(location)", bundle: AppLanguage.bundle))
         }
         return parts.joined(separator: " · ")
     }
 
     private func replyText(_ reply: SongComment.Reply) -> String {
         if let content = reply.content {
-            return String(localized: "回复 @\(reply.nickname)：\(content)")
+            return String(localized: "回复 @\(reply.nickname)：\(content)", bundle: AppLanguage.bundle)
         }
-        return String(localized: "回复 @\(reply.nickname)")
+        return String(localized: "回复 @\(reply.nickname)", bundle: AppLanguage.bundle)
     }
 
     private var likeButton: some View {

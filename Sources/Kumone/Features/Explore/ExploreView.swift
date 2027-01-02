@@ -191,6 +191,8 @@ struct ExploreView: View {
             case .qishui: QishuiExploreView()
             case .kugou: KugouExploreView()
             case .bodian: BodianExploreView()
+            case .spotify: SpotifyExploreView()
+            case .appleMusic: AppleMusicExploreView()
             }
         }
         .id(platform)

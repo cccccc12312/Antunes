@@ -321,8 +321,8 @@ final class NowPlayingManager {
 
         // Like feedback (Control Center long-press / CarPlay; isActive = hearted)
         center.likeCommand.isEnabled = true
-        center.likeCommand.localizedTitle = String(localized: "喜欢")
-        center.likeCommand.localizedShortTitle = String(localized: "喜欢")
+        center.likeCommand.localizedTitle = String(localized: "喜欢", bundle: AppLanguage.bundle)
+        center.likeCommand.localizedShortTitle = String(localized: "喜欢", bundle: AppLanguage.bundle)
         center.likeCommand.addTarget { [weak player] _ in
             guard let track = player?.currentTrack else { return .noActionableNowPlayingItem }
             Task { @MainActor in

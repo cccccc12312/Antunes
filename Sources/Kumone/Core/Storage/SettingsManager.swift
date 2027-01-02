@@ -13,9 +13,9 @@ enum ChorusDisplayMode: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .off: return String(localized: "关")
-        case .marker: return String(localized: "定位点")
-        case .region: return String(localized: "区域")
+        case .off: return String(localized: "关", bundle: AppLanguage.bundle)
+        case .marker: return String(localized: "定位点", bundle: AppLanguage.bundle)
+        case .region: return String(localized: "区域", bundle: AppLanguage.bundle)
         }
     }
 }
@@ -31,9 +31,9 @@ enum LyricsAlignment: String, CaseIterable, Identifiable {
 
     var displayName: String {
         switch self {
-        case .left: return String(localized: "居左")
-        case .center: return String(localized: "居中")
-        case .right: return String(localized: "居右")
+        case .left: return String(localized: "居左", bundle: AppLanguage.bundle)
+        case .center: return String(localized: "居中", bundle: AppLanguage.bundle)
+        case .right: return String(localized: "居右", bundle: AppLanguage.bundle)
         }
     }
 
@@ -104,6 +104,8 @@ enum AudioQuality: String, CaseIterable, Identifiable, Codable {
             return [.standard, .exhigh, .lossless, .hires]
         case .bodian:
             return [.standard, .exhigh, .lossless]
+        case .spotify, .appleMusic:
+            return [.standard, .exhigh, .lossless, .hires, .jyeffect, .sky, .jymaster]
         }
     }
 
@@ -139,6 +141,8 @@ enum AudioQuality: String, CaseIterable, Identifiable, Codable {
             return [.jyeffect, .sky, .jymaster].contains(base) ? .hires : base
         case .bodian:
             return [.hires, .jyeffect, .sky, .jymaster].contains(base) ? .lossless : base
+        case .spotify, .appleMusic:
+            return base
         }
     }
 
@@ -179,40 +183,40 @@ enum AudioQuality: String, CaseIterable, Identifiable, Codable {
         switch platform {
         case .qq:
             switch self {
-            case .standard: return "标准"
-            case .higher, .exhigh: return "HQ 高品质"
-            case .lossless: return "SQ 无损"
+            case .standard: return String(localized: "标准", bundle: AppLanguage.bundle)
+            case .higher, .exhigh: return String(localized: "HQ 高品质", bundle: AppLanguage.bundle)
+            case .lossless: return String(localized: "SQ 无损", bundle: AppLanguage.bundle)
             case .hires: return "Hi-Res"
-            case .jyeffect: return "臻品音质"
-            case .sky: return "臻品全景声"
-            case .jymaster: return "臻品母带 2.0"
+            case .jyeffect: return String(localized: "臻品音质", bundle: AppLanguage.bundle)
+            case .sky: return String(localized: "臻品全景声", bundle: AppLanguage.bundle)
+            case .jymaster: return String(localized: "臻品母带 2.0", bundle: AppLanguage.bundle)
             }
         case .kugou:
             switch self {
-            case .standard: return "标准"
-            case .higher, .exhigh: return "高品"
-            case .lossless: return "无损"
+            case .standard: return String(localized: "标准", bundle: AppLanguage.bundle)
+            case .higher, .exhigh: return String(localized: "高品", bundle: AppLanguage.bundle)
+            case .lossless: return String(localized: "无损", bundle: AppLanguage.bundle)
             case .hires: return "Hi-Res"
-            case .jyeffect: return "蝰蛇超清"
-            case .sky: return "蝰蛇全景声"
-            case .jymaster: return "蝰蛇母带"
+            case .jyeffect: return String(localized: "蝰蛇超清", bundle: AppLanguage.bundle)
+            case .sky: return String(localized: "蝰蛇全景声", bundle: AppLanguage.bundle)
+            case .jymaster: return String(localized: "蝰蛇母带", bundle: AppLanguage.bundle)
             }
-        case .qishui, .bodian:
+        case .qishui, .bodian, .spotify, .appleMusic:
             switch self {
-            case .standard: return "标准"
-            case .higher, .exhigh: return "极高"
-            case .lossless, .jyeffect, .sky, .jymaster: return "无损"
+            case .standard: return String(localized: "标准", bundle: AppLanguage.bundle)
+            case .higher, .exhigh: return String(localized: "极高", bundle: AppLanguage.bundle)
+            case .lossless, .jyeffect, .sky, .jymaster: return String(localized: "无损", bundle: AppLanguage.bundle)
             case .hires: return "Hi-Res"
             }
         case .netease, nil:
             switch self {
-            case .standard: return "标准"
-            case .higher, .exhigh: return "极高"
-            case .lossless: return "无损"
+            case .standard: return String(localized: "标准", bundle: AppLanguage.bundle)
+            case .higher, .exhigh: return String(localized: "极高", bundle: AppLanguage.bundle)
+            case .lossless: return String(localized: "无损", bundle: AppLanguage.bundle)
             case .hires: return "Hi-Res"
-            case .jyeffect: return "高清环绕声"
-            case .sky: return "沉浸环绕声"
-            case .jymaster: return "超清母带"
+            case .jyeffect: return String(localized: "高清环绕声", bundle: AppLanguage.bundle)
+            case .sky: return String(localized: "沉浸环绕声", bundle: AppLanguage.bundle)
+            case .jymaster: return String(localized: "超清母带", bundle: AppLanguage.bundle)
             }
         }
     }
@@ -243,22 +247,22 @@ enum AudioQuality: String, CaseIterable, Identifiable, Codable {
     var badge: String {
         if Theme.isQQActive {
             switch self {
-            case .standard: return String(localized: "标准")
+            case .standard: return String(localized: "标准", bundle: AppLanguage.bundle)
             case .higher, .exhigh: return "HQ"
             case .lossless: return "SQ"
             case .hires: return "Hi-Res"
-            case .jyeffect, .sky: return String(localized: "全景声")
-            case .jymaster: return String(localized: "母带")
+            case .jyeffect, .sky: return String(localized: "全景声", bundle: AppLanguage.bundle)
+            case .jymaster: return String(localized: "母带", bundle: AppLanguage.bundle)
             }
         }
         switch self {
-        case .standard: return String(localized: "标准")
-        case .higher, .exhigh: return String(localized: "极高")
-        case .lossless: return String(localized: "无损")
-        case .hires: return String(localized: "高解析")
-        case .jyeffect: return String(localized: "环绕")
-        case .sky: return String(localized: "沉浸")
-        case .jymaster: return String(localized: "母带")
+        case .standard: return String(localized: "标准", bundle: AppLanguage.bundle)
+        case .higher, .exhigh: return String(localized: "极高", bundle: AppLanguage.bundle)
+        case .lossless: return String(localized: "无损", bundle: AppLanguage.bundle)
+        case .hires: return String(localized: "高解析", bundle: AppLanguage.bundle)
+        case .jyeffect: return String(localized: "环绕", bundle: AppLanguage.bundle)
+        case .sky: return String(localized: "沉浸", bundle: AppLanguage.bundle)
+        case .jymaster: return String(localized: "母带", bundle: AppLanguage.bundle)
         }
     }
 }
@@ -270,9 +274,9 @@ enum AppAppearance: String, CaseIterable, Identifiable {
 
     var displayName: String {
         switch self {
-        case .auto: return String(localized: "跟随系统")
-        case .light: return String(localized: "浅色")
-        case .dark: return String(localized: "深色")
+        case .auto: return String(localized: "跟随系统", bundle: AppLanguage.bundle)
+        case .light: return String(localized: "浅色", bundle: AppLanguage.bundle)
+        case .dark: return String(localized: "深色", bundle: AppLanguage.bundle)
         }
     }
 
@@ -295,9 +299,9 @@ enum LyricsAnnotation: String, CaseIterable, Identifiable {
 
     var displayName: String {
         switch self {
-        case .off: return String(localized: "关闭")
-        case .romaji: return String(localized: "罗马音")
-        case .furigana: return String(localized: "汉字读音")
+        case .off: return String(localized: "关闭", bundle: AppLanguage.bundle)
+        case .romaji: return String(localized: "罗马音", bundle: AppLanguage.bundle)
+        case .furigana: return String(localized: "汉字读音", bundle: AppLanguage.bundle)
         }
     }
 }
@@ -312,10 +316,10 @@ public enum NowPlayingMode: String, CaseIterable, Identifiable {
 
     public var displayName: String {
         switch self {
-        case .vinyl: return String(localized: "黑胶模式")
-        case .classic: return String(localized: "经典模式")
-        case .immersive: return String(localized: "沉浸模式")
-        case .minimal: return String(localized: "简洁模式")
+        case .vinyl: return String(localized: "黑胶模式", bundle: AppLanguage.bundle)
+        case .classic: return String(localized: "经典模式", bundle: AppLanguage.bundle)
+        case .immersive: return String(localized: "沉浸模式", bundle: AppLanguage.bundle)
+        case .minimal: return String(localized: "简洁模式", bundle: AppLanguage.bundle)
         }
     }
 }
@@ -336,8 +340,8 @@ public enum LandscapeNowPlayingStyle: String, CaseIterable, Identifiable {
 
     public var displayName: String {
         switch self {
-        case .classic: return String(localized: "经典双栏")
-        case .immersive: return String(localized: "沉浸歌词")
+        case .classic: return String(localized: "经典双栏", bundle: AppLanguage.bundle)
+        case .immersive: return String(localized: "沉浸歌词", bundle: AppLanguage.bundle)
         }
     }
 }
@@ -358,6 +362,7 @@ final class SettingsManager: ObservableObject {
         /// lossless, so the old untouched `exhigh` default is not carried over.
         static let qualitySplit = "settings.qualitySplitToLossless"
         static let appearance = "settings.appearance"
+        static let appLanguage = "settings.appLanguage"
         static let showHome = "settings.showHome"
         static let showFM = "settings.showFM"
         static let showLibrary = "settings.showLibrary"
@@ -695,6 +700,15 @@ final class SettingsManager: ObservableObject {
     @Published var appearance: AppAppearance {
         didSet { UserDefaults.standard.set(appearance.rawValue, forKey: Keys.appearance) }
     }
+
+    @Published var appLanguage: AppLanguage {
+        didSet {
+            UserDefaults.standard.set(appLanguage.rawValue, forKey: Keys.appLanguage)
+            AppLanguage.applySystemPreference(appLanguage)
+        }
+    }
+
+    var resolvedLocale: Locale { appLanguage.locale }
 
     #if os(iOS)
     // iOS 只保留沉浸布局，旧模式键会在启动时清除。
@@ -1149,6 +1163,7 @@ final class SettingsManager: ObservableObject {
     private var isApplyingSectionSnapshot = false
     private var sectionDefaultsObserver: NSObjectProtocol?
     private static let accountSectionsKey = "settings.accountSections.v1"
+    private static let importedDefaultSectionsKey = "settings.importedDefaultSections.v1"
     private static let lastActiveSectionAccountKey = "settings.lastActiveSectionAccountKey.v1"
     private static let sectionUserDefaultsKeys: [String] = [
         "tabOrder", "startTab", "bottomBarLyrics", "safariTabBar", "verticalTabBar", "solidTabBar", "lyricBarAlignment",
@@ -1274,7 +1289,7 @@ final class SettingsManager: ObservableObject {
     }
 
     private func defaultSectionSnapshot() -> [String: Any] {
-        [
+        var base: [String: Any] = [
             "showHome": true,
             "showExplore": true,
             "showFM": true,
@@ -1296,6 +1311,22 @@ final class SettingsManager: ObservableObject {
             "libraryShowsCloud": true,
             HomeFeed.hiddenSectionsKey: "",
         ]
+        if let imported = UserDefaults.standard.dictionary(forKey: Self.importedDefaultSectionsKey) {
+            for (k, v) in imported { base[k] = v }
+        }
+        return base
+    }
+
+    /// 将当前已导入的配置保存为所有账号的默认配置，并重置旧账号快照，
+    /// 后续切换到任意其他账号或新登录账号时都会以此为默认配置（不修改代码底层默认值）。
+    func applyImportedDefaultSectionSnapshot() {
+        let defaults = UserDefaults.standard
+        let snap = currentSectionSnapshot()
+        isApplyingSectionSnapshot = true
+        defer { isApplyingSectionSnapshot = false }
+        defaults.set(snap, forKey: Self.importedDefaultSectionsKey)
+        let resetAll: [String: [String: Any]] = activeSectionAccountKey.isEmpty ? [:] : [activeSectionAccountKey: snap]
+        defaults.set(resetAll, forKey: Self.accountSectionsKey)
     }
 
     func syncSectionSettings(forAccountKey nextKey: String?) {
@@ -1416,6 +1447,10 @@ final class SettingsManager: ObservableObject {
         savedEqualizerPresets.remove(atOffsets: offsets)
     }
 
+    func applyCustomEqualizerGains(_ gains: [Float]) {
+        customEqualizerGains = EqualizerConfiguration(gains: gains).gains
+    }
+
     private func publishSoundEffectParameters() {
         SoundEffectParameterStore.publish(SoundEffectParameters(
             preset: soundEffectPreset,
@@ -1432,6 +1467,7 @@ final class SettingsManager: ObservableObject {
         audioQualityWifi = initialWifiQuality
         audioQualityCellular = initialCellularQuality
         audioQuality = initialWifiQuality
+        appLanguage = AppLanguage(rawValue: defaults.string(forKey: Keys.appLanguage) ?? "") ?? .system
         downloadQuality = AudioQuality(rawValue: defaults.string(forKey: Keys.downloadQuality) ?? "") ?? .exhigh
         enableAudioCache = defaults.object(forKey: Keys.enableAudioCache) as? Bool ?? true
         // A size somebody chose stays chosen; the untouched default becomes automatic.
@@ -1858,33 +1894,33 @@ final class PlaybackSources: ObservableObject {
         /// 弹窗中展示的来源说明（不含适用人群）。
         var summary: String {
             switch self {
-            case .pathPriority: "路径优先 · 先在当前平台从目标音质逐档降低。全部不可用时，再依次尝试其他已登录平台、自定义音源，每条路径都从目标音质开始。"
-            case .qualityPriority: "音质优先 · 先在所有可用来源查找目标音质，命中即播放。都不可用时再降低一档。"
-            case .official: "官方 · 仅使用当前平台的官方音源，目标音质不可用时逐档降低。"
-            case .accounts: "其他已登录平台 · 只使用其他已登录平台的音源。"
-            case .custom: "自定义音源 · 仅使用已启用的第三方音源，跳过官方和其他平台的查找，通常比路径优先更快。"
+            case .pathPriority: String(localized: "路径优先 · 先在当前平台从目标音质逐档降低。全部不可用时，再依次尝试其他已登录平台、自定义音源，每条路径都从目标音质开始。", bundle: AppLanguage.bundle)
+            case .qualityPriority: String(localized: "音质优先 · 先在所有可用来源查找目标音质，命中即播放。都不可用时再降低一档。", bundle: AppLanguage.bundle)
+            case .official: String(localized: "官方 · 仅使用当前平台的官方音源，目标音质不可用时逐档降低。", bundle: AppLanguage.bundle)
+            case .accounts: String(localized: "其他已登录平台 · 只使用其他已登录平台的音源。", bundle: AppLanguage.bundle)
+            case .custom: String(localized: "自定义音源 · 仅使用已启用的第三方音源，跳过官方和其他平台的查找，通常比路径优先更快。", bundle: AppLanguage.bundle)
             }
         }
 
         /// 适用人群文案；在来源说明弹窗内高亮展示。
         var audienceHint: String {
             switch self {
-            case .pathPriority: "适合当前平台会员，其他来源可补充缺少版权的歌曲。"
-            case .qualityPriority: "适合同时有会员和自定义音源的用户。"
-            case .official: "适合以当前平台官方音源为主、希望稳定获得官方音质的用户。"
-            case .accounts: "适合在其他平台有会员、希望保留当前歌单的用户。"
-            case .custom: "适合只使用第三方音源的用户。"
+            case .pathPriority: String(localized: "适合当前平台会员，其他来源可补充缺少版权的歌曲。", bundle: AppLanguage.bundle)
+            case .qualityPriority: String(localized: "适合同时有会员和自定义音源的用户。", bundle: AppLanguage.bundle)
+            case .official: String(localized: "适合以当前平台官方音源为主、希望稳定获得官方音质的用户。", bundle: AppLanguage.bundle)
+            case .accounts: String(localized: "适合在其他平台有会员、希望保留当前歌单的用户。", bundle: AppLanguage.bundle)
+            case .custom: String(localized: "适合只使用第三方音源的用户。", bundle: AppLanguage.bundle)
             }
         }
 
 
         var title: String {
             switch self {
-            case .pathPriority: "自动（路径优先）"
-            case .qualityPriority: "自动（音质优先）"
-            case .official: "官方"
-            case .accounts: "其他已登录平台"
-            case .custom: "自定义音源"
+            case .pathPriority: String(localized: "自动（路径优先）", bundle: AppLanguage.bundle)
+            case .qualityPriority: String(localized: "自动（音质优先）", bundle: AppLanguage.bundle)
+            case .official: String(localized: "官方", bundle: AppLanguage.bundle)
+            case .accounts: String(localized: "其他已登录平台", bundle: AppLanguage.bundle)
+            case .custom: String(localized: "自定义音源", bundle: AppLanguage.bundle)
             }
         }
 
@@ -1896,6 +1932,7 @@ final class PlaybackSources: ObservableObject {
     }
     static let shared = PlaybackSources()
     static let modeKey = "playbackSourceSelection.v3"
+    static let importedDefaultModeKey = "playbackSourceDefault.v1"
 
     /// 播放来源跟着账号走：每个账号各记一份选择。
     private var scopeKey: String {
@@ -1910,7 +1947,7 @@ final class PlaybackSources: ObservableObject {
     }
 
     var mode: Mode {
-        Mode(stored: selection[scopeKey])
+        Mode(stored: selection[scopeKey] ?? UserDefaults.standard.string(forKey: Self.importedDefaultModeKey))
     }
 
     func setMode(_ value: Mode) {
@@ -1918,6 +1955,12 @@ final class PlaybackSources: ObservableObject {
         var map = selection
         map[scopeKey] = value.rawValue
         UserDefaults.standard.set(map, forKey: Self.modeKey)
+    }
+
+    func setImportedDefaultMode(_ value: Mode) {
+        objectWillChange.send()
+        UserDefaults.standard.set(value.rawValue, forKey: Self.importedDefaultModeKey)
+        UserDefaults.standard.set([scopeKey: value.rawValue], forKey: Self.modeKey)
     }
 
     /// 全部已保存账号（不按平台过滤，调用方自己按账号排除）。
@@ -1967,27 +2010,184 @@ final class PlaybackSources: ObservableObject {
 }
 
 enum PlaybackTrackMatch {
-    nonisolated static func matches(_ original: Track, _ candidate: Track) -> Bool {
+    nonisolated static func matches(_ original: Track, _ candidate: Track, allowCrossScriptArtist: Bool = false) -> Bool {
         !candidate.noCopyright && matches(original, title: candidate.name, artist: candidate.artistNames,
-                                          durationMS: Double(candidate.durationMS))
+                                          album: candidate.album.name,
+                                          durationMS: Double(candidate.durationMS),
+                                          allowCrossScriptArtist: allowCrossScriptArtist)
     }
 
-    /// 文本归一：去空白、小写（跨平台比对歌名/歌手用）。
+    /// 文本归一：繁转简、去空白、小写（跨平台比对歌名/歌手用，兼容港区/台区 Spotify 繁体元数据）。
     nonisolated static func key(_ value: String) -> String {
-        value.trimmingCharacters(in: .whitespacesAndNewlines)
+        toSimplified(value).trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: " ", with: "")
             .lowercased()
     }
 
-    nonisolated static func matches(_ original: Track, title: String, artist: String, durationMS: Double) -> Bool {
+    nonisolated static func toSimplified(_ value: String) -> String {
+        value.applyingTransform(StringTransform(rawValue: "Traditional-Simplified"), reverse: false) ?? value
+    }
+
+    /// 构造跨平台借源搜索关键词列表（去版本后缀、取主歌手、附带繁转简与常见英文→中文歌手别名），
+    /// 避免 `A / B`、`- Remaster` 或 `Jay Chou` 拖垮国内搜索命中率；始终携带歌手名以防搜到翻唱。
+    nonisolated static func searchQueries(for track: Track) -> [String] {
+        let primaryArtist = track.artists.first?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let artistHint = primaryArtist.isEmpty ? track.artistNames : primaryArtist
+        let stripped = strippedTitle(track.name)
+        let cleanTitle = toSimplified(stripped.isEmpty ? track.name : stripped)
+        var candidates: [String] = []
+        if let cnAlias = preferredChineseAlias(for: artistHint) {
+            candidates.append(cleanTitle + " " + cnAlias)
+        }
+        candidates.append(cleanTitle + " " + toSimplified(artistHint))
+        candidates.append(track.name + " " + artistHint)
+        candidates.append(toSimplified(track.name + " " + track.artistNames))
+        var seen = Set<String>()
+        var out: [String] = []
+        for raw in candidates {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, seen.insert(trimmed.lowercased()).inserted {
+                out.append(trimmed)
+            }
+        }
+        return out
+    }
+
+    /// 跨平台常见中英文/艺名等价组（双向匹配，严格限定同一位歌手，绝不把翻唱歌手误判成原唱）。
+    nonisolated private static let artistAliasGroups: [[String]] = [
+        ["jaychou", "周杰伦"],
+        ["easonchan", "陈奕迅"],
+        ["jjlin", "林俊杰"],
+        ["g.e.m.", "gem", "gemtang", "邓紫棋", "g.e.m.邓紫棋"],
+        ["mayday", "五月天"],
+        ["fayewong", "王菲"],
+        ["stefaniesun", "孙燕姿"],
+        ["khalilfong", "方大同"],
+        ["davidtao", "陶喆"],
+        ["leehomwang", "王力宏"],
+        ["jolintsai", "蔡依林"],
+        ["amei", "a-mei", "changhuimei", "张惠妹"],
+        ["jokerxue", "薛之谦"],
+        ["lironghao", "李荣浩"],
+        ["ericchou", "周兴哲"],
+        ["silencewang", "汪苏泷"],
+        ["tanyachua", "蔡健雅"],
+        ["fishleong", "梁静茹"],
+        ["hebetien", "田馥甄"],
+        ["yogalin", "林宥嘉"],
+        ["sodagreen", "苏打绿", "鱼丁糸"],
+        ["lalahsu", "徐佳莹"],
+        ["hinscheung", "张敬轩"],
+        ["terencelam", "林家谦"],
+        ["gareth.t", "garetht", "汤令山"],
+        ["mccheung", "张天赋", "mc张天赋"],
+        ["alantam", "谭咏麟"],
+        ["ekincheng", "郑伊健"],
+        ["lesliecheung", "张国荣"],
+        ["jackycheung", "张学友"],
+        ["andylau", "刘德华"],
+        ["aaronkwok", "郭富城"],
+        ["leonlai", "黎明"],
+        ["sammicheng", "郑秀文"],
+        ["miriamyeung", "杨千嬅"],
+        ["joeyyung", "容祖儿"],
+        ["kellychen", "陈慧琳"],
+        ["karenmok", "莫文蔚"],
+        ["reneliu", "reneeliu", "刘若英"],
+        ["cyndiwang", "王心凌"],
+        ["rainieyang", "杨丞琳"],
+        ["angelachang", "张韶涵"],
+        ["janezhang", "张靓颖"],
+        ["zhoushen", "charliezhou", "周深"],
+        ["maobuyi", "毛不易"],
+        ["xusong", "vae", "许嵩"],
+        ["huachenyu", "华晨宇"],
+        ["taylorswift", "泰勒斯威夫特", "泰勒·斯威夫特"],
+        ["edsheeran", "艾德希兰"],
+        ["justinbieber", "贾斯汀比伯"],
+        ["adele", "阿黛尔"],
+        ["coldplay", "酷玩乐队"],
+        ["maroon5", "魔力红"],
+        ["brunomars", "火星哥"],
+        ["billieeilish", "碧梨"],
+        ["kenshiyonezu", "米津玄师"],
+        ["hikaruutada", "utadahikaru", "宇多田光"],
+        ["iu", "李知恩"],
+        ["g-dragon", "gdragon", "权志龙"],
+    ]
+
+    nonisolated private static let artistAliasMap: [String: Set<String>] = {
+        var map: [String: Set<String>] = [:]
+        for group in artistAliasGroups {
+            let set = Set(group)
+            for name in group { map[name, default: []].formUnion(set) }
+        }
+        return map
+    }()
+
+    nonisolated private static func preferredChineseAlias(for artist: String) -> String? {
+        let k = key(artist)
+        guard !hasCJK(k), let group = artistAliasMap[k] else { return nil }
+        return group.first { hasCJK($0) }
+    }
+
+    nonisolated private static func expandedArtistSet(_ names: Set<String>) -> Set<String> {
+        var out = names
+        for name in names {
+            if let aliases = artistAliasMap[name] { out.formUnion(aliases) }
+        }
+        return out
+    }
+
+    /// 第二轮兜底搜索词（仅第一轮所有平台严格匹配都未命中，且来源为 Spotify 跨语种歌手时使用）：
+    /// 优先「歌名 + 专辑名」，其次「纯歌名」，再由专辑/精确时长过滤原唱。
+    nonisolated static func crossScriptFallbackQueries(for track: Track) -> [String] {
+        let stripped = strippedTitle(track.name)
+        let cleanTitle = toSimplified(stripped.isEmpty ? track.name : stripped).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty else { return [] }
+        let cleanAlbum = toSimplified(strippedTitle(track.album.name)).trimmingCharacters(in: .whitespacesAndNewlines)
+        var out: [String] = []
+        if !cleanAlbum.isEmpty, key(cleanAlbum) != key(cleanTitle) {
+            out.append(cleanTitle + " " + cleanAlbum)
+        }
+        out.append(cleanTitle)
+        return out
+    }
+
+    nonisolated static func matches(_ original: Track, title: String, artist: String, album: String = "",
+                                    durationMS: Double, allowCrossScriptArtist: Bool = false) -> Bool {
         guard !original.isCloud, !key(original.name).isEmpty else { return false }
         guard sameTitle(original.name, title) else { return false }
-        // 歌手跨平台拼法差异很大（酷狗用「、」，其它用「/」），两端都有信息时只要有一个名字相同就算同一首；
-        // 一端缺失（搜索结果常见）则交给歌名 + 时长判断。
-        let wanted = artistNames(original.artistNames), found = artistNames(artist)
-        if !wanted.isEmpty && !found.isEmpty && wanted.isDisjoint(with: found) { return false }
+        // 严格核对歌手身份：完全相同、中英文等价别名命中、或互相包含（如 G.E.M. vs G.E.M.邓紫棋）才算同一位歌手；
+        // 绝不把无版权平台上的其他翻唱歌手误判成原唱，确保继续向后续有版权的平台借源。
+        let wanted = expandedArtistSet(artistNames(original.artistNames))
+        let found = expandedArtistSet(artistNames(artist))
+        if !wanted.isEmpty && !found.isEmpty {
+            let artistMatched = !wanted.isDisjoint(with: found) || wanted.contains { w in
+                found.contains { f in (w.count >= 2 && f.contains(w)) || (f.count >= 2 && w.contains(f)) }
+            }
+            if !artistMatched {
+                guard allowCrossScriptArtist,
+                      let src = original.platformSong?.source, !src.platform.hasOfficialAudioStream,
+                      hasCJK(original.artistNames) != hasCJK(artist) else { return false }
+                let albumMatched = !album.isEmpty && !original.album.name.isEmpty
+                    && sameTitle(original.album.name, album)
+                let tightDuration = original.durationMS > 0 && durationMS > 0
+                    && abs(Double(original.durationMS) - durationMS) <= 3_000
+                guard albumMatched || tightDuration else { return false }
+            }
+        }
         guard original.durationMS > 0, durationMS > 0 else { return true }
         return abs(Double(original.durationMS) - durationMS) <= 10_000
+    }
+
+    nonisolated private static func hasCJK(_ value: String) -> Bool {
+        value.unicodeScalars.contains { scalar in
+            (0x4E00...0x9FFF).contains(scalar.value)
+                || (0x3400...0x4DBF).contains(scalar.value)
+                || (0x3040...0x30FF).contains(scalar.value)
+                || (0xAC00...0xD7AF).contains(scalar.value)
+        }
     }
 
     nonisolated private static func artistNames(_ value: String) -> Set<String> {
@@ -2007,20 +2207,24 @@ enum PlaybackTrackMatch {
         return trimmed.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    nonisolated private static func sameTitle(_ actual: String, _ candidate: String) -> Bool {
+    nonisolated private static let versionTags = [
+        "remix", "dj", "instrumental", "karaoke", "伴奏", "纯音乐",
+        "cover", "翻唱", "女声版", "男声版", "片段", "live", "现场",
+        "吉他版", "钢琴版", "加快", "降调", "speedup", "slowed",
+    ]
+
+    nonisolated static func sameTitle(_ actual: String, _ candidate: String) -> Bool {
         let a = key(actual), b = key(candidate)
         if a == b { return true }
         let ba = key(strippedTitle(actual)), bb = key(strippedTitle(candidate))
         if !ba.isEmpty, ba == bb {
-            let tags = ["remix", "dj", "instrumental", "karaoke", "伴奏", "纯音乐", "cover", "翻唱", "女声版", "男声版", "片段"]
-            let sameVersionFlags = !tags.contains { a.contains($0) != b.contains($0) }
+            let sameVersionFlags = !versionTags.contains { a.contains($0) != b.contains($0) }
             if sameVersionFlags { return true }
         }
         let (shorter, longer) = a.count <= b.count ? (a, b) : (b, a)
         guard shorter.count >= 4, longer.contains(shorter) else { return false }
-        // 候选多出 remix / dj / 伴奏 / cover 这类版本标记时不是同一首，避免借到别的版本。
-        let tags = ["remix", "dj", "instrumental", "karaoke", "伴奏", "纯音乐", "cover", "翻唱", "女声版", "男声版", "片段"]
-        return !tags.contains { longer.contains($0) && !shorter.contains($0) }
+        // 候选多出 remix / dj / 伴奏 / cover / live 这类版本标记时不是同一首，避免借到别的版本。
+        return !versionTags.contains { longer.contains($0) && !shorter.contains($0) }
     }
 }
 

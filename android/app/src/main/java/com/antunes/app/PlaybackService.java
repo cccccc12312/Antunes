@@ -585,7 +585,7 @@ public class PlaybackService extends Service {
             PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         session.setSessionActivity(openPlayer);
         bindCommands();
-        ((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).createNotificationChannel(new NotificationChannel("playback", "音乐播放", NotificationManager.IMPORTANCE_LOW));
+        ((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).createNotificationChannel(new NotificationChannel("playback", I18n.tr("音乐播放", "Music Playback"), NotificationManager.IMPORTANCE_LOW));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(noisy, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), RECEIVER_NOT_EXPORTED);
         } else {
@@ -693,15 +693,15 @@ public class PlaybackService extends Service {
                     .setTitle(song.optString("name")).setSubtitle(song.optString("artist")).build();
                 rows.add(new MediaSession.QueueItem(description, (carRevision << 32) | n));
             }
-            session.setQueueTitle("播放列表");
+            session.setQueueTitle(I18n.tr("播放列表", "Queue"));
             session.setQueue(rows);
         }
         state.setActiveQueueItemId((carRevision << 32) | index);
         boolean liked = carBrowser.isFavorite(currentSong);
-        state.addCustomAction(CAR_LIKE, liked ? "取消收藏" : "收藏", liked ? R.drawable.ic_auto_liked : R.drawable.ic_auto_heart);
+        state.addCustomAction(CAR_LIKE, liked ? I18n.tr("取消收藏", "Unlike") : I18n.tr("收藏", "Like"), liked ? R.drawable.ic_auto_liked : R.drawable.ic_auto_heart);
         if (radio == null) {
             boolean single = "single".equals(mode), shuffle = "shuffle".equals(mode);
-            state.addCustomAction(CAR_MODE, single ? "单曲循环" : shuffle ? "随机播放" : "列表循环",
+            state.addCustomAction(CAR_MODE, single ? I18n.tr("单曲循环", "Repeat One") : shuffle ? I18n.tr("随机播放", "Shuffle") : I18n.tr("列表循环", "Repeat All"),
                 single ? R.drawable.ic_auto_single : shuffle ? R.drawable.ic_auto_shuffle : R.drawable.ic_auto_loop);
         }
     }
@@ -1119,6 +1119,19 @@ public class PlaybackService extends Service {
         String id = ""+officialTrack.getLong("id");
         String quality = exactLevel == null ? requestedQuality : exactLevel;
         if (!"qq".equals(platform) && !"netease".equals(platform)) {
+            if ("spotify".equals(platform) || "applemusic".equals(platform)) {
+                boolean hasAccountFallback = mode.allowsAccounts()
+                        && (!api.savedPlaybackAccounts().isEmpty()
+                            || !qqAuth.savedPlaybackAccounts().isEmpty()
+                            || !extraAuth.savedPlaybackAccounts().isEmpty());
+                boolean hasCustomFallback = mode.allowsCustom() && customSources != null && customSources.hasEnabledSources();
+                if (mode == PlaybackSources.Mode.OFFICIAL || (!hasAccountFallback && !hasCustomFallback)) {
+                    throw new IOException("applemusic".equals(platform)
+                            ? I18n.t("Apple Music 不提供官方音源，请启用其他平台或自定义音源", "Apple Music has no official audio stream. Enable another platform or a custom source.")
+                            : I18n.t("Spotify 不提供官方音源，请启用其他平台或自定义音源", "Spotify has no official audio stream. Enable another platform or a custom source."));
+                }
+                throw new IOException(I18n.t("其他平台或自定义音源未匹配到该歌曲", "No matching track found in other platforms or custom sources."));
+            }
             ExtraPlatformAuth.ResolvedAudio ra = extraAuth.resolveAudioDescending(officialTrack, quality, crossOfficial);
             if (ra.url == null || ra.url.isEmpty()) throw new IOException("当前歌曲暂无完整音源");
             boolean isLocal = ra.url.startsWith("file://");
@@ -1461,7 +1474,7 @@ public class PlaybackService extends Service {
             }
             // 自定义音源层：按档位从高到低（bestAvailable 以 ceiling 封顶），返回后同样校验实际档位。
             if (url == null && mode.allowsCustom() && customSources != null && customSources.hasEnabledSources()) {
-                CustomSourceManager.ResolvedStream cs = customSources.bestAvailable(track, quality, api, qqAuth, extraAuth);
+                CustomSourceManager.ResolvedStream cs = customSources.bestAvailable(track, quality, minTier, api, qqAuth, extraAuth);
                 if (cs != null && (minTier == null || meetsTier(cs.quality, minTier))) {
                     url = cs.url;
                     level = cs.quality;
@@ -1553,7 +1566,7 @@ public class PlaybackService extends Service {
     }
 
     private void startRadio(String platform, String sceneMode, int sceneId, JSONObject seed) {
-        if (platform == null || !Compat.setOf("netease","qq","kugou","qishui","bodian").contains(platform)) return;
+        if (platform == null || !Compat.setOf("netease","qq","kugou","qishui","bodian","spotify","applemusic").contains(platform)) return;
         generation++;
         releasePlayer();
         queue = new JSONArray();
@@ -1778,6 +1791,8 @@ public class PlaybackService extends Service {
             case "qq": return qqAuth.fetchFM().optJSONArray("data");
             case "kugou":
             case "bodian":
+            case "spotify":
+            case "applemusic":
                 try {
                     JSONArray preferred = extraAuth.fetchFM(station.platform);
                     if (preferred != null && preferred.length() > 0) return preferred;
@@ -2287,15 +2302,22 @@ public class PlaybackService extends Service {
             String albumName=extractAlbumName(t);
             Bitmap art=currentTrackArtwork(t);
             String lyric = carBrowser == null ? "" : carBrowser.lyricTitle(t, currentPositionMs());
+            int sep = lyric.indexOf(31);
+            boolean third = sep >= 0 && lyric.length() > sep + 1 && lyric.charAt(sep + 1) == 30;
+            String mainLine = sep < 0 ? lyric : lyric.substring(0, sep);
+            String subLine = lyric.isEmpty() ? t.optString("artist")
+                : sep >= 0 && !third ? lyric.substring(sep + 1) : t.optString("name") + " · " + t.optString("artist");
             String metaKey=lyric+"|"+mediaId+"|"+t.optString("name")+"|"+t.optString("artist")+"|"+albumName+"|"+dur+"|"+(art!=null?"1":"0")+"|"+coverUrl;
             if(!metaKey.equals(lastMetadataKey)){
                 lastMetadataKey=metaKey;
                 MediaMetadata.Builder meta=new MediaMetadata.Builder()
                     .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, mediaId)
-                    .putString(MediaMetadata.METADATA_KEY_TITLE,lyric.isEmpty() ? t.optString("name") : lyric)
-                    .putString(MediaMetadata.METADATA_KEY_ARTIST,lyric.isEmpty() ? t.optString("artist")
-                        : t.optString("name") + " — " + t.optString("artist"))
+                    .putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, lyric.isEmpty() ? t.optString("name") : mainLine)
+                    .putString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, subLine)
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, lyric.isEmpty() ? t.optString("name") : mainLine)
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST, subLine)
                     .putLong(MediaMetadata.METADATA_KEY_DURATION,dur);
+                if (third) meta.putString(MediaMetadata.METADATA_KEY_DISPLAY_DESCRIPTION, lyric.substring(sep + 2));
                 if(!albumName.isEmpty())meta.putString(MediaMetadata.METADATA_KEY_ALBUM,albumName);
                 if(art!=null){
                     meta.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART,art)

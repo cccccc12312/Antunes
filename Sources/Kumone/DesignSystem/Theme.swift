@@ -136,6 +136,12 @@ enum Theme {
     }()
 
     private static let qqAccentLight = Color(red: 52 / 255, green: 211 / 255, blue: 130 / 255) // #34D382
+    private static let spotifyAccent = Color(red: 29 / 255, green: 185 / 255, blue: 84 / 255) // #1DB954
+    private static let spotifyAccentLight = Color(red: 74 / 255, green: 203 / 255, blue: 118 / 255) // #4ACB76
+    private static let spotifyAccentDeep = Color(red: 18 / 255, green: 128 / 255, blue: 58 / 255) // #12803A
+    private static let appleMusicAccent = Color(red: 250 / 255, green: 45 / 255, blue: 72 / 255) // #FA2D48
+    private static let appleMusicAccentLight = Color(red: 255 / 255, green: 94 / 255, blue: 118 / 255) // #FF5E76
+    private static let appleMusicAccentDeep = Color(red: 184 / 255, green: 15 / 255, blue: 46 / 255) // #B80F2E
 
     /// Platform accent per active signed-in platform.
     private static var monochrome: Bool {
@@ -199,6 +205,8 @@ enum Theme {
         case .kugou: return kugouAccent
         case .qishui: return qishuiAccent
         case .bodian: return bodianAccent
+        case .spotify: return spotifyAccent
+        case .appleMusic: return appleMusicAccent
         }
     }
 
@@ -212,6 +220,8 @@ enum Theme {
         case .kugou: return kugouAccentDeep
         case .qishui: return qishuiAccentDeep
         case .bodian: return bodianAccentDeep
+        case .spotify: return spotifyAccentDeep
+        case .appleMusic: return appleMusicAccentDeep
         }
     }
 
@@ -307,6 +317,8 @@ enum Theme {
         case .kugou: return [kugouAccentLight, kugouAccentDeep]
         case .qishui: return [qishuiAccentLight, qishuiAccentDeep]
         case .bodian: return [bodianAccentLight, bodianAccentDeep]
+        case .spotify: return [spotifyAccentLight, spotifyAccentDeep]
+        case .appleMusic: return [appleMusicAccentLight, appleMusicAccentDeep]
         }
     }
 
@@ -320,6 +332,8 @@ enum Theme {
         case .kugou: return [hex(0x5AAEFF), hex(0x2C7BE5), hex(0x7B6CF6)]
         case .qishui: return [hex(0x3FD6A2), hex(0x1FA862), hex(0x0E8A55)]
         case .bodian: return [hex(0xFFD75E), hex(0xF5B81D), hex(0xC78800)]
+        case .spotify: return [hex(0x4ACB76), hex(0x1DB954), hex(0x12803A)]
+        case .appleMusic: return [hex(0xFF5E76), hex(0xFA2D48), hex(0xB80F2E)]
         }
     }
 
@@ -348,6 +362,10 @@ enum Theme {
             return LinearGradient(colors: [qishuiAccentLight, qishuiAccentDeep], startPoint: .topLeading, endPoint: .bottomTrailing)
         case .bodian:
             return LinearGradient(colors: [bodianAccentLight, bodianAccentDeep], startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .spotify:
+            return LinearGradient(colors: [spotifyAccentLight, spotifyAccentDeep], startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .appleMusic:
+            return LinearGradient(colors: [appleMusicAccentLight, appleMusicAccentDeep], startPoint: .topLeading, endPoint: .bottomTrailing)
         case .netease:
             return LinearGradient(colors: [Color(red: 0.973, green: 0.357, blue: 0.357), neteaseAccentDeep], startPoint: .topLeading, endPoint: .bottomTrailing)
         }

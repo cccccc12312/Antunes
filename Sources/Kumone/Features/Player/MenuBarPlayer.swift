@@ -19,11 +19,11 @@ struct MenuBarPlayer: View {
                 .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(player.currentTrack?.name ?? String(localized: "暂无播放"))
+                    Text(player.currentTrack?.name ?? String(localized: "暂无播放", bundle: AppLanguage.bundle))
                         .font(.system(size: 13, weight: .semibold))
                         .lineLimit(1)
                         .truncationMode(.tail)
-                        .help(player.currentTrack?.name ?? String(localized: "暂无播放"))
+                        .help(player.currentTrack?.name ?? String(localized: "暂无播放", bundle: AppLanguage.bundle))
 
                     Text(player.currentTrack?.artistNames ?? "Antunes")
                         .font(.system(size: 11))
@@ -41,10 +41,10 @@ struct MenuBarPlayer: View {
                 if let track = player.currentTrack {
                     LikeButton(trackID: track.id, size: 14, showsActiveBackground: false)
                         .disabled(!account.isLoggedIn)
-                        .accessibilityLabel(account.isLiked(track) ? String(localized: "取消喜欢") : String(localized: "喜欢"))
+                        .accessibilityLabel(account.isLiked(track) ? String(localized: "取消喜欢", bundle: AppLanguage.bundle) : String(localized: "喜欢", bundle: AppLanguage.bundle))
                         .help(account.isLoggedIn
-                              ? (account.isLiked(track) ? String(localized: "取消喜欢") : String(localized: "喜欢"))
-                              : String(localized: "登录后即可收藏歌曲"))
+                              ? (account.isLiked(track) ? String(localized: "取消喜欢", bundle: AppLanguage.bundle) : String(localized: "喜欢", bundle: AppLanguage.bundle))
+                              : String(localized: "登录后即可收藏歌曲", bundle: AppLanguage.bundle))
                 }
             }
 
@@ -60,24 +60,24 @@ struct MenuBarPlayer: View {
                 Spacer()
 
                 Menu {
-                    Button(player.isPlaying ? String(localized: "暂停") : String(localized: "播放")) {
+                    Button(player.isPlaying ? String(localized: "暂停", bundle: AppLanguage.bundle) : String(localized: "播放", bundle: AppLanguage.bundle)) {
                         player.togglePlayPause()
                     }
                     .disabled(!player.hasCurrentTrack)
 
-                    Button(String(localized: "上一首")) {
+                    Button(String(localized: "上一首", bundle: AppLanguage.bundle)) {
                         player.previous()
                     }
                     .disabled(!player.hasCurrentTrack || player.isFMMode)
 
-                    Button(String(localized: "下一首")) {
+                    Button(String(localized: "下一首", bundle: AppLanguage.bundle)) {
                         player.next()
                     }
                     .disabled(!player.hasCurrentTrack)
 
                     Divider()
 
-                    Button(String(localized: "设置…")) {
+                    Button(String(localized: "设置…", bundle: AppLanguage.bundle)) {
                         dismiss()
                         openSettings()
                         NSApp.activate(ignoringOtherApps: true)
@@ -85,7 +85,7 @@ struct MenuBarPlayer: View {
 
                     Divider()
 
-                    Button(String(localized: "退出 Antunes")) {
+                    Button(String(localized: "退出 Antunes", bundle: AppLanguage.bundle)) {
                         NSApp.terminate(nil)
                     }
                 } label: {

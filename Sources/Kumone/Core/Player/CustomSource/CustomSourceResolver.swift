@@ -30,7 +30,7 @@ enum CustomSourceResolver {
         var errorDescription: String? {
             switch self {
             case .noStream(let msg): return msg
-            case .noMatch: return String(localized: "未匹配到歌曲")
+            case .noMatch: return String(localized: "未匹配到歌曲", bundle: AppLanguage.bundle)
             }
         }
     }
@@ -253,18 +253,24 @@ enum CustomSourceResolver {
     /// Query each declared tier without the normal playback quality fallback.
     /// `onCandidate` 在每一行通过验证的瞬间回调，播放链路用它做到「命中即播」：起播不必等整轮扫描结束。
     static func availableQualities(track: Track, ceiling: AudioQuality? = nil,
+                                    exactTier: AudioQuality? = nil,
                                     firstFoundOnly: Bool = false,
                                     onCandidate: (@MainActor @Sendable (Candidate) -> Void)? = nil) async -> [Candidate] {
-        await scanCandidates(track: track, ceiling: ceiling, stopAtExact: ceiling != nil && !firstFoundOnly,
-                             firstFoundOnly: firstFoundOnly, onCandidate: onCandidate)
+        let effectiveFirstOnly = exactTier == nil && firstFoundOnly
+        let effectiveStopAtExact = exactTier != nil || (ceiling != nil && !effectiveFirstOnly)
+        return await scanCandidates(track: track, ceiling: ceiling, exactTier: exactTier,
+                                    stopAtExact: effectiveStopAtExact,
+                                    firstFoundOnly: effectiveFirstOnly, onCandidate: onCandidate)
     }
 
-    private static func scanCandidates(track: Track, ceiling: AudioQuality?, stopAtExact: Bool,
+    private static func scanCandidates(track: Track, ceiling: AudioQuality?, exactTier: AudioQuality? = nil,
+                                       stopAtExact: Bool,
                                        firstFoundOnly: Bool = false,
                                        onVerified: (@MainActor @Sendable (MenuOption) -> Void)? = nil,
                                        onCandidate: (@MainActor @Sendable (Candidate) -> Void)? = nil) async -> [Candidate] {
         let scripts = await MainActor.run { CustomSourceStore.shared.enabledSources.map { (id: $0.id, name: $0.name) } }
         let (origin, key) = await lookupContext(track)
+        let targetRank = exactTier?.qualityRank ?? ceiling?.qualityRank
         let probeScript: @Sendable ((id: String, name: String)) async -> [Candidate] = { script in
             guard !Task.isCancelled,
                   let (runtime, capabilities) = try? await CustomSourceStore.shared.runtime(for: script.id) else { return [] }
@@ -272,11 +278,12 @@ enum CustomSourceResolver {
             // 与 Android 的 `scanVerified` 同一套提前返回：`firstFoundOnly` 时第一个有结果的平台到手就收工，
             // 不再 join 其余平台；`stopAtExact` 时按档位精确命中才收工。
             return await orderedPlatformResults(platforms, stop: { row in
-                stopAtExact && row.selectionTier.qualityRank == ceiling?.qualityRank
+                guard stopAtExact, let targetRank else { return false }
+                return row.selectionTier.qualityRank >= targetRank
             }, stopOnFirstNonEmpty: firstFoundOnly) { platform in
                 await probePlatform(platform, track: track, origin: origin, key: key, runtime: runtime,
                                     declared: capabilities[platform] ?? [], sourceID: script.id, sourceName: script.name,
-                                    ceiling: ceiling, stopAtExact: stopAtExact, firstFoundOnly: firstFoundOnly,
+                                    ceiling: ceiling, exactTier: exactTier, stopAtExact: stopAtExact, firstFoundOnly: firstFoundOnly,
                                     onVerified: onVerified, onCandidate: onCandidate)
             }
         }
@@ -289,7 +296,7 @@ enum CustomSourceResolver {
                 qualities.append(contentsOf: rows)
                 // 每个脚本只探到第一个成功的平台为止（与 Coda 的 firstFoundOnly 一致）。
                 if firstFoundOnly, !rows.isEmpty { break }
-                if stopAtExact, let ceiling, rows.last?.selectionTier.qualityRank == ceiling.qualityRank { break }
+                if stopAtExact, let targetRank, rows.contains(where: { $0.selectionTier.qualityRank >= targetRank }) { break }
             }
         }
         guard !Task.isCancelled else { return [] }
@@ -336,6 +343,7 @@ enum CustomSourceResolver {
 
     private static func probePlatform(_ platform: String, track: Track, origin: MusicPlatform, key: LookupKey?, runtime: LXScriptRuntime,
                                       declared: [String], sourceID: String, sourceName: String, ceiling: AudioQuality?,
+                                      exactTier: AudioQuality? = nil,
                                       stopAtExact: Bool, firstFoundOnly: Bool,
                                       onVerified: (@MainActor @Sendable (MenuOption) -> Void)?,
                                       onCandidate: (@MainActor @Sendable (Candidate) -> Void)? = nil) async -> [Candidate] {
@@ -343,7 +351,13 @@ enum CustomSourceResolver {
         let known = tokenOrder.reversed().compactMap { key in declared.first { $0.lowercased() == key } }
         let baseTokens = known.isEmpty ? ["flac24bit", "flac", "320k", "128k"] : known
         var candidateTokens: [String]
-        if let ceiling {
+        if let exactTier {
+            candidateTokens = baseTokens.filter { tok in
+                guard let req = queryTier(for: tok) else { return false }
+                return req.qualityRank >= exactTier.qualityRank && (ceiling == nil || req.qualityRank <= ceiling!.qualityRank)
+            }
+            if candidateTokens.isEmpty { return [] }
+        } else if let ceiling {
             let underCeiling = baseTokens.filter { tok in
                 guard let req = queryTier(for: tok) else { return true }
                 return req.qualityRank <= ceiling.qualityRank
@@ -633,6 +647,7 @@ enum CustomSourceResolver {
         case .kugou: "kg"
         case .bodian: "kw"
         case .qishui: declared["qs"] != nil ? "qs" : (declared["qsvip"] != nil ? "qsvip" : "qs")
+        case .spotify, .appleMusic: "wy"
         }
         let order = (own.map { [$0] } ?? []) + searchablePlatforms.filter { $0 != own }
         return order.filter { declared[$0] != nil }
@@ -744,13 +759,8 @@ enum CustomSourceResolver {
 
     private static func musicInfo(platform: String, track: Track, origin: MusicPlatform) async throws -> [String: Any]? {
         let durationMS = max(0, Int(track.duration * 1000))
-        let artistHint = track.artists.first?.name ?? track.artistNames
-        let rawKeyword = (track.name + " " + artistHint).trimmingCharacters(in: .whitespacesAndNewlines)
-        let strippedTitle = PlaybackTrackMatch.strippedTitle(track.name)
-        let strippedKeyword = strippedTitle.isEmpty || strippedTitle == track.name
-            ? rawKeyword
-            : (strippedTitle + " " + artistHint).trimmingCharacters(in: .whitespacesAndNewlines)
-        let queries = strippedKeyword == rawKeyword ? [rawKeyword] : [rawKeyword, strippedKeyword]
+        let queries = PlaybackTrackMatch.searchQueries(for: track)
+        let fallbackQueries = !origin.hasOfficialAudioStream ? PlaybackTrackMatch.crossScriptFallbackQueries(for: track) : []
         var info = baseInfo(name: track.name, artists: track.artistNames, album: track.album.name,
                             durationMS: durationMS, platform: platform)
         switch platform {
@@ -759,11 +769,13 @@ enum CustomSourceResolver {
                 info["songmid"] = String(track.id)
                 return info
             }
-            for q in queries {
-                let res = try? await MusicAPI.search(q, type: .songs, limit: 10, useActivePlatform: false)
-                if let found = res?.songs?.first(where: { PlaybackTrackMatch.matches(track, $0) }) {
-                    info["songmid"] = String(found.id)
-                    return info
+            for (passQueries, crossScript) in [(queries, false), (fallbackQueries, true)] where !passQueries.isEmpty {
+                for q in passQueries {
+                    let res = try? await MusicAPI.search(q, type: .songs, limit: 10, useActivePlatform: false)
+                    if let found = res?.songs?.first(where: { PlaybackTrackMatch.matches(track, $0, allowCrossScriptArtist: crossScript) }) {
+                        info["songmid"] = String(found.id)
+                        return info
+                    }
                 }
             }
             return nil
@@ -774,14 +786,16 @@ enum CustomSourceResolver {
                 info["songId"] = track.id
                 return info
             }
-            for q in queries {
-                let songs = await QQMusicAuth.shared.searchSongs(query: q, limit: 10)
-                if let found = songs.first(where: { PlaybackTrackMatch.matches(track, $0) }),
-                   let meta = await MainActor.run(body: { QQMusicAuth.shared.trackMeta(for: found.id) }) {
-                    info["songmid"] = meta.mid
-                    info["strMediaMid"] = meta.mediaMid.isEmpty ? meta.mid : meta.mediaMid
-                    info["songId"] = found.id
-                    return info
+            for (passQueries, crossScript) in [(queries, false), (fallbackQueries, true)] where !passQueries.isEmpty {
+                for q in passQueries {
+                    let songs = await QQMusicAuth.shared.searchSongs(query: q, limit: 10)
+                    if let found = songs.first(where: { PlaybackTrackMatch.matches(track, $0, allowCrossScriptArtist: crossScript) }),
+                       let meta = await MainActor.run(body: { QQMusicAuth.shared.trackMeta(for: found.id) }) {
+                        info["songmid"] = meta.mid
+                        info["strMediaMid"] = meta.mediaMid.isEmpty ? meta.mid : meta.mediaMid
+                        info["songId"] = found.id
+                        return info
+                    }
                 }
             }
             return nil

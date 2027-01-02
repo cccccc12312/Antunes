@@ -147,16 +147,16 @@ private struct DualPlayerRow: View {
             Button {
                 DualPlayback.shared.select(deck)
                 if deck.hasCurrentTrack { deck.showNowPlaying = true }
-                else { ToastCenter.shared.show("已选中" + label + "播放器，点选歌曲开始播放") }
+                else { ToastCenter.shared.show(String(localized: "已选中\(L(label))播放器，点选歌曲开始播放", bundle: AppLanguage.bundle)) }
             } label: {
                 HStack(spacing: 8) {
                     CachedAsyncImage(url: deck.currentTrack?.album.picUrl?.resizedImageURL(96), animated: false)
                         .frame(width: 40, height: 40).clipShape(RoundedRectangle(cornerRadius: 10))
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(deck.currentTrack?.name ?? label + "播放器").font(.subheadline.weight(.semibold))
+                        Text(deck.currentTrack?.name ?? L(label + "播放器")).font(.subheadline.weight(.semibold))
                         HStack(spacing: 4) {
-                            Text(label).font(.caption2.bold()).foregroundStyle(selected ? Theme.accent : Color.secondary)
-                            Text(deck.currentTrack?.artistNames ?? "点此选择歌单").font(.caption).foregroundStyle(.secondary)
+                            Text(L(label)).font(.caption2.bold()).foregroundStyle(selected ? Theme.accent : Color.secondary)
+                            Text(deck.currentTrack?.artistNames ?? L("点此选择歌单")).font(.caption).foregroundStyle(.secondary)
                         }
                         DeckProgress(clock: deck.clock, duration: deck.duration)
                     }.lineLimit(1)

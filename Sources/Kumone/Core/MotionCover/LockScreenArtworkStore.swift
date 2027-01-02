@@ -20,7 +20,7 @@ final class LockScreenArtworkStore {
     private static let width = 1080
     private static let height = 1440
     private static let horizontalBleed = 4
-    private static let cacheFormat = "native-3x4-bleed-gradient-v7"
+    private static let cacheFormat = "native-3x4-bleed-gradient-v8"
     private static let framesPerSecond: Int32 = 30
     private static let frameCount = 60
     private static let videoExtension = "mp4"
@@ -303,8 +303,9 @@ final class LockScreenArtworkStore {
 
     /// Composes one opaque frame in iOS 26's native 3:4 animated-artwork format:
     /// - the complete cover bleeds slightly past both horizontal edges;
-    /// - its top and bottom edges progressively dissolve into a blurred, dimmed
-    ///   continuation of the same cover, avoiding a visible box.
+    /// - its top and bottom edges extend outward via edge clamping + heavy Gaussian
+    ///   blur and dissolve with an S-curve mask, avoiding double-subject ghosting
+    ///   and harsh horizontal seams.
     nonisolated static func fullScreenComposition(from source: CIImage,
                                                   sourceSize: CGSize,
                                                   outputWidth: CGFloat,
@@ -312,28 +313,6 @@ final class LockScreenArtworkStore {
         guard sourceSize.width > 0, sourceSize.height > 0,
               outputWidth > 0, outputHeight > 0 else { return nil }
         let canvas = CGRect(x: 0, y: 0, width: outputWidth, height: outputHeight)
-
-        // Ambient continuation behind the artwork.
-        let backdropScale = max(outputWidth / sourceSize.width, outputHeight / sourceSize.height)
-        let backdropWidth = sourceSize.width * backdropScale
-        let backdropHeight = sourceSize.height * backdropScale
-        let backdrop = source
-            .transformed(by: CGAffineTransform(scaleX: backdropScale, y: backdropScale))
-            .transformed(by: CGAffineTransform(
-                translationX: (outputWidth - backdropWidth) / 2,
-                y: (outputHeight - backdropHeight) / 2
-            ))
-            .cropped(to: canvas)
-        let blurred = backdrop
-            .clampedToExtent()
-            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 48.0])
-            .cropped(to: canvas)
-        let ambience = CIFilter(name: "CIColorControls", parameters: [
-            kCIInputImageKey: blurred,
-            kCIInputSaturationKey: 0.90,
-            kCIInputBrightnessKey: -0.06,
-            kCIInputContrastKey: 1.02,
-        ])?.outputImage?.cropped(to: canvas) ?? blurred
 
         // Foreground cover: edge-to-edge horizontally, natural aspect ratio.
         let foregroundWidth = outputWidth + CGFloat(Self.horizontalBleed)
@@ -346,17 +325,34 @@ final class LockScreenArtworkStore {
                 y: (outputHeight - foregroundHeight) / 2
             ))
 
+        // Ambient continuation: extend the cover's own top/bottom edge pixels outward
+        // and heavily blur them proportionally to canvas height, eliminating zoomed-in
+        // subject ghosting (e.g. dark halos above heads/hats) while preserving exact
+        // edge color continuity.
+        let blurRadius = max(32.0, outputHeight * 0.085)
+        let blurred = foreground
+            .clampedToExtent()
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: blurRadius])
+            .cropped(to: canvas)
+        let ambience = CIFilter(name: "CIColorControls", parameters: [
+            kCIInputImageKey: blurred,
+            kCIInputSaturationKey: 1.08,
+            kCIInputBrightnessKey: -0.02,
+            kCIInputContrastKey: 1.0,
+        ])?.outputImage?.cropped(to: canvas) ?? blurred
+
         // Vertical visible extent of the foreground inside the 3:4 frame.
         let visibleBottom = max(0, min(outputHeight, (outputHeight - foregroundHeight) / 2))
         let visibleTop = max(0, min(outputHeight, (outputHeight + foregroundHeight) / 2))
         let visibleHeight = visibleTop - visibleBottom
         guard visibleHeight > 0 else { return nil }
-        // Soft top/bottom transition instead of a hard square boundary.
-        let fade = max(1, min(170, visibleHeight * 0.16))
+        // Generous S-curve (CISmoothLinearGradient) dissolve eliminates Mach banding
+        // at both top and bottom boundaries.
+        let fade = max(1, visibleHeight * 0.22)
 
-        func gradient(y0: CGFloat, _ color0: CIColor,
-                      y1: CGFloat, _ color1: CIColor) -> CIImage {
-            CIFilter(name: "CILinearGradient", parameters: [
+        func smoothGradient(y0: CGFloat, _ color0: CIColor,
+                            y1: CGFloat, _ color1: CIColor) -> CIImage {
+            CIFilter(name: "CISmoothLinearGradient", parameters: [
                 "inputPoint0": CIVector(x: 0, y: y0),
                 "inputPoint1": CIVector(x: 0, y: y1),
                 "inputColor0": color0,
@@ -365,8 +361,8 @@ final class LockScreenArtworkStore {
         }
         let black = CIColor(red: 0, green: 0, blue: 0, alpha: 1)
         let white = CIColor(red: 1, green: 1, blue: 1, alpha: 1)
-        let bottomRamp = gradient(y0: visibleBottom, black, y1: visibleBottom + fade, white)
-        let topRamp = gradient(y0: visibleTop - fade, white, y1: visibleTop, black)
+        let bottomRamp = smoothGradient(y0: visibleBottom, black, y1: visibleBottom + fade, white)
+        let topRamp = smoothGradient(y0: visibleTop - fade, white, y1: visibleTop, black)
         let mask = bottomRamp
             .applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: topRamp])
             .cropped(to: canvas)

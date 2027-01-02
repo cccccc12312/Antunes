@@ -35,8 +35,8 @@ struct SongSearchSummary: View {
 struct ListSearchBar: View {
     @Binding var text: String
     @Binding var isFocused: Bool
-    var placeholder = String(localized: "搜索歌单内歌曲")
-    var hint = String(localized: "按歌名、歌手或专辑搜索")
+    var placeholder = String(localized: "搜索歌单内歌曲", bundle: AppLanguage.bundle)
+    var hint = String(localized: "按歌名、歌手或专辑搜索", bundle: AppLanguage.bundle)
     var identifier = "likedSongsSearch"
     let onCancel: () -> Void
     @AppStorage("customGlass") private var customGlass = false
@@ -61,7 +61,7 @@ struct ListSearchBar: View {
 struct FloatingCollectionSearchBar: View {
     @Binding var text: String
     var isActive: Bool
-    var placeholder = String(localized: "搜索歌曲")
+    var placeholder = String(localized: "搜索歌曲", bundle: AppLanguage.bundle)
     var identifier = "likedSongsSearch"
     let onCancel: () -> Void
 

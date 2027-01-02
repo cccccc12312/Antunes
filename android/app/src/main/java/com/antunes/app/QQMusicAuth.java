@@ -2436,7 +2436,101 @@ final class QQMusicAuth {
         return fetchFM();
     }
 
+    private int fmRadarPage = 1;
+
+    private JSONArray fetchPersonalizedFM() {
+        try {
+            JSONObject account = null;
+            synchronized (this) {
+                if (!activeUin.isEmpty()) {
+                    for (int i = 0; i < savedAccounts.length(); i++) {
+                        JSONObject row = savedAccounts.optJSONObject(i);
+                        if (row != null && activeUin.equals(row.optString("uin", ""))) { account = row; break; }
+                    }
+                }
+                if (account == null) {
+                    for (int i = 0; i < savedAccounts.length(); i++) {
+                        JSONObject row = savedAccounts.optJSONObject(i);
+                        JSONObject auth = row != null ? row.optJSONObject("cookies") : null;
+                        if (auth != null && hasCredential(auth)) { account = row; break; }
+                    }
+                }
+            }
+            if (account == null) return null;
+            JSONObject authCookies = account.optJSONObject("cookies");
+            String accUin = account.optString("uin", "");
+            String strId = authCookies != null ? authCookies.optString("str_musicid", "").trim() : "";
+            String credUin = !strId.isEmpty() ? strId : accUin;
+            if (authCookies == null || !hasCredential(authCookies) || credUin.isEmpty()) return null;
+
+            JSONObject dev = null;
+            JSONObject commOverrides = null;
+            String cookieHeader = appCookieHeader(credUin, authCookies);
+            String key = loginKey(authCookies);
+            if (!key.isEmpty()) {
+                try {
+                    dev = readyCollectionDevice();
+                    commOverrides = new JSONObject()
+                        .put("qq", credUin)
+                        .put("authst", key)
+                        .put("tmeLoginType", loginType(authCookies));
+                } catch (Exception ignored) {}
+            }
+
+            // 1) 官方「雷达漫游」个性化接口（music.recommend.TrackRelationServer.GetRadarSong）
+            int page = fmRadarPage;
+            JSONObject radarParam = new JSONObject()
+                .put("Page", page).put("ReqType", 0)
+                .put("FavSongs", new JSONArray()).put("EntranceSongs", new JSONArray());
+            JSONObject radar = null;
+            if (dev != null && commOverrides != null) {
+                try { radar = collectionRPC(dev, "music.recommend.TrackRelationServer", "GetRadarSong", radarParam, commOverrides, cookieHeader); } catch (Exception ignored) {}
+            }
+            if (radar == null) {
+                try { radar = postAppMusicu("music.recommend.TrackRelationServer", "GetRadarSong", radarParam, credUin, authCookies); } catch (Exception ignored) {}
+            }
+            JSONArray vec = radar != null ? radar.optJSONArray("VecSongs") : null;
+            if (vec != null && vec.length() > 0) {
+                JSONArray out = new JSONArray();
+                for (int i = 0; i < vec.length(); i++) {
+                    JSONObject row = vec.optJSONObject(i);
+                    JSONObject tr = row != null ? row.optJSONObject("Track") : null;
+                    if (tr != null) out.put(QQMusicCatalog.normalizeQQSong(tr, i));
+                }
+                if (out.length() > 0) {
+                    fmRadarPage = (radar.optBoolean("HasMore", false) && page < 50) ? (page + 1) : 1;
+                    return out;
+                }
+            }
+
+            // 2) 官方「猜你喜欢」电台（id=99，music.radioProxy.MbTrackRadioSvr.get_radio_track）
+            JSONObject guessParam = new JSONObject().put("id", 99).put("firstplay", 1).put("num", 15);
+            JSONObject guess = null;
+            if (dev != null && commOverrides != null) {
+                try { guess = collectionRPC(dev, "music.radioProxy.MbTrackRadioSvr", "get_radio_track", guessParam, commOverrides, cookieHeader); } catch (Exception ignored) {}
+            }
+            if (guess == null) {
+                try { guess = postAppMusicu("music.radioProxy.MbTrackRadioSvr", "get_radio_track", guessParam, credUin, authCookies); } catch (Exception ignored) {}
+            }
+            JSONArray tracks = guess != null ? guess.optJSONArray("tracks") : null;
+            if (tracks != null && tracks.length() > 0) {
+                JSONArray out = new JSONArray();
+                for (int i = 0; i < tracks.length(); i++) {
+                    JSONObject tr = tracks.optJSONObject(i);
+                    if (tr != null) out.put(QQMusicCatalog.normalizeQQSong(tr, i));
+                }
+                if (out.length() > 0) return out;
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
     JSONObject fetchFM() throws Exception {
+        JSONArray personalized = fetchPersonalizedFM();
+        if (personalized != null && personalized.length() > 0) {
+            return new JSONObject().put("data", personalized);
+        }
         int[] topIds = {26, 27, 4, 62};
         int pick = topIds[new java.security.SecureRandom().nextInt(topIds.length)];
         JSONObject detail = fetchToplistDetail(pick);

@@ -169,6 +169,12 @@ final class OtherAccountPlaylistsModel: ObservableObject {
         case .bodian:
             let raw = await BodianMusicAPI.shared.createdPlaylists(credentials: credentials)
             return await MainActor.run { register(raw) }
+        case .spotify:
+            let raw = (try? await SpotifyMusicAPI.shared.getUserPlaylists())?.filter { $0.isOwned == true && $0.spotify?.isLiked != true } ?? []
+            return await MainActor.run { register(raw) }
+        case .appleMusic:
+            let raw = (try? await AppleMusicAPI.shared.getUserPlaylists(credentials: credentials))?.filter { $0.isOwned == true } ?? []
+            return await MainActor.run { register(raw) }
         case .qq:
             return []
         }
@@ -223,7 +229,7 @@ final class OtherAccountPlaylistsModel: ObservableObject {
             let lists = await netease(accountID: accountID, credentials: credentials, favoritesOnly: true)
             guard let liked = lists.first else { throw MusicProviderError.missingTrack }
             return (String(liked.id), 0)
-        case .kugou, .qishui, .bodian:
+        case .kugou, .qishui, .bodian, .spotify, .appleMusic:
             let liked: ProviderPlaylist?
             if platform == .kugou {
                 let api = KugouMusicAPI(playlistCredentials: credentials)
@@ -232,6 +238,12 @@ final class OtherAccountPlaylistsModel: ObservableObject {
             } else if platform == .qishui {
                 let rows = await QishuiMusicAPI.shared.createdPlaylists(credentials: credentials)
                 liked = rows.first { $0.qishui?.type == 1 || AllPlatformLikedModel.isLikedName($0.name) }
+            } else if platform == .spotify {
+                let rows = (try? await SpotifyMusicAPI.shared.getUserPlaylists()) ?? []
+                liked = rows.first { $0.spotify?.isLiked == true }
+            } else if platform == .appleMusic {
+                let rows = (try? await AppleMusicAPI.shared.getUserPlaylists(credentials: credentials)) ?? []
+                liked = rows.first { AllPlatformLikedModel.isLikedName($0.name) } ?? rows.first
             } else {
                 liked = try await BodianMusicAPI.shared.favoritesPlaylist(account: credentials)
             }
@@ -319,7 +331,7 @@ final class OtherAccountPlaylistsModel: ObservableObject {
                 songIDs: songIDs,
                 adding: true
             )
-        case .kugou, .qishui, .bodian:
+        case .kugou, .qishui, .bodian, .spotify, .appleMusic:
             guard let pid = Int(playlistID) else { throw MusicProviderError.missingTrack }
             try await ExtraPlatformRouter.shared.addTracksForOtherAccount(
                 platform: platform,
@@ -376,7 +388,7 @@ final class OtherAccountPlaylistsModel: ObservableObject {
                 songIDs: songIDs,
                 adding: false
             )
-        case .kugou, .qishui, .bodian:
+        case .kugou, .qishui, .bodian, .spotify, .appleMusic:
             guard let pid = Int(playlistID) else { throw MusicProviderError.missingTrack }
             try await ExtraPlatformRouter.shared.removeTracksForOtherAccount(
                 platform: platform,

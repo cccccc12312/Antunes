@@ -18,15 +18,15 @@ enum SoundEffectPreset: String, CaseIterable, Identifiable, Sendable {
 
     var displayName: String {
         switch self {
-        case .original: return String(localized: "原声")
-        case .pop: return String(localized: "流行")
-        case .rock: return String(localized: "摇滚")
-        case .electronic: return String(localized: "电子")
-        case .classical: return String(localized: "古典")
-        case .jazz: return String(localized: "爵士")
-        case .deepBass: return String(localized: "超重低音")
-        case .clearVocal: return String(localized: "清澈人声")
-        case .custom: return String(localized: "自定义")
+        case .original: return String(localized: "原声", bundle: AppLanguage.bundle)
+        case .pop: return String(localized: "流行", bundle: AppLanguage.bundle)
+        case .rock: return String(localized: "摇滚", bundle: AppLanguage.bundle)
+        case .electronic: return String(localized: "电子", bundle: AppLanguage.bundle)
+        case .classical: return String(localized: "古典", bundle: AppLanguage.bundle)
+        case .jazz: return String(localized: "爵士", bundle: AppLanguage.bundle)
+        case .deepBass: return String(localized: "超重低音", bundle: AppLanguage.bundle)
+        case .clearVocal: return String(localized: "清澈人声", bundle: AppLanguage.bundle)
+        case .custom: return String(localized: "自定义", bundle: AppLanguage.bundle)
         }
     }
 
@@ -47,23 +47,23 @@ enum SoundEffectPreset: String, CaseIterable, Identifiable, Sendable {
     var effectDescription: String {
         switch self {
         case .original:
-            return String(localized: "保留音乐原本的频率与动态")
+            return String(localized: "保留音乐原本的频率与动态", bundle: AppLanguage.bundle)
         case .pop:
-            return String(localized: "提亮节奏与旋律，让整体听感更鲜明")
+            return String(localized: "提亮节奏与旋律，让整体听感更鲜明", bundle: AppLanguage.bundle)
         case .rock:
-            return String(localized: "增强低频冲击与高频亮度，突出吉他和鼓点")
+            return String(localized: "增强低频冲击与高频亮度，突出吉他和鼓点", bundle: AppLanguage.bundle)
         case .electronic:
-            return String(localized: "强化低频下潜与空气感，营造更强电子氛围")
+            return String(localized: "强化低频下潜与空气感，营造更强电子氛围", bundle: AppLanguage.bundle)
         case .classical:
-            return String(localized: "保持中频自然，提升乐器层次与空间细节")
+            return String(localized: "保持中频自然，提升乐器层次与空间细节", bundle: AppLanguage.bundle)
         case .jazz:
-            return String(localized: "温暖低频并柔和提升高频，突出器乐质感")
+            return String(localized: "温暖低频并柔和提升高频，突出器乐质感", bundle: AppLanguage.bundle)
         case .deepBass:
-            return String(localized: "显著增强低频下潜与弹性，适合强节奏音乐")
+            return String(localized: "显著增强低频下潜与弹性，适合强节奏音乐", bundle: AppLanguage.bundle)
         case .clearVocal:
-            return String(localized: "收紧低频并抬升中高频，让歌声更靠前")
+            return String(localized: "收紧低频并抬升中高频，让歌声更靠前", bundle: AppLanguage.bundle)
         case .custom:
-            return String(localized: "按照均衡器设置调整各个频段")
+            return String(localized: "按照均衡器设置调整各个频段", bundle: AppLanguage.bundle)
         }
     }
 

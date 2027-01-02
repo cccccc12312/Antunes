@@ -364,7 +364,7 @@ final class SongCommentsContent: ObservableObject {
             return try await MusicAPI.neteaseSongComments(songID: targetSongID, limit: pageSize, offset: offset, using: client)
         case .qq:
             return await QQMusicAuth.shared.fetchComments(songID: targetSongID, pagenum: offset / pageSize, pagesize: pageSize)
-        case .kugou, .qishui, .bodian:
+        case .kugou, .qishui, .bodian, .spotify, .appleMusic:
             return try await ExtraPlatformRouter.shared.songComments(songID: targetSongID, limit: pageSize, offset: offset)
         }
     }
@@ -375,7 +375,7 @@ final class SongCommentsContent: ObservableObject {
             return try await MusicAPI.neteaseHotComments(songID: targetSongID, limit: pageSize, offset: offset, using: client)
         case .qq:
             return await QQMusicAuth.shared.fetchComments(songID: targetSongID, pagenum: max(1, offset / pageSize), pagesize: pageSize, hotOnly: true)
-        case .kugou, .qishui, .bodian:
+        case .kugou, .qishui, .bodian, .spotify, .appleMusic:
             return try await ExtraPlatformRouter.shared.songHotComments(songID: targetSongID, limit: pageSize, offset: offset)
         }
     }
@@ -405,7 +405,7 @@ final class SongCommentsContent: ObservableObject {
             return try await MusicAPI.search(query, type: .songs, limit: limit, offset: 0, useActivePlatform: false, using: client).songs ?? []
         case .qq:
             return await QQMusicAuth.shared.searchSongs(query: query, limit: limit)
-        case .kugou, .qishui, .bodian:
+        case .kugou, .qishui, .bodian, .spotify, .appleMusic:
             return try await ExtraPlatformRouter.shared.search(query, type: .songs, limit: limit, offset: 0, platform: platform).songs ?? []
         }
     }

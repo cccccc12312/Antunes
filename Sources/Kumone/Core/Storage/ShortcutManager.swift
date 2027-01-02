@@ -51,7 +51,7 @@ public struct UserShortcut: Codable, Equatable {
     }
 
     public var displayString: String {
-        if key.isEmpty { return String(localized: "无") }
+        if key.isEmpty { return String(localized: "无", bundle: AppLanguage.bundle) }
         var str = ""
         if modifiers.contains(.control) { str += "⌃" }
         if modifiers.contains(.option) { str += "⌥" }
@@ -102,17 +102,17 @@ public enum ShortcutAction: String, Codable, CaseIterable, Identifiable, Hashabl
 
     public var displayName: String {
         switch self {
-        case .togglePlayPause: return String(localized: "播放 / 暂停")
-        case .nextTrack: return String(localized: "下一首")
-        case .previousTrack: return String(localized: "上一首")
-        case .cycleQueueOrder: return String(localized: "播放顺序")
-        case .cycleRepeatMode: return String(localized: "循环模式")
-        case .toggleLike: return String(localized: "喜欢")
-        case .toggleLyrics: return String(localized: "歌词")
-        case .toggleQueue: return String(localized: "播放队列")
-        case .closeImmersive: return String(localized: "关闭播放页")
-        case .volumeUp: return String(localized: "增加音量")
-        case .volumeDown: return String(localized: "减少音量")
+        case .togglePlayPause: return String(localized: "播放 / 暂停", bundle: AppLanguage.bundle)
+        case .nextTrack: return String(localized: "下一首", bundle: AppLanguage.bundle)
+        case .previousTrack: return String(localized: "上一首", bundle: AppLanguage.bundle)
+        case .cycleQueueOrder: return String(localized: "播放顺序", bundle: AppLanguage.bundle)
+        case .cycleRepeatMode: return String(localized: "循环模式", bundle: AppLanguage.bundle)
+        case .toggleLike: return String(localized: "喜欢", bundle: AppLanguage.bundle)
+        case .toggleLyrics: return String(localized: "歌词", bundle: AppLanguage.bundle)
+        case .toggleQueue: return String(localized: "播放队列", bundle: AppLanguage.bundle)
+        case .closeImmersive: return String(localized: "关闭播放页", bundle: AppLanguage.bundle)
+        case .volumeUp: return String(localized: "增加音量", bundle: AppLanguage.bundle)
+        case .volumeDown: return String(localized: "减少音量", bundle: AppLanguage.bundle)
         }
     }
 
@@ -158,8 +158,8 @@ enum ShortcutSettingsError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .invalidShortcut: String(localized: "此组合无法用作全局快捷键")
-        case .registrationFailed: String(localized: "快捷键不可用，原设置已保留")
+        case .invalidShortcut: String(localized: "此组合无法用作全局快捷键", bundle: AppLanguage.bundle)
+        case .registrationFailed: String(localized: "快捷键不可用，原设置已保留", bundle: AppLanguage.bundle)
         }
     }
 }
@@ -210,14 +210,14 @@ final class ShortcutManager: ObservableObject {
         } catch {
             // Retain unreadable stored data; defaults keep the app usable until the user replaces it.
             logger.error("Cannot load shortcuts: \(error.localizedDescription)")
-            ToastCenter.shared.show(String(localized: "无法读取快捷键，暂用默认设置"))
+            ToastCenter.shared.show(String(localized: "无法读取快捷键，暂用默认设置", bundle: AppLanguage.bundle))
         }
         for (action, shortcut) in globalShortcuts where !shortcut.key.isEmpty {
             switch hotKeys.registerForAction(action, shortcut: shortcut) {
             case .registered: break
             case .invalidShortcut, .registrationFailed:
                 logger.error("Cannot restore global shortcut for \(action.rawValue)")
-                ToastCenter.shared.show(String(localized: "全局快捷键未能启用"))
+                ToastCenter.shared.show(String(localized: "全局快捷键未能启用", bundle: AppLanguage.bundle))
             }
         }
     }

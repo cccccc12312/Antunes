@@ -371,7 +371,7 @@ struct SidebarCommandButton: View {
     @ObservedObject private var state = SidebarState.shared
 
     var body: some View {
-        Button(state.isOpen ? String(localized: "隐藏边栏") : String(localized: "显示边栏")) {
+        Button(state.isOpen ? String(localized: "隐藏边栏", bundle: AppLanguage.bundle) : String(localized: "显示边栏", bundle: AppLanguage.bundle)) {
             state.toggle()
         }
         .keyboardShortcut("s", modifiers: [.command, .control])

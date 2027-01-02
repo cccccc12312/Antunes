@@ -54,11 +54,11 @@ struct PlayContext: Codable, Hashable {
         .init(kind: .artist, id: id, name: name)
     }
 
-    static var daily: PlayContext { .init(kind: .daily, id: 0, name: String(localized: "每日推荐")) }
-    static var cloud: PlayContext { .init(kind: .cloud, id: 0, name: String(localized: "音乐云盘")) }
-    static var recents: PlayContext { .init(kind: .recents, id: 0, name: String(localized: "最近播放")) }
-    static var heartbeat: PlayContext { .init(kind: .heartbeat, id: 0, name: String(localized: "心动模式")) }
-    static var fm: PlayContext { .init(kind: .fm, id: 0, name: String(localized: "私人漫游")) }
+    static var daily: PlayContext { .init(kind: .daily, id: 0, name: String(localized: "每日推荐", bundle: AppLanguage.bundle)) }
+    static var cloud: PlayContext { .init(kind: .cloud, id: 0, name: String(localized: "音乐云盘", bundle: AppLanguage.bundle)) }
+    static var recents: PlayContext { .init(kind: .recents, id: 0, name: String(localized: "最近播放", bundle: AppLanguage.bundle)) }
+    static var heartbeat: PlayContext { .init(kind: .heartbeat, id: 0, name: String(localized: "心动模式", bundle: AppLanguage.bundle)) }
+    static var fm: PlayContext { .init(kind: .fm, id: 0, name: String(localized: "私人漫游", bundle: AppLanguage.bundle)) }
 
     /// Identity is the place, not its current title — a renamed playlist is
     /// still the same entry in the recents list.

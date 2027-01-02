@@ -726,13 +726,20 @@ final class CustomSourceManager {
     }
 
     ResolvedStream bestAvailable(JSONObject track, String ceiling, MusicApi api, QQMusicAuth qqAuth, ExtraPlatformAuth extraAuth) {
+        return bestAvailable(track, ceiling, null, api, qqAuth, extraAuth);
+    }
+
+    ResolvedStream bestAvailable(JSONObject track, String ceiling, String exactTier, MusicApi api, QQMusicAuth qqAuth, ExtraPlatformAuth extraAuth) {
         LookupKey key = lookupKey(track, api, qqAuth, extraAuth);
-        // 播放链路只要拿到每个平台的最高可用档就停，不再把低档全部问一遍。
-        var found = scanVerified(track, api, qqAuth, extraAuth, key, ceiling, false, true, null);
+        boolean strict = exactTier != null && !exactTier.isEmpty();
+        int minRank = strict ? customTierRank(exactTier) : -1;
+        // 播放链路：路径优先拿到首个可用平台即停；音质优先（strict）只探测达标档位，未达标时继续探后续平台/脚本。
+        var found = scanVerified(track, api, qqAuth, extraAuth, key, ceiling, minRank, strict, !strict, null);
         if (!key.equals(lookupKey(track, api, qqAuth, extraAuth))) return null;
-        rememberOptions(key, found);
+        if (!strict) rememberOptions(key, found);
         ProbeRow best = null;
         for (var row : found) {
+            if (strict && row.rank() < minRank) continue;
             if (best == null || row.rank() > best.rank()) best = row;
         }
         return best != null ? best.candidate().stream() : null;
@@ -765,6 +772,12 @@ final class CustomSourceManager {
     private List<ProbeRow> scanVerified(JSONObject track, MusicApi api, QQMusicAuth qqAuth, ExtraPlatformAuth extraAuth,
                                         LookupKey key, String ceiling, boolean stopAtExact, boolean firstFoundOnly,
                                         Consumer<ProbeRow> onVerified) {
+        return scanVerified(track, api, qqAuth, extraAuth, key, ceiling, -1, stopAtExact, firstFoundOnly, onVerified);
+    }
+
+    private List<ProbeRow> scanVerified(JSONObject track, MusicApi api, QQMusicAuth qqAuth, ExtraPlatformAuth extraAuth,
+                                        LookupKey key, String ceiling, int minRank, boolean stopAtExact, boolean firstFoundOnly,
+                                        Consumer<ProbeRow> onVerified) {
         List<JSONObject> enabled = new ArrayList<>();
         synchronized (this) {
             for (JSONObject source : sources) if (source.optBoolean("isEnabled", true)) enabled.add(source);
@@ -772,6 +785,7 @@ final class CustomSourceManager {
         String origin = key.origin();
         long duration = sourceDurationMs(track);
         int maxRank = ceiling == null ? Integer.MAX_VALUE : customTierRank(ceiling);
+        int targetRank = minRank >= 0 ? minRank : maxRank;
         List<ProbeRow> results = new ArrayList<>();
         for (var source : enabled) {
             if (Thread.currentThread().isInterrupted()) break;
@@ -790,14 +804,14 @@ final class CustomSourceManager {
                     catch (ExecutionException failedPlatform) { continue; }
                     if (match.info() == null) continue;
                     var rows = probePlatform(runtime, id, name, match.platform(), match.info(), duration,
-                                             maxRank, stopAtExact, firstFoundOnly, onVerified);
+                                             maxRank, minRank, stopAtExact, firstFoundOnly, onVerified);
                     long now = SystemClock.elapsedRealtime();
                     for (ProbeRow row : rows)
                         verifiedHits.put(hitKey(track.optLong("id"), row.sourceId(),
                                 row.candidate().stream().sourcePlatform, row.token()), new VerifiedHit(row.candidate().stream(), now));
                     results.addAll(rows);
                     if (firstFoundOnly && !rows.isEmpty()) return results;
-                    if (stopAtExact && !rows.isEmpty() && rows.get(rows.size()-1).rank() == maxRank)
+                    if (stopAtExact && !rows.isEmpty() && rows.get(rows.size()-1).rank() >= targetRank)
                         return results;
                 }
             } catch (InterruptedException interrupted) {
@@ -812,7 +826,7 @@ final class CustomSourceManager {
     }
 
     private static List<ProbeRow> probePlatform(ScriptRuntime runtime, String sourceId, String name, String platform,
-                                                 JSONObject info, long duration, int maxRank, boolean stopAtExact,
+                                                 JSONObject info, long duration, int maxRank, int minRank, boolean stopAtExact,
                                                  boolean firstFoundOnly, Consumer<ProbeRow> onVerified) {
         List<String> declared = runtime.capabilities.get(platform);
         List<String> tokens = new ArrayList<>();
@@ -825,11 +839,14 @@ final class CustomSourceManager {
         Collections.reverse(tokens);
         List<String> candidateTokens = new ArrayList<>();
         for (String token : tokens) {
-            if (customTierRank(tokenToAntunesQuality(token)) <= maxRank) candidateTokens.add(token);
+            int rank = customTierRank(tokenToAntunesQuality(token));
+            if (rank <= maxRank && (minRank < 0 || rank >= minRank)) candidateTokens.add(token);
         }
-        if (candidateTokens.isEmpty() && !tokens.isEmpty()) {
-            candidateTokens.add(tokens.get(tokens.size() - 1));
+        if (candidateTokens.isEmpty()) {
+            if (minRank >= 0) return Collections.emptyList();
+            if (!tokens.isEmpty()) candidateTokens.add(tokens.get(tokens.size() - 1));
         }
+        int targetRank = minRank >= 0 ? minRank : maxRank;
         List<ProbeRow> rows = new ArrayList<>();
         for (String token : candidateTokens) {
             if (Thread.currentThread().isInterrupted()) break;
@@ -838,11 +855,12 @@ final class CustomSourceManager {
                 VerifiedCandidate candidate = verifiedStream(url, duration, token, name, platform);
                 if (candidate == null) continue;
                 ProbeRow row = new ProbeRow(sourceId, token, candidate);
-                if (!candidateTokens.equals(Collections.singletonList(tokens.get(tokens.size() - 1))) && row.rank() > maxRank) continue;
+                if (minRank >= 0 && row.rank() < minRank) continue;
+                if (minRank < 0 && !candidateTokens.equals(Collections.singletonList(tokens.get(tokens.size() - 1))) && row.rank() > maxRank) continue;
                 rows.add(row);
                 if (onVerified != null) onVerified.accept(row);
                 if (firstFoundOnly) break;
-                if (stopAtExact && row.rank() == maxRank) break;
+                if (stopAtExact && row.rank() >= targetRank) break;
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 break;

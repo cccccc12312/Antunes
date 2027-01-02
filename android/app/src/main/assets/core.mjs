@@ -98,7 +98,16 @@ export function preserveTrackCovers(incoming,previous) {
   });
 }
 export function time(ms) { const s=Math.floor(Math.max(0,Number(ms)||0)/1000);return `${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`; }
-export function count(n) { return n>=100000000?`${(n/100000000).toFixed(1)}亿`:n>=10000?`${(n/10000).toFixed(1)}万`:String(n||0); }
+export function count(n) {
+  const num = Number(n) || 0;
+  const isZh = typeof globalThis !== 'undefined' && typeof globalThis.__isZh === 'boolean'
+    ? globalThis.__isZh
+    : /^zh\b/i.test((typeof globalThis !== 'undefined' && (globalThis.KumoneNative?.systemLanguage?.() || globalThis.navigator?.language)) || 'zh');
+  if (isZh) {
+    return num>=100000000?`${(num/100000000).toFixed(1)}亿`:num>=10000?`${(num/10000).toFixed(1)}万`:String(num);
+  }
+  return num>=1000000000?`${(num/1000000000).toFixed(1)}B`:num>=1000000?`${(num/1000000).toFixed(1)}M`:num>=10000?`${(num/1000).toFixed(1)}K`:String(num);
+}
 // 酷我 LRCX：`<a,b>` 的数值是带因子混淆的逐字时间，因子存在八进制 `[kuwo:NN]` 里
 // （start=|a+b|/(2·k1)，duration=|a−b|/(2·k2)）。与 iOS BodianMusicAPI.lyricResponse 同一算法；
 // 不解析的话 `<806,682>by` 会被当成歌词正文原样显示。

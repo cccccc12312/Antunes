@@ -774,7 +774,7 @@ final class PlayerService: ObservableObject {
             finishCountedRepeat()
             advanceToNext(userInitiated: true)
         } else {
-            ToastCenter.shared.show(String(localized: "已添加到下一首播放"))
+            ToastCenter.shared.show(String(localized: "已添加到下一首播放", bundle: AppLanguage.bundle))
         }
     }
 
@@ -1399,7 +1399,7 @@ final class PlayerService: ObservableObject {
             endBackgroundTransitionTask()
             if engine.currentItem == nil || progress >= duration { isPlaying = false }
             if let station = styleRadio { retryStyleAdvance(station) }
-            else { ToastCenter.shared.show(String(localized: "暂未取得下一首，请点击下一首重试")) }
+            else { ToastCenter.shared.show(String(localized: "暂未取得下一首，请点击下一首重试", bundle: AppLanguage.bundle)) }
             return
         }
         fmPlayingInsertion = false
@@ -1451,7 +1451,7 @@ final class PlayerService: ObservableObject {
         if idx >= activeQueue.count {
             guard repeatMode == .all else {
                 if userInitiated {
-                    ToastCenter.shared.show(String(localized: "已经是最后一首了"))
+                    ToastCenter.shared.show(String(localized: "已经是最后一首了", bundle: AppLanguage.bundle))
                 } else {
                     isPlaying = false
                     self.systemSession?.updateElapsed(progress, rate: 0)
@@ -1846,14 +1846,21 @@ final class PlayerService: ObservableObject {
                     for: track.id,
                     requestedQuality: quality,
                 ) {
-                    guard generation == resolveGeneration else { return }
-                    let lease = await AudioCache.shared.retain(cached)
-                    guard generation == resolveGeneration else {
-                        releaseAudioCacheLease(lease)
+                    let cachedMeetsPreferred: Bool = {
+                        guard mode == .qualityPriority else { return true }
+                        guard let served = cached.metadata.servedQuality.flatMap(AudioQuality.init(rawValue:)) else { return false }
+                        return served.qualityRank >= preferred.qualityRank
+                    }()
+                    if cachedMeetsPreferred {
+                        guard generation == resolveGeneration else { return }
+                        let lease = await AudioCache.shared.retain(cached)
+                        guard generation == resolveGeneration else {
+                            releaseAudioCacheLease(lease)
+                            return
+                        }
+                        await installCachedEntry(cached, lease: lease, for: track, generation: generation, resumeAt: resumeAt)
                         return
                     }
-                    await installCachedEntry(cached, lease: lease, for: track, generation: generation, resumeAt: resumeAt)
-                    return
                 }
             } catch {
                 Self.resolveLog.warning("Audio cache lookup failed: \(error.localizedDescription, privacy: .public)")
@@ -1920,7 +1927,7 @@ final class PlayerService: ObservableObject {
                 if await loadAlternateSource(for: track, generation: generation, resumeAt: resumeAt, requested: preferred) { return }
                 guard generation == resolveGeneration else { return }
                 isTrial = true
-                ToastCenter.shared.show(String(localized: "VIP 歌曲，当前为试听片段"))
+                ToastCenter.shared.show(String(localized: "VIP 歌曲，当前为试听片段", bundle: AppLanguage.bundle))
             }
             await installOfficialPlayback(official, for: track, generation: generation,
                                           activeOfficial: activeOfficial, resumeAt: resumeAt)
@@ -1971,6 +1978,19 @@ final class PlayerService: ObservableObject {
     private func resolveOfficialPlayback(for track: Track, officialTrack: Track?, provider: MusicPlatform,
                                          crossOfficial: Bool, preferred: AudioQuality, strictTier: AudioQuality?,
                                          activeOfficial: MusicPlatform?, generation: Int) async -> OfficialPlayback? {
+        guard provider.hasOfficialAudioStream else {
+            let mode = PlaybackSources.shared.mode
+            let hasAccountFallback = mode.allowsAccounts && !PlaybackSources.shared.savedAccounts(excluding: provider.source).isEmpty
+            let hasCustomFallback = mode.allowsCustom && CustomSourceStore.shared.hasEnabledSources
+            if mode == .official || (!hasAccountFallback && !hasCustomFallback) {
+                lastResolveFailure = provider == .appleMusic
+                    ? L("Apple Music 不提供官方音源，请启用其他平台或自定义音源")
+                    : L("Spotify 不提供官方音源，请启用其他平台或自定义音源")
+            } else {
+                lastResolveFailure = L("其他平台或自定义音源未匹配到该歌曲")
+            }
+            return nil
+        }
         guard let officialTrack else { return nil }
         let choices = AudioQuality.choices(for: provider)
         let clampedTier = preferred.atMost(in: choices)
@@ -2203,7 +2223,9 @@ final class PlayerService: ObservableObject {
                                                               generation: generation, resumeAt: resumeAt) }
         }
         let candidates = await CustomSourceResolver.availableQualities(track: track, ceiling: ceiling,
-                                                                      firstFoundOnly: true, onCandidate: onCandidate)
+                                                                      exactTier: exactTier,
+                                                                      firstFoundOnly: exactTier == nil,
+                                                                      onCandidate: onCandidate)
         if gate.started {
             await gate.task?.value
             return true
@@ -2229,41 +2251,54 @@ final class PlayerService: ObservableObject {
         // 「其他已登录平台」模式下，搜索切到别的平台只是拉取列表，本体仍在当前主平台中：
         // 排除当前主平台（active）而非搜索来源平台（current），并优先尝试 current 平台。
         let excluded = mode.allowsOfficial && activeOfficialPlatform(for: track, mode: mode) == nil ? current : active.source
-        let query = track.name + " " + track.artistNames
+        let queries = PlaybackTrackMatch.searchQueries(for: track)
         var candidates = await settings.rankedAccounts(excluding: excluded)
         if mode == .accounts { candidates = candidates.filter { $0.isMember == true } }
         let preferred = exactTier ?? requested ?? SettingsManager.shared.audioQuality
-        for account in candidates {
-            guard generation == resolveGeneration, settings.mode == mode else { return false }
-            guard attemptedPlaybackSources.insert(account.key).inserted else { continue }
-            if let resolved = try? await resolveSavedSource(account, track: track, query: query,
-                                                            preferred: preferred, exactTier: exactTier),
-               let url = Optional(resolved.url), let quality = Optional(resolved.quality),
-               generation == resolveGeneration, settings.mode == mode,
-               exactTier == nil || (AudioQuality(rawValue: quality)?.qualityRank ?? -1) >= exactTier!.qualityRank,
-               settings.savedAccounts(excluding: excluded).contains(where: { $0.key == account.key && $0.credentials == account.credentials }) {
-                playingAlternateSource = true
-                playingOffline = false
-                borrowedPlatform = account.platform.displayTag
-                customSourcePlatform = nil
-                servedQuality = quality
-                // 借来的文件时长和原平台元数据可能不同，用解析阶段量到的真实时长，
-                // 进度条与歌词才对得上。
-                let durationMS = Int((resolved.durationSeconds * 1000).rounded())
-                // 借来的无损/母带同样是 flac，AVFoundation 流式 seek 会落错采样；
-                // 和官方 flac 一样先整曲落盘，再交给按帧播放器，进度条与声音才一致。
-                if Self.isLosslessQuality(quality) || url.pathExtension.lowercased() == "flac" {
-                    if let local = await Self.downloadBorrowedFLAC(url, platform: account.platform.rawValue,
-                                                                    trackID: track.id, quality: quality) {
-                        installLocalFLACFile(local, for: track, generation: generation,
-                                             durationSeconds: resolved.durationSeconds, resumeAt: resumeAt)
-                        return true
+        // 两轮匹配：第一轮在所有候选账号中严格匹配歌手；仅当来源为 Spotify 且第一轮全部未命中时，
+        // 第二轮启用跨语种歌手兜底（歌名 + 专辑/精确时长），避免翻唱在第一轮截胡有版权平台。
+        let passes: [(queries: [String], crossScript: Bool)] = !current.platform.hasOfficialAudioStream
+            ? [(queries, false), (PlaybackTrackMatch.crossScriptFallbackQueries(for: track), true)]
+            : [(queries, false)]
+        for pass in passes where !pass.queries.isEmpty {
+            for account in candidates {
+                guard generation == resolveGeneration, settings.mode == mode else { return false }
+                let attemptKey = pass.crossScript ? "\(account.key)#cs" : account.key
+                guard attemptedPlaybackSources.insert(attemptKey).inserted else { continue }
+                var resolved: (url: URL, quality: String, durationSeconds: Double)? = nil
+                for q in pass.queries {
+                    guard generation == resolveGeneration, settings.mode == mode else { return false }
+                    if let hit = try? await resolveSavedSource(account, track: track, query: q,
+                                                               preferred: preferred, exactTier: exactTier,
+                                                               allowCrossScriptArtist: pass.crossScript) {
+                        resolved = hit
+                        break
                     }
                 }
-                await installResolvedAsset(AVURLAsset(url: url), for: track, generation: generation,
-                                           durationMS: durationMS,
-                                           remoteURL: url, resourceLoader: nil, resumeAt: resumeAt)
-                return true
+                if let resolved,
+                   let url = Optional(resolved.url), let quality = Optional(resolved.quality),
+                   generation == resolveGeneration, settings.mode == mode,
+                   exactTier == nil || (AudioQuality(rawValue: quality)?.qualityRank ?? -1) >= exactTier!.qualityRank,
+                   settings.savedAccounts(excluding: excluded).contains(where: { $0.key == account.key && $0.credentials == account.credentials }) {
+                    playingAlternateSource = true
+                    playingOffline = false
+                    borrowedPlatform = account.platform.displayTag
+                    customSourcePlatform = nil
+                    servedQuality = quality
+                    let durationMS = Int((resolved.durationSeconds * 1000).rounded())
+                    if Self.isLosslessQuality(quality) || url.pathExtension.lowercased() == "flac" {
+                        if let local = await Self.downloadBorrowedFLAC(url, platform: account.platform.rawValue,
+                                                                        trackID: track.id, quality: quality) {
+                            installLocalFLACFile(local, for: track, generation: generation,
+                                                 durationSeconds: resolved.durationSeconds, resumeAt: resumeAt)
+                            return true
+                        }
+                    }
+                    await installResolvedAsset(AVURLAsset(url: url), for: track, generation: generation,
+                                               durationMS: durationMS,
+                                               remoteURL: url, resourceLoader: nil, resumeAt: resumeAt)
+                    return true
+                }
             }
         }
         return false
@@ -2291,7 +2326,8 @@ final class PlayerService: ObservableObject {
     }
 
     private func resolveSavedSource(_ account: SavedPlaybackAccount, track: Track, query: String,
-                                    preferred: AudioQuality, exactTier: AudioQuality? = nil) async throws -> (url: URL, quality: String, durationSeconds: Double)? {
+                                    preferred: AudioQuality, exactTier: AudioQuality? = nil,
+                                    allowCrossScriptArtist: Bool = false) async throws -> (url: URL, quality: String, durationSeconds: Double)? {
         // 跨平台借源也跟随用户在设置里选的档位（此前一律 standard，才只能拿到标准音质）。
         let wantedQuality = preferred.atMost(in: AudioQuality.choices(for: account.platform.platform))
         let wantedLevel = wantedQuality.rawValue
@@ -2313,13 +2349,14 @@ final class PlayerService: ObservableObject {
             let client = MusicClient(configuration: configuration, persistsCookies: false)
             client.setCookies(account.credentials)
             let result = try await MusicAPI.search(query, type: .songs, limit: 10, useActivePlatform: false, using: client)
-            guard let song = result.songs?.first(where: { PlaybackTrackMatch.matches(track, $0) }) else { return nil }
+            guard let song = result.songs?.first(where: { PlaybackTrackMatch.matches(track, $0, allowCrossScriptArtist: allowCrossScriptArtist) }) else { return nil }
             var found: (String, String)?
             let levels = exactTier == nil ? MusicAPI.playbackFallbackLevels(from: wantedLevel) : [wantedLevel]
             for level in levels {
                 try Task.checkCancellation()
                 guard let response = try? await MusicAPI.songURL(ids: [song.id], level: level, using: client, useActivePlatform: false).first,
-                      response.freeTrialInfo == nil, response.code == 200, let url = response.url else { continue }
+                      response.freeTrialInfo == nil, response.code == 200, let rawUrl = response.url else { continue }
+                let url = rawUrl.replacingOccurrences(of: "http://", with: "https://")
                 let served = response.servedQualityLevel(forRequested: level)
                 if let exactTier, (AudioQuality(rawValue: served)?.qualityRank ?? -1) < exactTier.qualityRank { continue }
                 found = (url, served)
@@ -2327,13 +2364,15 @@ final class PlayerService: ObservableObject {
             }
             source = found
         case .qq:
-            source = await QQMusicAuth.shared.playbackFromSavedAccount(account, track: track, query: query, quality: wantedQuality)
-                .map { ($0.url.absoluteString, $0.level) }
+            source = await QQMusicAuth.shared.playbackFromSavedAccount(account, track: track, query: query, quality: wantedQuality, allowCrossScriptArtist: allowCrossScriptArtist)
+                .map { ($0.url.absoluteString.replacingOccurrences(of: "http://", with: "https://"), $0.level) }
         case .kugou:
             let api = KugouMusicAPI(playbackCredentials: account.credentials)
             let songs = try await api.searchSongs(keyword: query, limit: 10)
             guard let song = songs.first(where: { PlaybackTrackMatch.matches(track, title: $0.name, artist: $0.artists,
-                                                                           durationMS: $0.duration * 1_000) }),
+                                                                           album: $0.album,
+                                                                           durationMS: $0.duration * 1_000,
+                                                                           allowCrossScriptArtist: allowCrossScriptArtist) }),
                   let result = try await api.songURLResult(song: song, quality: providerQuality) else { return nil }
             source = (result.url, result.quality?.rawValue ?? "standard")
         case .bodian:
@@ -2341,13 +2380,17 @@ final class PlayerService: ObservableObject {
             try api.restore(account.credentials)
             let songs = try await api.searchSongs(keyword: query, limit: 10, offset: 0).songs
             guard let reference = songs.first(where: { PlaybackTrackMatch.matches(track, title: $0.name, artist: $0.artists,
-                                                                                durationMS: $0.duration * 1_000) })?.bodian else { return nil }
+                                                                                album: $0.album,
+                                                                                durationMS: $0.duration * 1_000,
+                                                                                allowCrossScriptArtist: allowCrossScriptArtist) })?.bodian else { return nil }
             let result = try await api.playback(reference, quality: wantedQuality)
             source = (result.url, result.quality.rawValue)
         case .qishui:
             let api = QishuiMusicAPI()
             try api.restore(account.credentials)
             source = try await api.firstPartyPlaybackForAlternateAccount(track: track, query: query, quality: wantedQuality).map { ($0.url, $0.level.rawValue) }
+        case .spotify, .appleMusic:
+            return nil
         }
         guard let source else { return nil }
         let localURL = account.platform == .qishui ? URL(string: source.0).flatMap { $0.isFileURL ? $0 : nil } : nil
@@ -2752,8 +2795,8 @@ final class PlayerService: ObservableObject {
             ?? track.playability(privilege: nil,
                                  isLoggedIn: AccountStore.shared.isLoggedIn,
                                  vipType: AccountStore.shared.vipType).reason
-            ?? lastRefusalCode.map { String(localized: "网易云未给出播放地址（\($0)）") }
-        ToastCenter.shared.show(String(localized: "《\(track.name)》无法播放\(reason.map { "：\($0)" } ?? "")"))
+            ?? lastRefusalCode.map { String(localized: "网易云未给出播放地址（\($0)）", bundle: AppLanguage.bundle) }
+        ToastCenter.shared.show(String(localized: "《\(track.name)》无法播放\(reason.map { "：\($0)" } ?? "")", bundle: AppLanguage.bundle))
         engine.replaceCurrentItem(with: nil)
         releaseCurrentPlaybackResources()
         AudioSpectrum.shared.markIdle()
@@ -3311,7 +3354,7 @@ final class PlayerService: ObservableObject {
                         fromQQ = true
                         response = await QQMusicAuth.shared.fetchLyrics(songmid: meta.mid)
                     }
-                case .kugou, .qishui, .bodian:
+                case .kugou, .qishui, .bodian, .spotify, .appleMusic:
                     response = try? await ProviderPlatformOverride.runHome(as: platform) {
                         try await ExtraPlatformRouter.shared.lyric(id: track.id)
                     }
@@ -3640,7 +3683,7 @@ final class PlayerService: ObservableObject {
             let skipped = initialSkipped + selected.skipped
             self.pendingAutoAdvance = true
             self.startPlaying(selected.candidate.track, localLease: selected.lease)
-            if skipped > 0 { ToastCenter.shared.show(String(localized: "已跳过 \(skipped) 首未下载歌曲")) }
+            if skipped > 0 { ToastCenter.shared.show(String(localized: "已跳过 \(skipped) 首未下载歌曲", bundle: AppLanguage.bundle)) }
         }
     }
 

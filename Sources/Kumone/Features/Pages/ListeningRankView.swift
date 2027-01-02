@@ -253,7 +253,7 @@ struct ListeningRankView: View {
         }
         guard let uid = key.ownerID else {
             errorMessage = account.hasAuthCookie
-                ? String(localized: "账号资料尚未就绪") : String(localized: "登录后才有听歌排行")
+                ? String(localized: "账号资料尚未就绪", bundle: AppLanguage.bundle) : String(localized: "登录后才有听歌排行", bundle: AppLanguage.bundle)
             isLoading = false
             return
         }

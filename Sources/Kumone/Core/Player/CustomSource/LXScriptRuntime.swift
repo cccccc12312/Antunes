@@ -24,11 +24,11 @@ final class LXScriptRuntime: @unchecked Sendable {
 
         var errorDescription: String? {
             switch self {
-            case .unavailable: return String(localized: "无法创建脚本运行环境")
+            case .unavailable: return String(localized: "无法创建脚本运行环境", bundle: AppLanguage.bundle)
             case .script(let message): return message
-            case .initTimedOut: return String(localized: "脚本未在限定时间内完成初始化")
-            case .requestTimedOut: return String(localized: "音源请求超时")
-            case .notLoaded: return String(localized: "音源脚本未加载")
+            case .initTimedOut: return String(localized: "脚本未在限定时间内完成初始化", bundle: AppLanguage.bundle)
+            case .requestTimedOut: return String(localized: "音源请求超时", bundle: AppLanguage.bundle)
+            case .notLoaded: return String(localized: "音源脚本未加载", bundle: AppLanguage.bundle)
             }
         }
     }
@@ -84,12 +84,12 @@ final class LXScriptRuntime: @unchecked Sendable {
                 context.evaluateScript(LXHostPreload.script)
                 context.objectForKeyedSubscript("__antunes_setup__")?.call(withArguments: [key, info])
                 if let error = takeException(context) {
-                    finishInit(.failure(RuntimeError.script(String(localized: "运行环境初始化失败：\(error)"))))
+                    finishInit(.failure(RuntimeError.script(String(localized: "运行环境初始化失败：\(error)", bundle: AppLanguage.bundle))))
                     return
                 }
                 context.evaluateScript(script)
                 if let error = takeException(context) {
-                    finishInit(.failure(RuntimeError.script(String(localized: "脚本错误：\(error)"))))
+                    finishInit(.failure(RuntimeError.script(String(localized: "脚本错误：\(error)", bundle: AppLanguage.bundle))))
                     return
                 }
                 queue.asyncAfter(deadline: .now() + Self.initTimeout) { [weak self] in
@@ -224,7 +224,7 @@ final class LXScriptRuntime: @unchecked Sendable {
             if data["ok"] as? Bool == true, let url = data["url"] as? String {
                 finishCall(id, .success(url))
             } else {
-                finishCall(id, .failure(RuntimeError.script(data["error"] as? String ?? String(localized: "音源没有返回有效地址"))))
+                finishCall(id, .failure(RuntimeError.script(data["error"] as? String ?? String(localized: "音源没有返回有效地址", bundle: AppLanguage.bundle))))
             }
         case "request":
             perform(data)

@@ -13,10 +13,10 @@ enum DownloadSortOrder: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .name: return String(localized: "按名称")
-        case .size: return String(localized: "按大小")
-        case .newest: return String(localized: "从新到旧")
-        case .oldest: return String(localized: "从旧到新")
+        case .name: return String(localized: "按名称", bundle: AppLanguage.bundle)
+        case .size: return String(localized: "按大小", bundle: AppLanguage.bundle)
+        case .newest: return String(localized: "从新到旧", bundle: AppLanguage.bundle)
+        case .oldest: return String(localized: "从旧到新", bundle: AppLanguage.bundle)
         }
     }
 }
@@ -111,7 +111,7 @@ struct DownloadedMusicView: View {
         // Give the music page a surface so transparent scroll content cannot
         // show the previous list through a saved-collection page.
         .background(Platform.windowBackgroundColor)
-        .navigationTitle(collection?.name ?? String(localized: "已下载"))
+        .navigationTitle(collection?.name ?? String(localized: "已下载", bundle: AppLanguage.bundle))
         #if os(iOS)
         .navigationBarTitleDisplayMode(collectionID == nil ? .large : .inline)
         #endif
@@ -132,7 +132,7 @@ struct DownloadedMusicView: View {
                 .accessibilityIdentifier("sort-downloads")
             }
             ToolbarItem(placement: .primaryAction) {
-                Button(isSelecting ? String(localized: "完成") : String(localized: "选择")) {
+                Button(isSelecting ? String(localized: "完成", bundle: AppLanguage.bundle) : String(localized: "选择", bundle: AppLanguage.bundle)) {
                     selectedIDs = []
                     isSelecting.toggle()
                 }
@@ -183,7 +183,7 @@ struct DownloadedMusicView: View {
             Spacer(minLength: 8)
             let ids = Set(tracks.map(\.id))
             let allSelected = !ids.isEmpty && ids.isSubset(of: selectedIDs)
-            Button(allSelected ? String(localized: "取消全选") : String(localized: "全选")) {
+            Button(allSelected ? String(localized: "取消全选", bundle: AppLanguage.bundle) : String(localized: "全选", bundle: AppLanguage.bundle)) {
                 selectedIDs = allSelected ? [] : ids
             }
             .keyboardShortcut("a", modifiers: .command)
@@ -214,7 +214,7 @@ struct DownloadedMusicView: View {
             guard downloads.accountScope == scope else { return }
             selectedIDs.subtract(ids)
             pendingRemoval = []
-            if !succeeded { ToastCenter.shared.show(String(localized: "部分下载未能移除，请重试")) }
+            if !succeeded { ToastCenter.shared.show(String(localized: "部分下载未能移除，请重试", bundle: AppLanguage.bundle)) }
         }
     }
 
@@ -444,7 +444,7 @@ private struct DownloadTaskRow: View {
                         .tint(Theme.accent).controlSize(.small)
                 }
                 HStack {
-                    Text(job.errorMessage ?? (waitsForWiFi ? String(localized: "等待 Wi-Fi") : job.status.label))
+                    Text(job.errorMessage ?? (waitsForWiFi ? String(localized: "等待 Wi-Fi", bundle: AppLanguage.bundle) : job.status.label))
                     Spacer(minLength: 8)
                     if expected > 0 {
                         Text("\(ByteCountFormatter.string(fromByteCount: received, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: expected, countStyle: .file))")
@@ -565,10 +565,10 @@ struct DownloadCollectionButton: View {
         !tracks.isEmpty && Set(tracks.map(\.id)).count == downloadedIDs.count
     }
     private var removalTitle: String {
-        owner.hasPrefix("album:") ? String(localized: "要移除此专辑的所有下载吗？") : String(localized: "要移除此歌单的所有下载吗？")
+        owner.hasPrefix("album:") ? String(localized: "要移除此专辑的所有下载吗？", bundle: AppLanguage.bundle) : String(localized: "要移除此歌单的所有下载吗？", bundle: AppLanguage.bundle)
     }
     private var removalAction: String {
-        owner.hasPrefix("album:") ? String(localized: "移除专辑下载") : String(localized: "移除歌单下载")
+        owner.hasPrefix("album:") ? String(localized: "移除专辑下载", bundle: AppLanguage.bundle) : String(localized: "移除歌单下载", bundle: AppLanguage.bundle)
     }
     private var isActive: Bool { collectionJobs.contains { $0.status.isInProgress } }
     private var canResume: Bool { collectionJobs.contains { $0.status.canResume && $0.status != .waitingNetwork } }
@@ -583,10 +583,10 @@ struct DownloadCollectionButton: View {
         return total > 0 ? total / Double(ids.count) : nil
     }
     private var title: String {
-        if isActive || isSubmitting { return String(localized: "停止下载") }
-        if canResume { return String(localized: "继续下载") }
+        if isActive || isSubmitting { return String(localized: "停止下载", bundle: AppLanguage.bundle) }
+        if canResume { return String(localized: "继续下载", bundle: AppLanguage.bundle) }
         if isComplete { return removalAction }
-        return String(localized: "下载全部")
+        return String(localized: "下载全部", bundle: AppLanguage.bundle)
     }
 
     var body: some View {
@@ -695,7 +695,7 @@ struct DownloadCollectionButton: View {
             let succeeded = await downloads.deleteLocalAudio(trackIDs: ids)
             guard downloads.accountScope == scope else { return }
             pendingRemoval = []
-            if !succeeded { ToastCenter.shared.show(String(localized: "部分下载未能移除，请重试")) }
+            if !succeeded { ToastCenter.shared.show(String(localized: "部分下载未能移除，请重试", bundle: AppLanguage.bundle)) }
         }
     }
 }

@@ -2,33 +2,39 @@ import CryptoKit
 import Foundation
 import Security
 
-/// 支持的五大音乐平台（网易云、QQ 音乐、酷狗音乐、汽水音乐、波点音乐）。
+/// 支持的七大音乐平台（网易云、QQ 音乐、酷狗音乐、汽水音乐、波点音乐、Spotify、Apple Music）。
 enum MusicPlatform: String, Codable, CaseIterable, Identifiable, Sendable {
     case netease
     case qq
     case kugou
     case qishui
     case bodian
+    case spotify
+    case appleMusic = "applemusic"
 
     var id: String { rawValue }
 
     var displayName: String {
         switch self {
-        case .netease: return "网易云音乐"
-        case .qq: return "QQ 音乐"
-        case .kugou: return "酷狗音乐"
-        case .qishui: return "汽水音乐"
-        case .bodian: return "波点音乐"
+        case .netease: return String(localized: "网易云音乐", bundle: AppLanguage.bundle)
+        case .qq: return String(localized: "QQ 音乐", bundle: AppLanguage.bundle)
+        case .kugou: return String(localized: "酷狗音乐", bundle: AppLanguage.bundle)
+        case .qishui: return String(localized: "汽水音乐", bundle: AppLanguage.bundle)
+        case .bodian: return String(localized: "波点音乐", bundle: AppLanguage.bundle)
+        case .spotify: return "Spotify"
+        case .appleMusic: return "Apple Music"
         }
     }
 
     var shortBadge: String {
         switch self {
-        case .netease: return "网易云"
-        case .qq: return "QQ 音乐"
-        case .kugou: return "酷狗"
-        case .qishui: return "汽水"
-        case .bodian: return "波点"
+        case .netease: return String(localized: "网易云", bundle: AppLanguage.bundle)
+        case .qq: return String(localized: "QQ 音乐", bundle: AppLanguage.bundle)
+        case .kugou: return String(localized: "酷狗", bundle: AppLanguage.bundle)
+        case .qishui: return String(localized: "汽水", bundle: AppLanguage.bundle)
+        case .bodian: return String(localized: "波点", bundle: AppLanguage.bundle)
+        case .spotify: return "Spotify"
+        case .appleMusic: return "Apple"
         }
     }
 
@@ -39,14 +45,21 @@ enum MusicPlatform: String, Codable, CaseIterable, Identifiable, Sendable {
         case .kugou: return "kg"
         case .qishui: return "qs"
         case .bodian: return "bd"
+        case .spotify: return "sp"
+        case .appleMusic: return "am"
         }
     }
 
     var isExtraPlatform: Bool {
         switch self {
-        case .kugou, .qishui, .bodian: return true
+        case .kugou, .qishui, .bodian, .spotify, .appleMusic: return true
         case .netease, .qq: return false
         }
+    }
+
+    /// 是否提供官方音频流（Spotify / Apple Music 仅同步曲库与歌词，播放自动走借源或自定义音源）。
+    var hasOfficialAudioStream: Bool {
+        self != .spotify && self != .appleMusic
     }
 
     /// LX 自定义音源用的平台代号（wy/tx/kg/kw/mg/qs/qsvip）。kw、mg 没有对应的官方账号，
@@ -61,7 +74,7 @@ enum MusicPlatform: String, Codable, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// 账号 scope 前缀（`ne:` / `qq:` / `kg:` / `qs:` / `bd:`）。
+    /// 账号 scope 前缀（`ne:` / `qq:` / `kg:` / `qs:` / `bd:` / `sp:`）。
     init?(scope: String) {
         let prefix = scope.split(separator: ":", maxSplits: 1).first.map(String.init) ?? scope
         switch prefix {
@@ -70,6 +83,8 @@ enum MusicPlatform: String, Codable, CaseIterable, Identifiable, Sendable {
         case "kg": self = .kugou
         case "qs": self = .qishui
         case "bd": self = .bodian
+        case "sp": self = .spotify
+        case "am": self = .appleMusic
         default: return nil
         }
     }
@@ -77,11 +92,13 @@ enum MusicPlatform: String, Codable, CaseIterable, Identifiable, Sendable {
     /// 借源播放时 native 给的短名（「网易云」「QQ音乐」…）反查平台。
     init?(displayTag: String) {
         switch displayTag {
-        case "网易云", "网易云音乐": self = .netease
-        case "QQ音乐", "QQ 音乐": self = .qq
-        case "酷狗", "酷狗音乐": self = .kugou
-        case "汽水", "汽水音乐": self = .qishui
-        case "波点", "波点音乐": self = .bodian
+        case "网易云", "网易云音乐", "NetEase", "NetEase Cloud Music": self = .netease
+        case "QQ音乐", "QQ 音乐", "QQ Music": self = .qq
+        case "酷狗", "酷狗音乐", "KuGou", "KuGou Music": self = .kugou
+        case "汽水", "汽水音乐", "Soda", "Soda Music", "Qishui", "Qishui Music": self = .qishui
+        case "波点", "波点音乐", "Bodian", "Bodian Music": self = .bodian
+        case "Spotify": self = .spotify
+        case "Apple", "Apple Music", "AM": self = .appleMusic
         default: return nil
         }
     }
@@ -215,7 +232,7 @@ extension Data {
 }
 
 func providerLocalized(_ chinese: String, _ english: String) -> String {
-    Locale.preferredLanguages.first?.hasPrefix("zh") == true ? chinese : english
+    AppLanguage.isChinese ? chinese : english
 }
 
 typealias MusicProvider = MusicPlatform

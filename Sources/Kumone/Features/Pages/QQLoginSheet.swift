@@ -56,7 +56,7 @@ struct QQLoginEmbeddedView: View {
         VStack(spacing: 0) {
             Picker("", selection: $mode) {
                 ForEach(Mode.allCases) { item in
-                    Text(item.rawValue).tag(item)
+                    Text(LocalizedStringKey(item.rawValue)).tag(item)
                 }
             }
             .pickerStyle(.segmented)
@@ -118,7 +118,7 @@ struct QQLoginEmbeddedView: View {
                         Button {
                             qrChannel = channel
                         } label: {
-                            Text(channel.rawValue)
+                            Text(LocalizedStringKey(channel.rawValue))
                                 .font(.subheadline.weight(.medium))
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 7)

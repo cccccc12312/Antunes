@@ -14,6 +14,7 @@ import UIKit
 /// 仅改变逐字擦亮的外观与动效（柔边渐变擦亮、微上浮、长音膨胀强调、预缓存辉光），
 /// 不改变行高几何、歌词解析或滚动跟随逻辑。
 struct AMKaraokeLyricLine: UIViewRepresentable {
+    @Environment(\.applePlayerSystemFont) private var systemOnly
     let line: LyricLine
     let words: [LyricWord]
     let size: CGFloat
@@ -28,20 +29,20 @@ struct AMKaraokeLyricLine: UIViewRepresentable {
         let view = AMKaraokeLineView()
         view.update(line: line, words: words, size: size, weight: weight,
                     color: color, alignment: alignment, rounded: rounded,
-                    revision: revision, playing: playing)
+                    systemOnly: systemOnly, revision: revision, playing: playing)
         return view
     }
 
     func updateUIView(_ view: AMKaraokeLineView, context: Context) {
         view.update(line: line, words: words, size: size, weight: weight,
                     color: color, alignment: alignment, rounded: rounded,
-                    revision: revision, playing: playing)
+                    systemOnly: systemOnly, revision: revision, playing: playing)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: AMKaraokeLineView, context: Context) -> CGSize? {
         AMKaraokeLineContent.fittedSize(line: line, size: size, weight: weight,
                                         alignment: alignment, rounded: rounded,
-                                        width: proposal.width)
+                                        systemOnly: systemOnly, width: proposal.width)
     }
 }
 
@@ -63,9 +64,10 @@ final class AMKaraokeLineView: UIView {
 
     func update(line: LyricLine, words: [LyricWord], size: CGFloat,
                 weight: Font.Weight, color: Color, alignment: NSTextAlignment,
-                rounded: Bool, revision: UInt, playing: Bool) {
+                rounded: Bool, systemOnly: Bool, revision: UInt, playing: Bool) {
         let changed = content.update(line: line, words: words, size: size, weight: weight,
-                                     color: UIColor(color), alignment: alignment, rounded: rounded)
+                                     color: UIColor(color), alignment: alignment, rounded: rounded,
+                                     systemOnly: systemOnly)
         let resynced = revision != self.revision
         self.revision = revision
         if playing != self.playing {
@@ -139,15 +141,25 @@ private struct AMKaraokeLineContent {
         let color: UIColor
         let alignment: NSTextAlignment
         let rounded: Bool
+        let systemOnly: Bool
+        let fontName: String
         let furigana: Bool
+    }
+
+    private static func activeFontName(systemOnly: Bool) -> String {
+        systemOnly
+            ? (UserDefaults.standard.string(forKey: "appleMusic.lyricsFontName") ?? "")
+            : LyricFont.selectedName
     }
 
     @discardableResult
     mutating func update(line: LyricLine, words: [LyricWord], size: CGFloat,
                          weight: Font.Weight, color: UIColor,
-                         alignment: NSTextAlignment, rounded: Bool) -> Bool {
+                         alignment: NSTextAlignment, rounded: Bool,
+                         systemOnly: Bool) -> Bool {
         let next = Inputs(line: line, words: words, size: size, weight: weight, color: color,
-                          alignment: alignment, rounded: rounded,
+                          alignment: alignment, rounded: rounded, systemOnly: systemOnly,
+                          fontName: Self.activeFontName(systemOnly: systemOnly),
                           furigana: SettingsManager.shared.lyricsAnnotation == .furigana)
         guard next != inputs else { return false }
         inputs = next
@@ -158,7 +170,8 @@ private struct AMKaraokeLineContent {
             rubyColor: color.withAlphaComponent(color.cgColor.alpha * 0.72),
             rubyScale: 0.5,
             alignment: alignment,
-            rounded: rounded
+            rounded: rounded,
+            systemOnly: systemOnly
         )
         renderer.update(line: line, words: words, segments: Self.segments(for: line), style: style, glowColor: color.cgColor)
         return true
@@ -173,15 +186,17 @@ private struct AMKaraokeLineContent {
     }
 
     static func fittedSize(line: LyricLine, size: CGFloat, weight: Font.Weight,
-                           alignment: NSTextAlignment, rounded: Bool, width: CGFloat?) -> CGSize {
+                           alignment: NSTextAlignment, rounded: Bool,
+                           systemOnly: Bool, width: CGFloat?) -> CGSize {
         let proposed = width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         let segments = segments(for: line)
         let key = SizeKey(segments: segments, size: size, weight: weight, alignment: alignment,
-                          rounded: rounded, width: proposed)
+                          rounded: rounded, systemOnly: systemOnly,
+                          fontName: activeFontName(systemOnly: systemOnly), width: proposed)
         if let cached = sizeCache[key] { return cached }
         let style = RubyAttributedString.Style(
             size: size, weight: weight.platform, color: .white, rubyColor: .white,
-            rubyScale: 0.5, alignment: alignment, rounded: rounded
+            rubyScale: 0.5, alignment: alignment, rounded: rounded, systemOnly: systemOnly
         )
         let attributed = RubyAttributedString.make(segments, style: style)
         let result: CGSize
@@ -203,6 +218,8 @@ private struct AMKaraokeLineContent {
         let weight: Font.Weight
         let alignment: NSTextAlignment
         let rounded: Bool
+        let systemOnly: Bool
+        let fontName: String
         let width: CGFloat?
     }
 

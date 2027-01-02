@@ -51,7 +51,7 @@ struct StorageSpaceView: View {
             }
 
             Section {
-                LabeledContent(model.snapshot?.partial == true ? String(localized: "已统计的 Antunes 占用") : String(localized: "Antunes 占用")) {
+                LabeledContent(model.snapshot?.partial == true ? String(localized: "已统计的 Antunes 占用", bundle: AppLanguage.bundle) : String(localized: "Antunes 占用", bundle: AppLanguage.bundle)) {
                     Text(model.snapshot.map { format($0.appBytes) } ?? "—")
                         .font(.body.weight(.semibold)).monospacedDigit()
                 }
@@ -138,7 +138,7 @@ struct StorageSpaceView: View {
 
             Section {
                 LabeledContent("歌词/评论缓存") {
-                    Text(lyricBytes > 0 ? ByteCountFormatter.string(fromByteCount: lyricBytes, countStyle: .file) : String(localized: "无"))
+                    Text(lyricBytes > 0 ? ByteCountFormatter.string(fromByteCount: lyricBytes, countStyle: .file) : String(localized: "无", bundle: AppLanguage.bundle))
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
                 }
@@ -197,7 +197,7 @@ struct StorageSpaceView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            if let message = model.message ?? (model.snapshot?.partial == true ? String(localized: "部分存储信息不可用") : nil) {
+            if let message = model.message ?? (model.snapshot?.partial == true ? String(localized: "部分存储信息不可用", bundle: AppLanguage.bundle) : nil) {
                 Section { Text(message).font(.footnote).foregroundStyle(.secondary).accessibilityAddTraits(.updatesFrequently) }
             }
         }
@@ -246,7 +246,7 @@ struct StorageSpaceView: View {
             lyricBytes = bytes
         } catch {
             if clear && scope == account.offlineScope {
-                ToastCenter.shared.show(String(localized: "歌词/评论缓存清除失败"))
+                ToastCenter.shared.show(String(localized: "歌词/评论缓存清除失败", bundle: AppLanguage.bundle))
             }
         }
     }

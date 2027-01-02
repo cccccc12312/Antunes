@@ -1,5 +1,6 @@
 import SwiftUI
 import Combine
+import UniformTypeIdentifiers
 
 #if os(iOS)
     @MainActor
@@ -79,7 +80,7 @@ private struct SettingsNavigation: View {
                         switch page {
                         case .category(let category, let target):
                             SettingsView(category: category, searchTarget: target)
-                                .navigationTitle(category.rawValue)
+                                .navigationTitle(L(category.rawValue))
                                 .navigationBarTitleDisplayMode(.inline)
                         case .storage:
                             StorageSpaceView {
@@ -148,7 +149,9 @@ fileprivate enum SettingsCategory: String, CaseIterable, Codable {
             ("导出登录数据", "剪贴板"),
             ("导入登录数据", "剪贴板"),
             ("导出配置备份", "剪贴板 配置 备份 本地歌单"),
-            ("导入配置备份", "剪贴板 配置 备份 本地歌单")
+            ("导入配置备份", "剪贴板 配置 备份 本地歌单"),
+            ("导出配置文件", "配置 备份 设置"),
+            ("导入配置文件", "配置 恢复 设置")
         ]
         case .playback: return [
             ("播放来源", "音源模式 路径优先 官方"),
@@ -208,13 +211,14 @@ fileprivate enum SettingsCategory: String, CaseIterable, Codable {
             ("右上角功能管理", "切换账号 搜索按钮 私信")
         ]
         case .general: return [
+            ("语言", "简体中文 英语 跟随系统 Language English Chinese"),
             ("触控反馈", "振动"),
+            ("音乐触感（实验性功能）", "音乐触感 震动 触感 节奏 实验性功能"),
             ("强制 120 帧", "高刷 120Hz 帧率 流畅"),
             ("冷启动板块", "启动页"),
             ("听歌时长上报", "网易云 QQ 汽水 酷狗 官方 时长 同步 打卡"),
             ("点击搜索自动弹出键盘", "搜索 键盘 自动聚焦"),
             ("播放时播放器页面屏幕常亮", "常亮 息屏 锁屏"),
-            ("音乐触感", "震动 触感 节奏 实验性功能"),
             ("CarPlay", "车载 车机"),
             ("iCloud 同步", "数据同步 登录同步")
         ]
@@ -240,15 +244,15 @@ private struct SettingsHome: View {
 
     private var identity: (name: String, platform: String, avatar: URL?) {
         if extra.isLoggedIn, let platform = extra.activePlatform {
-            return (extra.nickname.isEmpty ? "当前账号" : extra.nickname, platform.displayName, URL(string: extra.avatarURL))
+            return (extra.nickname.isEmpty ? String(localized: "当前账号", bundle: AppLanguage.bundle) : extra.nickname, platform.displayName, URL(string: extra.avatarURL))
         }
         if let profile = account.profile {
-            return (profile.nickname, "网易云音乐", profile.avatarUrl?.resizedImageURL(96))
+            return (profile.nickname, String(localized: "网易云音乐", bundle: AppLanguage.bundle), profile.avatarUrl?.resizedImageURL(96))
         }
         if qq.isLoggedIn {
-            return (qq.nickname.isEmpty ? "当前账号" : qq.nickname, "QQ 音乐", URL(string: qq.avatarURL))
+            return (qq.nickname.isEmpty ? String(localized: "当前账号", bundle: AppLanguage.bundle) : qq.nickname, String(localized: "QQ 音乐", bundle: AppLanguage.bundle), URL(string: qq.avatarURL))
         }
-        return ("登录或添加账号", "账号管理", nil)
+        return (String(localized: "登录或添加账号", bundle: AppLanguage.bundle), String(localized: "账号管理", bundle: AppLanguage.bundle), nil)
     }
 
     private func link(_ category: SettingsCategory, target: String? = nil) -> some View {
@@ -265,10 +269,10 @@ private struct SettingsHome: View {
                     .foregroundStyle(.white)
                     .frame(width: 29, height: 29)
                     .background(category.icon.color, in: RoundedRectangle(cornerRadius: 7))
-                Text(target ?? category.rawValue)
+                Text(L(target ?? category.rawValue))
                 Spacer()
                 if target != nil {
-                    Text(category.rawValue).font(.caption).foregroundStyle(.secondary)
+                    Text(L(category.rawValue)).font(.caption).foregroundStyle(.secondary)
                 } else if category == .about {
                     Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
                         .foregroundStyle(.secondary)
@@ -282,10 +286,12 @@ private struct SettingsHome: View {
         var matches: [SettingsCategory: [String]] = [:]
         for category in SettingsCategory.allCases {
             let rows = category.entries.filter {
-                ($0.title + $0.aliases).filter { !$0.isWhitespace }.lowercased().contains(term)
+                ($0.title + $0.aliases + L($0.title)).filter { !$0.isWhitespace }.lowercased().contains(term)
             }.map { $0.title }
             if !rows.isEmpty { matches[category] = rows }
-            else if category.rawValue.contains(term) { matches[category] = [category.rawValue] }
+            else if (category.rawValue + L(category.rawValue)).filter({ !$0.isWhitespace }).lowercased().contains(term) {
+                matches[category] = [category.rawValue]
+            }
         }
         return matches
     }
@@ -413,6 +419,9 @@ struct SettingsView: View {
     #if os(iOS)
     var coverPreference = CollectionCoverPreference()
     #endif
+    @State private var configExportDocument: AntunesConfigDocument?
+    @State private var isExportingConfig = false
+    @State private var isImportingConfig = false
     @AppStorage("tabBarShowsLabels") private var showsTabBarLabels = false
     @AppStorage("showQuickAccount") private var showQuickAccount = true
     @AppStorage("showQuickSearch") private var showQuickSearch = true
@@ -480,7 +489,7 @@ struct SettingsView: View {
         switch platform {
         case .netease: accountID = account.authenticatedAccountID.map(String.init)
         case .qq: accountID = QQMusicAuth.shared.isLoggedIn ? QQMusicAuth.shared.uin : nil
-        case .kugou, .qishui, .bodian: accountID = ExtraPlatformAuthStore.shared.activeAccountID
+        case .kugou, .qishui, .bodian, .spotify, .appleMusic: accountID = ExtraPlatformAuthStore.shared.activeAccountID
         }
         return OtherAccountPlaylistsModel.activeAccountKey(platform: platform, accountID: accountID)
     }
@@ -506,7 +515,7 @@ struct SettingsView: View {
         case .qq:
             let name = QQMusicAuth.shared.savedAccounts.first { $0.id == accountID }?.nickname ?? ""
             return name.isEmpty ? nil : name
-        case .kugou, .qishui, .bodian:
+        case .kugou, .qishui, .bodian, .spotify, .appleMusic:
             let name = ExtraPlatformAuthStore.shared.savedAccounts
                 .first { $0.platform == platform && $0.userID == accountID }?.nickname ?? ""
             return name.isEmpty ? nil : name
@@ -757,7 +766,7 @@ struct SettingsView: View {
     private var matchesStorageSection: Bool { matchesSearch("存储", "存储空间", "缓存", "已下载") }
     private var matchesGeneralSection: Bool { matchesSearch("通用", "在菜单栏显示", "快捷键") }
     private var matchesSyncSection: Bool { matchesSearch("同步", "iCloud", "WebDAV", "局域网", "云同步") }
-    private var matchesAccountSection: Bool { matchesSearch("账号", "当前账号", "添加账号", "切换账号", "退出登录", "导入登录数据", "导出登录数据", "导出配置备份", "导入配置备份", "剪贴板", "个人简介") }
+    private var matchesAccountSection: Bool { matchesSearch("账号", "当前账号", "添加账号", "切换账号", "退出登录", "导入登录数据", "导出登录数据", "导出配置备份", "导入配置备份", "剪贴板", "个人简介", "配置", "导出配置文件", "导入配置文件") }
     private var matchesAboutSection: Bool { matchesSearch("关于", "Antunes", "版本") }
 
     private var hasAnyMatchingSection: Bool {
@@ -791,7 +800,7 @@ struct SettingsView: View {
             all = ["liked", "localPlaylists", "daily", "recents", "collections", "downloads", "cloud", "rank"]
         case .qq:
             all = ["liked", "localPlaylists", "daily", "recents", "collections", "downloads", "rank"]
-        case .bodian:
+        case .bodian, .spotify, .appleMusic:
             all = ["liked", "localPlaylists", "daily", "recents", "collections", "downloads", "rank"]
         case .qishui:
             all = ["liked", "localPlaylists", "recents", "collections", "downloads", "rank"]
@@ -801,14 +810,14 @@ struct SettingsView: View {
 
     private func libraryRowTitle(_ key: String) -> String {
         switch key {
-        case "liked": return "我喜欢的音乐"
-        case "localPlaylists": return "本地聚合"
-        case "daily": return "每日推荐"
-        case "recents": return "最近播放"
-        case "rank": return "听歌排行"
-        case "collections": return "我的收藏"
-        case "downloads": return "我的下载"
-        case "cloud": return "音乐云盘"
+        case "liked": return String(localized: "我喜欢的音乐", bundle: AppLanguage.bundle)
+        case "localPlaylists": return String(localized: "本地聚合", bundle: AppLanguage.bundle)
+        case "daily": return String(localized: "每日推荐", bundle: AppLanguage.bundle)
+        case "recents": return String(localized: "最近播放", bundle: AppLanguage.bundle)
+        case "rank": return String(localized: "听歌排行", bundle: AppLanguage.bundle)
+        case "collections": return String(localized: "我的收藏", bundle: AppLanguage.bundle)
+        case "downloads": return String(localized: "我的下载", bundle: AppLanguage.bundle)
+        case "cloud": return String(localized: "音乐云盘", bundle: AppLanguage.bundle)
         default: return key
         }
     }
@@ -837,11 +846,11 @@ struct SettingsView: View {
 
     private func tabTitle(_ key: String) -> String {
         switch key {
-        case "home": return "推荐"
-        case "explore": return account.activePlatform.isExtraPlatform ? "探索" : "精选"
-        case "fm": return "漫游"
-        case "library": return "我的"
-        case "search": return "搜索"
+        case "home": return String(localized: "推荐", bundle: AppLanguage.bundle)
+        case "explore": return account.activePlatform.isExtraPlatform ? String(localized: "探索", bundle: AppLanguage.bundle) : String(localized: "精选", bundle: AppLanguage.bundle)
+        case "fm": return String(localized: "漫游", bundle: AppLanguage.bundle)
+        case "library": return String(localized: "我的", bundle: AppLanguage.bundle)
+        case "search": return String(localized: "搜索", bundle: AppLanguage.bundle)
         default: return key
         }
     }
@@ -1026,7 +1035,7 @@ struct SettingsView: View {
                     Button {
                         moveRow(key, move, store: store())
                     } label: {
-                        Label(move.rawValue, systemImage: move.symbol)
+                        Label(L(move.rawValue), systemImage: move.symbol)
                     }
                     .disabled(!canMove(key, move, store: current))
                 }
@@ -1471,7 +1480,7 @@ struct SettingsView: View {
             .id("音效")
             }
             if matchesSearch("播放与音效", "播放") || matchesSleepTimerRow {
-            SleepTimerMenu(player: PlayerService.shared)
+            SleepTimerSettingsRow(player: PlayerService.shared)
             .id("睡眠定时")
             }
             if matchesSearch("播放与音效", "播放") || matchesAutoMixRow {
@@ -1747,7 +1756,7 @@ struct SettingsView: View {
         let list = orderedTabs.filter { binding(for: $0).wrappedValue }.map { key in
             (key: key, title: tabTitle(key), icon: iconMap[key] ?? "circle")
         }
-        return list.isEmpty ? [(key: "library", title: "我的", icon: "person")] : list
+        return list.isEmpty ? [(key: "library", title: String(localized: "我的", bundle: AppLanguage.bundle), icon: "person")] : list
     }
 
     private var previewEnabledFeedPlatforms: [HomeFeedBlock] {
@@ -1774,11 +1783,40 @@ struct SettingsView: View {
 
     @ViewBuilder private var generalSection: some View {
         Section {
+            Picker("语言", selection: $settings.appLanguage) {
+                ForEach(AppLanguage.allCases) { lang in
+                    Text(lang.displayName).tag(lang)
+                }
+            }
+            .id("语言")
             Toggle("触控反馈", isOn: $touchFeedback)
                 .onChange(of: touchFeedback) { enabled in
                     if enabled { AppTouchFeedback.perform() }
                 }
                 .id("触控反馈")
+            if MusicHapticsEngine.isSupported {
+                Toggle(isOn: $settings.musicHapticsEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("音乐触感（实验性功能）")
+                        Text("播放时跟随人声、伴奏与节奏震动（仅 iPhone）")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .id("音乐触感（实验性功能）")
+                if settings.musicHapticsEnabled {
+                    Picker("触感内容", selection: $settings.musicHapticsMode) {
+                        ForEach(MusicHapticsMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    Picker("触感强度", selection: $settings.musicHapticsIntensity) {
+                        ForEach(MusicHapticsIntensity.allCases) { level in
+                            Text(level.title).tag(level)
+                        }
+                    }
+                }
+            }
             Toggle(isOn: $settings.force120Hz) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("强制 120 帧")
@@ -1810,31 +1848,6 @@ struct SettingsView: View {
                 DurationReportPlatformRow(title: "QQ 音乐", platform: .qq, isOn: $settings.durationReportQQ)
                 DurationReportPlatformRow(title: "汽水音乐", platform: .qishui, isOn: $settings.durationReportQishui)
                 DurationReportPlatformRow(title: "酷狗音乐", platform: .kugou, isOn: $settings.durationReportKugou)
-            }
-        }
-        if MusicHapticsEngine.isSupported {
-            Section("实验性功能") {
-                Toggle(isOn: $settings.musicHapticsEnabled) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("音乐触感")
-                        Text("播放时跟随人声、伴奏与节奏震动（仅 iPhone）")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .id("音乐触感")
-                if settings.musicHapticsEnabled {
-                    Picker("触感内容", selection: $settings.musicHapticsMode) {
-                        ForEach(MusicHapticsMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
-                        }
-                    }
-                    Picker("触感强度", selection: $settings.musicHapticsIntensity) {
-                        ForEach(MusicHapticsIntensity.allCases) { level in
-                            Text(level.title).tag(level)
-                        }
-                    }
-                }
             }
         }
         SyncSettingsSection()
@@ -2215,12 +2228,12 @@ struct SettingsView: View {
                         Task {
                             defer { switchingAccount = nil }
                             do { try await account.switchSavedAccount(saved.id) }
-                            catch { toasts.show(String(localized: "切换失败，当前账号未更改：\(error.localizedDescription)")) }
+                            catch { toasts.show(String(localized: "切换失败，当前账号未更改：\(error.localizedDescription)", bundle: AppLanguage.bundle)) }
                         }
                     } label: {
                         HStack(spacing: 10) {
                             accountRowAvatar(saved.avatarUrl?.resizedImageURL(64))
-                            Text(saved.nickname.isEmpty ? String(localized: "网易云账号") : saved.nickname)
+                            Text(saved.nickname.isEmpty ? String(localized: "网易云账号", bundle: AppLanguage.bundle) : saved.nickname)
                             if AccountSessionHealth.isExpired(platform: .netease, id: String(saved.id)) {
                                 Text("（登录过期，请重新登录）").font(.caption).foregroundStyle(.orange)
                             }
@@ -2255,7 +2268,7 @@ struct SettingsView: View {
                                 try await qqAuth.switchAccount(saved.id)
                                 toasts.show("✓ 已切换至 QQ 音乐")
                             } catch {
-                                toasts.show(String(localized: "切换失败，当前账号未更改：\(error.localizedDescription)"))
+                                toasts.show(String(localized: "切换失败，当前账号未更改：\(error.localizedDescription)", bundle: AppLanguage.bundle))
                             }
                         }
                     } label: {
@@ -2296,7 +2309,7 @@ struct SettingsView: View {
                                 try await extraAuth.switchAccount(saved.id)
                                 toasts.show("✓ 已切换至 \(saved.platform.displayName)")
                             } catch {
-                                toasts.show(String(localized: "切换失败，当前账号未更改：\(error.localizedDescription)"))
+                                toasts.show(String(localized: "切换失败，当前账号未更改：\(error.localizedDescription)", bundle: AppLanguage.bundle))
                             }
                         }
                     } label: {
@@ -2447,6 +2460,68 @@ struct SettingsView: View {
             }
             .disabled(switchingAccount != nil)
             .id("回滚配置备份")
+        }
+        Section {
+            Button {
+                do {
+                    configExportDocument = AntunesConfigDocument(data: try SettingsConfigTransfer.exportData())
+                    isExportingConfig = true
+                } catch {
+                    toasts.show(error.localizedDescription)
+                }
+            } label: {
+                Label("导出配置文件", systemImage: "square.and.arrow.up")
+            }
+            .id("导出配置文件")
+
+            Button {
+                isImportingConfig = true
+            } label: {
+                Label("导入配置文件", systemImage: "square.and.arrow.down")
+            }
+            .id("导入配置文件")
+        } header: {
+            Text("配置")
+        } footer: {
+            Text("仅包含设置中的原生选项，不包含登录凭证、自定义壁纸、本地字体与自定义音源。")
+        }
+        .fileExporter(
+            isPresented: $isExportingConfig,
+            document: configExportDocument,
+            contentType: .json,
+            defaultFilename: SettingsConfigTransfer.defaultFilename
+        ) { result in
+            switch result {
+            case .success:
+                toasts.show(String(localized: "配置文件已导出", bundle: AppLanguage.bundle))
+            case .failure(let error):
+                if (error as NSError).code != NSUserCancelledError {
+                    toasts.show(error.localizedDescription)
+                }
+            }
+        }
+        .fileImporter(
+            isPresented: $isImportingConfig,
+            allowedContentTypes: [.json],
+            allowsMultipleSelection: false
+        ) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                do {
+                    let data = try Data(contentsOf: url)
+                    let count = try SettingsConfigTransfer.importData(data)
+                    toasts.show(String(localized: "已导入 \(count) 项配置", bundle: AppLanguage.bundle))
+                } catch {
+                    toasts.show(error.localizedDescription)
+                }
+            case .failure(let error):
+                if (error as NSError).code != NSUserCancelledError {
+                    toasts.show(error.localizedDescription)
+                }
+            }
         }
     }
 
@@ -2956,7 +3031,7 @@ private struct DurationReportHeaderRow: View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("听歌时长上报")
-                Text("向所选平台同步听歌时长和最近播放。波点仅同步最近播放。关闭后保留本地记录。")
+                Text("向所选平台同步听歌时长和最近播放。波点仅同步最近播放，Spotify 和 Apple Music 暂不支持官方上报。关闭后保留本地记录。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
